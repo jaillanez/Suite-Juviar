@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import MISSING, dataclass, fields
+from datetime import date, datetime
 from enum import StrEnum
 
 _PREFIJO = re.compile(r"^[A-Z]{2,5}$")
@@ -11,6 +11,31 @@ _PREFIJO = re.compile(r"^[A-Z]{2,5}$")
 BODEGAS = {"chimbas": "Chimbas", "media-agua": "Media Agua", "lavalle": "Lavalle"}
 # A qué empresa del grupo se imputa la factura de una reparación.
 EMPRESAS = ("ENAV", "JUBIAR")
+# Qué tan grave es que el equipo se pare: ordena los avisos de mantenimiento.
+IMPORTANCIAS = ("alta", "media", "baja")
+
+
+def estado_guardado(self) -> list[object]:
+    return [getattr(self, f.name) for f in fields(self)]
+
+
+def leer_estado_guardado(self, estado: list[object] | tuple[object, ...]) -> None:
+    """Se guarda con pickle. Lo guardado antes de agregar un campo trae menos valores: el
+    __setstate__ que arma dataclasses con slots dejaría ese campo sin asignar (AttributeError
+    al leerlo), así que los que faltan toman su valor por defecto."""
+    campos = fields(self)
+    if len(estado) > len(campos):
+        raise ValueError(f"{type(self).__name__} guardado tiene más datos de los que se conocen.")
+    for campo, valor in zip(campos, estado, strict=False):
+        object.__setattr__(self, campo.name, valor)
+    for campo in campos[len(estado):]:
+        if campo.default is not MISSING:
+            valor = campo.default
+        elif campo.default_factory is not MISSING:
+            valor = campo.default_factory()
+        else:
+            raise ValueError(f"A {type(self).__name__} guardado le falta «{campo.name}».")
+        object.__setattr__(self, campo.name, valor)
 
 
 def _obligatorio(nombre: str, valor: str | None) -> None:
@@ -65,11 +90,62 @@ class Activo:
     baja_motivo: str = ""
     baja_en: datetime | None = None
     baja_por: str = ""
+    # Ficha ampliada: todo opcional, los equipos cargados antes quedan con estos valores.
+    fecha_instalacion: date | None = None
+    proveedor: str = ""
+    garantia_hasta: date | None = None
+    valor: float | None = None
+    datos_tecnicos: str = ""
+    importancia: str = ""  # alta | media | baja | "" (sin cargar)
+    usa_horometro: bool = False
+    horas_actuales: float | None = None
+
+    __getstate__ = estado_guardado
+    __setstate__ = leer_estado_guardado
 
     def __post_init__(self) -> None:
         _obligatorio("El código", self.codigo)
         _obligatorio("La descripción", self.descripcion)
         _obligatorio("El sector", self.sector_id)
+        if self.importancia and self.importancia not in IMPORTANCIAS:
+            raise ValueError("La importancia tiene que ser alta, media o baja.")
+        if self.valor is not None and not 0 <= self.valor < 1e12:
+            raise ValueError("El valor del equipo no puede ser negativo.")
+        if self.horas_actuales is not None and not 0 <= self.horas_actuales < 1e7:
+            raise ValueError("Las horas del horómetro no pueden ser negativas.")
+
+
+@dataclass(frozen=True, slots=True)
+class LecturaHorometro:
+    """Cada vez que se anotan las horas de uso de un equipo con horómetro."""
+
+    codigo: str
+    horas: float
+    fecha: datetime
+    actor: str
+    origen: str = "ficha"  # ficha | mantenimiento
+
+    __getstate__ = estado_guardado
+    __setstate__ = leer_estado_guardado
+
+
+@dataclass(frozen=True, slots=True)
+class RepuestoCambiado:
+    """Sólo registro de lo que se cambió (no hay stock de repuestos)."""
+
+    descripcion: str
+    cantidad: float = 1
+    costo: float | None = None
+
+    __getstate__ = estado_guardado
+    __setstate__ = leer_estado_guardado
+
+    def __post_init__(self) -> None:
+        _obligatorio("La descripción del repuesto", self.descripcion)
+        if not 0 < self.cantidad < 1e6:
+            raise ValueError("La cantidad del repuesto tiene que ser más de cero.")
+        if self.costo is not None and not 0 <= self.costo < 1e10:
+            raise ValueError("El costo del repuesto no puede ser negativo.")
 
 
 class TipoMovimiento(StrEnum):
@@ -106,6 +182,10 @@ class Reparacion:
     costo: float | None = None
     trabajo_realizado: str = ""
     empresa: str | None = None  # a quién va la factura; se carga al volver del taller
+    repuestos: tuple[RepuestoCambiado, ...] = ()  # lo que cambió el taller, sólo registro
+
+    __getstate__ = estado_guardado
+    __setstate__ = leer_estado_guardado
 
     def __post_init__(self) -> None:
         _obligatorio("El taller", self.taller)

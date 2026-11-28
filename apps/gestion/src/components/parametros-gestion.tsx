@@ -5,6 +5,7 @@ import { api } from "@/lib/api";
 import { ErrorVisible } from "./compartidos";
 import { ParametrosMosto } from "./mosto-gestion";
 import { ParametrosRemitos } from "./remitos-gestion";
+import { ParametrosPreventivo } from "./preventivo-gestion";
 import { ParametrosControlesArca } from "./controles-arca-gestion";
 
 type Resultado = { leida_en: string; adjuntos: number; incorporados: number; repetidos: number; error: string | null; incompleta?: boolean };
@@ -103,5 +104,5 @@ export function ParametrosGestion() {
   useEffect(() => { api<Correo[]>("parametros/correo-rrhh").then(setCorreos).catch(x => setError(x instanceof Error ? x.message : String(x))); }, []);
   if (error) return <ErrorVisible mensaje={error} />;
   if (!correos) return <p className="ayuda">Cargando…</p>;
-  return <>{correos.map(c => <CasillaEmpresa key={c.empresa} inicial={c} />)}<ImpresoraEtiquetas /><ParametrosRemitos /><ParametrosMosto /><ParametrosControlesArca /></>;
+  return <>{correos.map(c => <CasillaEmpresa key={c.empresa} inicial={c} />)}<ImpresoraEtiquetas /><ParametrosRemitos /><ParametrosPreventivo /><ParametrosMosto /><ParametrosControlesArca /></>;
 }

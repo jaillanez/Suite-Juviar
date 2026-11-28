@@ -13,6 +13,7 @@ from ..application.recuperacion import ServicioRecuperacion
 from ..application.subida_pin import ServicioSubidaPin
 from ..domain.sesion import Sesion
 from ..domain.subida_pin import PERMISO_SUBIDA
+from ..domain.usuarios import Usuario
 
 DUENO_CATALOGO_PERMISOS = "RRHH junto con Sistemas"
 
@@ -51,7 +52,9 @@ PERMISOS_POR_PERFIL: dict[str, frozenset[str]] = {
     "SUPERVISOR": frozenset({"suite.acceder", "capacitacion.leer", "turnos.cronograma.leer", "turnos.cronograma.editar"}),
     "MANTENIMIENTO": frozenset({"suite.acceder", "activos.gestionar"}),
     # Sólo el Encargado autoriza (firma) los remitos de salida de equipos y herramientas.
-    "ENCARGADO_MANTENIMIENTO": frozenset({"suite.acceder", "activos.gestionar", "activos.remitos.firmar"}),
+    # También arma el plan de mantenimiento preventivo (tareas por tipo y ajustes por equipo).
+    "ENCARGADO_MANTENIMIENTO": frozenset({"suite.acceder", "activos.gestionar", "activos.remitos.firmar",
+                                          "activos.preventivo.planificar"}),
     # Mosto: Laboratorio analiza y decide por Calidad; el Jefe de Producción puede aprobar lo
     # que rechazó Calidad y registra descargas; Comercial decide con escasez y cierra contratos.
     "LABORATORIO": frozenset({"suite.acceder", "mosto.leer", "mosto.laboratorio"}),
@@ -116,6 +119,11 @@ def servicio_recuperacion() -> ServicioRecuperacion:
 def configurar_envio_correo(enviar: Callable[[str, str, str], bool] | None) -> None:
     global _envio_correo
     _envio_correo = enviar
+
+
+def usuarios_de_la_suite() -> list[Usuario]:
+    """Cuentas de Gestión, para elegir a quién le llegan avisos. Vacío con identidad simulada."""
+    return _ingreso.repositorio.listar() if _ingreso else []
 
 
 def enviar_correo_interno(destino: str, asunto: str, cuerpo: str) -> bool:

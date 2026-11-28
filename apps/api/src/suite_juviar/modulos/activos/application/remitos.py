@@ -191,13 +191,13 @@ class GestionarRemitos:
             return nuevo
 
     def regreso_equipo(self, remito_id: str, codigo: str, costo: float, trabajo: str, sector_id: str,
-                       empresa: str, actor: str) -> Remito:
+                       empresa: str, actor: str, repuestos: tuple | list = ()) -> Remito:
         with self._bloqueo:
             remito = self.obtener(remito_id)
             codigo = codigo.strip().upper()
             if remito.estado is not EstadoRemito.AFUERA or not any(i.codigo == codigo and i.afuera for i in remito.items):
                 raise ValueError(f"{codigo} no figura afuera en este remito.")
-            self.activos.registrar_regreso(codigo, costo, trabajo, sector_id, actor, empresa)
+            self.activos.registrar_regreso(codigo, costo, trabajo, sector_id, actor, empresa, repuestos)
             return self._conciliar(remito)
 
     def _conciliar(self, remito: Remito) -> Remito:

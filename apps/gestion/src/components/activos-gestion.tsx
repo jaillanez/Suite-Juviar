@@ -2,9 +2,11 @@
 
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { hoyLocal } from "@/lib/fechas";
 import { Confirmacion, ErrorVisible, FormularioVentana as Formulario, Tabla, Vacio, Ventana } from "./compartidos";
 import { LectorCamara } from "./lector-camara";
 import { RemitosGestion } from "./remitos-gestion";
+import { dia, EditorRepuestos, PlanDelEquipo, PreventivoGestion, repuestosParaEnviar, type Repuesto, type RepuestoEditable } from "./preventivo-gestion";
 
 type Tipo = { id: string; nombre: string; prefijo: string };
 type Sector = { id: string; nombre: string; bodega: string; bodega_nombre: string };
@@ -14,10 +16,13 @@ type Equipo = Record<string, unknown> & {
   marca: string; modelo: string; numero_serie: string; estado: "EN_PLANTA" | "EN_TALLER" | "DE_BAJA";
   reparaciones: number; costo_reparaciones: number; costo_por_empresa: Record<string, number>; alta_en: string; alta_por: string;
   baja_motivo: string; baja_en: string | null; baja_por: string;
+  fecha_instalacion: string | null; proveedor: string; garantia_hasta: string | null; valor: number | null;
+  datos_tecnicos: string; importancia: "" | "alta" | "media" | "baja"; usa_horometro: boolean; horas_actuales: number | null;
 };
+type Lectura = { horas: number; fecha: string; actor: string; origen: string };
 type Movimiento = { tipo: string; fecha: string; actor: string; desde_sector: string; hacia_sector: string; detalle: string };
-type Reparacion = { id: string; taller: string; motivo: string; salida_en: string; regreso_en: string | null; costo: number | null; trabajo_realizado: string; empresa: string | null };
-type Ficha = Equipo & { historial: Movimiento[]; detalle_reparaciones: Reparacion[] };
+type Reparacion = { id: string; taller: string; motivo: string; salida_en: string; regreso_en: string | null; costo: number | null; trabajo_realizado: string; empresa: string | null; repuestos: Repuesto[] };
+type Ficha = Equipo & { historial: Movimiento[]; detalle_reparaciones: Reparacion[]; lecturas_horometro: Lectura[] };
 
 const ESTADOS = { EN_PLANTA: "En planta", EN_TALLER: "En taller externo", DE_BAJA: "De baja" };
 const MOVIMIENTOS: Record<string, string> = { ALTA: "Alta", TRASLADO: "Traslado", SALIDA_TALLER: "Salida a taller", REGRESO_TALLER: "Regreso de taller", BAJA: "Baja" };
@@ -27,6 +32,37 @@ const ubicacion = (e: Equipo) => e.estado === "EN_TALLER" ? "En taller externo" 
 const fecha = (v: string | null) => v ? new Date(v).toLocaleString("es-AR", { dateStyle: "short", timeStyle: "short" }) : "—";
 const pesos = (v: number) => v.toLocaleString("es-AR", { style: "currency", currency: "ARS" });
 const mensaje = (x: unknown, defecto: string) => x instanceof Error ? x.message : defecto;
+const IMPORTANCIAS: Record<string, string> = { alta: "Alta: si se para, se para la planta", media: "Media", baja: "Baja" };
+const numeroHoras = (v: number) => v.toLocaleString("es-AR", { maximumFractionDigits: 1 });
+
+/** Datos de la ficha ampliada que salen de un formulario (todos opcionales). */
+function datosFicha(f: FormData) {
+  const texto = (n: string) => String(f.get(n) ?? "").trim();
+  const usa = f.get("usa_horometro") === "on"; const horas = texto("horas_actuales"); const valor = texto("valor");
+  return {
+    fecha_instalacion: texto("fecha_instalacion") || null, garantia_hasta: texto("garantia_hasta") || null, proveedor: texto("proveedor"),
+    valor: valor ? Number(valor) : null, datos_tecnicos: texto("datos_tecnicos"), importancia: texto("importancia"), usa_horometro: usa,
+    ...(usa && horas ? { horas_actuales: Number(horas) } : {}),
+  };
+}
+
+function CamposFicha({ equipo, fechaPorDefecto }: { equipo?: Equipo; fechaPorDefecto?: string }) {
+  const [usa, setUsa] = useState(equipo?.usa_horometro ?? false);
+  return <>
+    <div className="campos-en-linea">
+      <label>Fecha de compra o instalación<input name="fecha_instalacion" type="date" max={hoyLocal()} defaultValue={equipo?.fecha_instalacion ?? fechaPorDefecto ?? ""} /></label>
+      <label>Garantía hasta<input name="garantia_hasta" type="date" defaultValue={equipo?.garantia_hasta ?? ""} /></label>
+    </div>
+    <div className="campos-en-linea">
+      <label>Proveedor<input name="proveedor" maxLength={120} defaultValue={equipo?.proveedor} /></label>
+      <label>Valor ($)<input name="valor" type="number" min={0} step="0.01" defaultValue={equipo?.valor ?? ""} /></label>
+    </div>
+    <label>Importancia<select name="importancia" defaultValue={equipo?.importancia ?? ""}><option value="">Sin cargar</option>{Object.entries(IMPORTANCIAS).map(([id, n]) => <option key={id} value={id}>{n}</option>)}</select></label>
+    <label className="tilde"><input type="checkbox" name="usa_horometro" checked={usa} onChange={e => setUsa(e.target.checked)} /> Tiene horómetro (cuenta las horas de uso)</label>
+    {usa && <label>Horas que marca ahora{equipo?.horas_actuales != null ? ` (última: ${numeroHoras(equipo.horas_actuales)})` : ""}<input name="horas_actuales" type="number" min={0} step="0.1" defaultValue={equipo?.horas_actuales ?? ""} /></label>}
+    <label>Datos técnicos<textarea name="datos_tecnicos" maxLength={2000} rows={3} defaultValue={equipo?.datos_tecnicos} placeholder="Potencia, caudal, tensión, medidas de sellos y rodamientos…" /></label>
+  </>;
+}
 
 function lugar(m: Movimiento) {
   if (m.tipo === "TRASLADO") return `${m.desde_sector} → ${m.hacia_sector}`;
@@ -45,10 +81,11 @@ function SelectorSector({ sectores, nombre = "sector_id", excluir, etiqueta = "S
   </select></label>;
 }
 
-function VentanaEquipo({ codigo, sectores, cerrar, cambio }: { codigo: string; sectores: Sector[]; cerrar: () => void; cambio: () => void }) {
+function VentanaEquipo({ codigo, sectores, perfil, cerrar, cambio }: { codigo: string; sectores: Sector[]; perfil: string; cerrar: () => void; cambio: () => void }) {
   const [ficha, setFicha] = useState<Ficha | null>(null); const [error, setError] = useState(""); const [aviso, setAviso] = useState("");
-  const [accion, setAccion] = useState<"traslado" | "taller" | "regreso" | "editar" | "etiqueta" | "baja" | null>(null);
-  const [vista, setVista] = useState<"datos" | "reparaciones" | "historial">("datos");
+  const [accion, setAccion] = useState<"traslado" | "taller" | "regreso" | "editar" | "etiqueta" | "baja" | "horas" | null>(null);
+  const [vista, setVista] = useState<"datos" | "preventivo" | "reparaciones" | "historial">("datos");
+  const [repuestos, setRepuestos] = useState<RepuestoEditable[]>([]);
   const ruta = `activos/equipos/${encodeURIComponent(codigo)}`;
 
   async function cargar() {
@@ -77,11 +114,11 @@ function VentanaEquipo({ codigo, sectores, cerrar, cambio }: { codigo: string; s
           <button onClick={() => { setAviso(""); setAccion("taller"); }}>Enviar a taller</button>
           <button className="primario" onClick={() => { setAviso(""); setAccion("traslado"); }}>Trasladar</button>
         </>}
-        {ficha.estado === "EN_TALLER" && <button className="primario" onClick={() => { setAviso(""); setAccion("regreso"); }}>Registrar regreso</button>}
+        {ficha.estado === "EN_TALLER" && <button className="primario" onClick={() => { setAviso(""); setRepuestos([]); setAccion("regreso"); }}>Registrar regreso</button>}
       </div>
       <div className="pestanas pestanas-chicas">
-        {(["datos", "reparaciones", "historial"] as const).map(v => <button key={v} className={vista === v ? "activo" : ""} onClick={() => setVista(v)}>
-          {v === "datos" ? "Datos" : v === "reparaciones" ? `Reparaciones (${ficha.detalle_reparaciones.length})` : `Historial (${ficha.historial.length})`}</button>)}
+        {(["datos", "preventivo", "reparaciones", "historial"] as const).map(v => <button key={v} className={vista === v ? "activo" : ""} onClick={() => setVista(v)}>
+          {v === "datos" ? "Datos" : v === "preventivo" ? "Preventivo" : v === "reparaciones" ? `Reparaciones (${ficha.detalle_reparaciones.length})` : `Historial (${ficha.historial.length})`}</button>)}
       </div>
       {vista === "datos" && <dl className="ficha">
         <div><dt>Tipo</dt><dd>{ficha.tipo}</dd></div>
@@ -91,8 +128,22 @@ function VentanaEquipo({ codigo, sectores, cerrar, cambio }: { codigo: string; s
         <div><dt>Reparaciones externas</dt><dd>{ficha.reparaciones} · {pesos(ficha.costo_reparaciones)}</dd></div>
         <div><dt>Gasto imputado</dt><dd>{Object.entries(EMPRESAS).map(([id, n]) => `${n} ${pesos(ficha.costo_por_empresa[id] ?? 0)}`).join(" · ")}</dd></div>
         <div><dt>Alta</dt><dd>{ficha.alta_por} · {fecha(ficha.alta_en)}</dd></div>
+        <div><dt>Compra o instalación</dt><dd>{dia(ficha.fecha_instalacion)}</dd></div>
+        <div><dt>Proveedor</dt><dd>{ficha.proveedor || "—"}</dd></div>
+        <div><dt>Garantía</dt><dd>{ficha.garantia_hasta ? `${ficha.garantia_hasta < hoyLocal() ? "Venció el" : "Hasta el"} ${dia(ficha.garantia_hasta)}` : "—"}</dd></div>
+        <div><dt>Valor</dt><dd>{ficha.valor != null ? pesos(ficha.valor) : "—"}</dd></div>
+        <div><dt>Importancia</dt><dd>{ficha.importancia ? IMPORTANCIAS[ficha.importancia] : "—"}</dd></div>
+        <div><dt>Horómetro</dt><dd>{ficha.usa_horometro ? <>{ficha.horas_actuales != null ? `${numeroHoras(ficha.horas_actuales)} h` : "Sin horas cargadas"}{ficha.estado !== "DE_BAJA" && <> · <button className="boton-chico" onClick={() => { setAviso(""); setAccion("horas"); }}>Cargar horas</button></>}</> : "No tiene"}</dd></div>
         {ficha.estado === "DE_BAJA" && <div><dt>Baja</dt><dd>{ficha.baja_motivo} · {ficha.baja_por} · {fecha(ficha.baja_en)}</dd></div>}
+        {ficha.datos_tecnicos && <div className="ficha-ancha"><dt>Datos técnicos</dt><dd className="texto-libre">{ficha.datos_tecnicos}</dd></div>}
       </dl>}
+      {vista === "datos" && ficha.usa_horometro && ficha.lecturas_horometro.length > 0 && <><h3>Lecturas del horómetro</h3><Tabla etiqueta="Lecturas del horómetro" filas={ficha.lecturas_horometro.map(l => ({ ...l }))} columnas={[
+        { clave: "fecha", titulo: "Fecha", valor: l => fecha(l.fecha) },
+        { clave: "horas", titulo: "Horas", valor: l => numeroHoras(l.horas) },
+        { clave: "origen", titulo: "Cargada en", valor: l => l.origen === "mantenimiento" ? "Un mantenimiento" : "La ficha" },
+        { clave: "actor", titulo: "Usuario" },
+      ]} /></>}
+      {vista === "preventivo" && <PlanDelEquipo codigo={ficha.codigo} perfil={perfil} cambio={() => { void cargar(); cambio(); }} />}
       {vista === "reparaciones" && (ficha.detalle_reparaciones.length ? <Tabla etiqueta="Reparaciones externas" filas={ficha.detalle_reparaciones as Array<Reparacion & Record<string, unknown>>} columnas={[
         { clave: "taller", titulo: "Taller" },
         { clave: "motivo", titulo: "Motivo" },
@@ -101,6 +152,7 @@ function VentanaEquipo({ codigo, sectores, cerrar, cambio }: { codigo: string; s
         { clave: "costo", titulo: "Costo", valor: r => r.costo === null ? "—" : pesos(r.costo) },
         { clave: "empresa", titulo: "Factura a", valor: r => r.empresa ? EMPRESAS[r.empresa] ?? r.empresa : "—" },
         { clave: "trabajo_realizado", titulo: "Trabajo", valor: r => r.trabajo_realizado || "—" },
+        { clave: "repuestos", titulo: "Repuestos", valor: r => r.repuestos?.length ? r.repuestos.map(x => `${x.cantidad} × ${x.descripcion}${x.costo != null ? ` (${pesos(x.costo)})` : ""}`).join(", ") : "—" },
       ]} /> : <Vacio>Nunca salió a un taller externo.</Vacio>)}
       {vista === "historial" && <Tabla etiqueta="Historial de movimientos" filas={ficha.historial as Array<Movimiento & Record<string, unknown>>} columnas={[
         { clave: "fecha", titulo: "Fecha", valor: m => fecha(m.fecha) },
@@ -119,17 +171,23 @@ function VentanaEquipo({ codigo, sectores, cerrar, cambio }: { codigo: string; s
         <label>Taller<input name="taller" required maxLength={120} autoFocus /></label>
         <label>Motivo<input name="motivo" required maxLength={300} /></label>
       </Formulario>}
-      {accion === "regreso" && <Formulario titulo="Regreso del taller" boton="Registrar regreso" cerrar={() => setAccion(null)} enviar={async f => { await enviar("/regreso", { costo: Number(f.get("costo")), empresa: f.get("empresa"), trabajo_realizado: f.get("trabajo"), sector_id: f.get("sector_id") }); await hecho("Regreso registrado."); }}>
+      {accion === "regreso" && <Formulario titulo="Regreso del taller" boton="Registrar regreso" cerrar={() => setAccion(null)} enviar={async f => { await enviar("/regreso", { costo: Number(f.get("costo")), empresa: f.get("empresa"), trabajo_realizado: f.get("trabajo"), sector_id: f.get("sector_id"), repuestos: repuestosParaEnviar(repuestos) }); await hecho("Regreso registrado."); }} tamano="ancha">
         <label>Costo de la reparación ($)<input name="costo" type="number" min={0} step="0.01" required autoFocus /></label>
         <label>Empresa a la que va la factura<select name="empresa" required defaultValue=""><option value="" disabled>Elegí la empresa</option>{Object.entries(EMPRESAS).map(([id, n]) => <option key={id} value={id}>{n}</option>)}</select></label>
         <label>Trabajo realizado<input name="trabajo" maxLength={500} /></label>
         <SelectorSector sectores={sectores} etiqueta="Vuelve al sector" />
+        <EditorRepuestos repuestos={repuestos} cambiar={setRepuestos} ayuda="Lo que cambió el taller, para tenerlo anotado. Si el repuesto ya está en la factura del taller, dejá el costo vacío para no contarlo dos veces." />
       </Formulario>}
-      {accion === "editar" && <Formulario titulo="Editar datos" boton="Guardar" cerrar={() => setAccion(null)} enviar={async f => { await enviar("", { descripcion: f.get("descripcion"), marca: f.get("marca"), modelo: f.get("modelo"), numero_serie: f.get("numero_serie") }, "PUT"); await hecho("Datos guardados."); }}>
+      {accion === "horas" && <Formulario titulo="Cargar horas del horómetro" boton="Guardar" cerrar={() => setAccion(null)} enviar={async f => { await enviar("/horometro", { horas: Number(f.get("horas")) }); await hecho("Horas cargadas."); }}>
+        <p className="ayuda">Queda anotado con la fecha y quién lo cargó.{ficha.horas_actuales != null ? ` La última lectura fue ${numeroHoras(ficha.horas_actuales)} h.` : ""}</p>
+        <label>Horas que marca ahora<input name="horas" type="number" min={0} step="0.1" required autoFocus /></label>
+      </Formulario>}
+      {accion === "editar" && <Formulario titulo="Editar datos" boton="Guardar" tamano="ancha" cerrar={() => setAccion(null)} enviar={async f => { await enviar("", { descripcion: f.get("descripcion"), marca: f.get("marca"), modelo: f.get("modelo"), numero_serie: f.get("numero_serie"), ...datosFicha(f) }, "PUT"); await hecho("Datos guardados."); }}>
         <label>Descripción<input name="descripcion" required maxLength={120} defaultValue={ficha.descripcion} /></label>
         <label>Marca<input name="marca" maxLength={60} defaultValue={ficha.marca} /></label>
         <label>Modelo<input name="modelo" maxLength={60} defaultValue={ficha.modelo} /></label>
         <label>Número de serie<input name="numero_serie" maxLength={60} defaultValue={ficha.numero_serie} /></label>
+        <CamposFicha equipo={ficha} />
       </Formulario>}
       {accion === "baja" && <Formulario titulo="Dar de baja" boton="Dar de baja" cerrar={() => setAccion(null)} enviar={async f => { await enviar("/baja", { motivo: f.get("motivo") }); await hecho("Equipo dado de baja."); }}>
         <p className="ayuda">El equipo sigue en la lista marcado «De baja», con todo su historial. Ya no se puede trasladar ni mandar a taller.</p>
@@ -173,7 +231,7 @@ function Catalogo<T extends Record<string, unknown> & { id: string; nombre: stri
 }
 
 export function ActivosGestion({ perfil }: { perfil: string }) {
-  const [pestana, setPestana] = useState<"equipos" | "remitos" | "tipos" | "sectores" | "reparados">("equipos");
+  const [pestana, setPestana] = useState<"equipos" | "preventivo" | "remitos" | "tipos" | "sectores" | "reparados">("equipos");
   const [filtroBodegaSector, setFiltroBodegaSector] = useState("");
   const [tipos, setTipos] = useState<Tipo[]>([]); const [sectores, setSectores] = useState<Sector[]>([]);
   const [equipos, setEquipos] = useState<Equipo[] | null>(null); const [masReparados, setMasReparados] = useState<Equipo[]>([]);
@@ -216,7 +274,7 @@ export function ActivosGestion({ perfil }: { perfil: string }) {
   }
 
   const faltaCatalogo = !tipos.length || !sectores.length;
-  const pestanas = [["equipos", "Equipos"], ["remitos", "Remitos de salida"], ["tipos", "Tipos"], ["sectores", "Sectores"], ["reparados", "Más reparados"]] as const;
+  const pestanas = [["equipos", "Equipos"], ["preventivo", "Preventivo"], ["remitos", "Remitos de salida"], ["tipos", "Tipos"], ["sectores", "Sectores"], ["reparados", "Más reparados"]] as const;
 
   return <>
     <div className="pestanas">
@@ -247,6 +305,7 @@ export function ActivosGestion({ perfil }: { perfil: string }) {
         ]} /> : <Vacio>No hay equipos cargados con estos filtros.</Vacio>}
     </section>}
 
+    {pestana === "preventivo" && <PreventivoGestion perfil={perfil} tipos={tipos} sectores={sectores} abrirEquipo={setAbierto} />}
     {pestana === "remitos" && <RemitosGestion perfil={perfil} sectores={sectores} />}
     {pestana === "tipos" && <Catalogo titulo="Tipos de activo" nuevo="Nuevo tipo" ayuda="Bombas, maquinarias, muebles… El prefijo es el comienzo del código de barras: por ejemplo BOM da BOM-0001." items={tipos} ruta="activos/tipos" cambio={() => void cargarCatalogos()}
       columnas={[{ clave: "nombre", titulo: "Nombre" }, { clave: "prefijo", titulo: "Prefijo del código" }]} campos={t => <>
@@ -272,8 +331,10 @@ export function ActivosGestion({ perfil }: { perfil: string }) {
       ]} /> : <Vacio>Todavía ningún equipo pasó por un taller externo.</Vacio>}
     </section>}
 
-    {alta && <Formulario titulo="Nuevo equipo" boton="Dar de alta" cerrar={() => setAlta(false)} enviar={async f => {
-      const equipo = await api<Equipo>("activos/equipos", { method: "POST", body: JSON.stringify(Object.fromEntries(f.entries())) });
+    {alta && <Formulario titulo="Nuevo equipo" boton="Dar de alta" tamano="ancha" cerrar={() => setAlta(false)} enviar={async f => {
+      const equipo = await api<Equipo>("activos/equipos", { method: "POST", body: JSON.stringify({
+        tipo_id: f.get("tipo_id"), descripcion: f.get("descripcion"), marca: f.get("marca"), modelo: f.get("modelo"),
+        numero_serie: f.get("numero_serie"), sector_id: f.get("sector_id"), ...datosFicha(f) }) });
       setAlta(false); await cargarEquipos(); setAbierto(equipo.codigo);
     }}>
       <label>Tipo<select name="tipo_id" required defaultValue=""><option value="" disabled>Elegí un tipo</option>{tipos.map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}</select></label>
@@ -282,9 +343,10 @@ export function ActivosGestion({ perfil }: { perfil: string }) {
       <label>Modelo<input name="modelo" maxLength={60} /></label>
       <label>Número de serie<input name="numero_serie" maxLength={60} /></label>
       <SelectorSector sectores={sectores} />
+      <details className="mas-datos"><summary>Más datos (opcional): compra, garantía, horómetro…</summary><CamposFicha fechaPorDefecto={hoyLocal()} /></details>
       <p className="ayuda">El código se genera solo y no se repite.</p>
     </Formulario>}
     {camara && <LectorCamara cerrar={() => setCamara(false)} leido={c => { setCamara(false); void abrir(c); }} />}
-    {abierto && <VentanaEquipo key={abierto} codigo={abierto} sectores={sectores} cerrar={() => { setAbierto(null); lector.current?.focus(); }} cambio={() => void cargarEquipos()} />}
+    {abierto && <VentanaEquipo key={abierto} codigo={abierto} sectores={sectores} perfil={perfil} cerrar={() => { setAbierto(null); lector.current?.focus(); }} cambio={() => void cargarEquipos()} />}
   </>;
 }
