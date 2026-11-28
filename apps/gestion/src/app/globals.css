@@ -209,6 +209,16 @@ button:hover {
   height: 64px;
   font-size: 1.25rem;
 }
+.logo-ingreso {
+  display: block;
+  width: 180px;
+  height: auto;
+  margin-bottom: 18px;
+}
+img.isotipo {
+  object-fit: contain;
+  padding: 4px;
+}
 .con-ojo { position: relative; display: grid; }
 .con-ojo input { padding-right: 48px; }
 .con-ojo .ojo {
@@ -1076,7 +1086,7 @@ th button {
 .cel-clave input { flex: 1; min-width: 0; }
 .cel-clave button { min-height: 56px; padding: 0 16px; font-size: 17px; font-weight: 650; border-radius: 12px; border: 2px solid var(--borde); background: #fff; color: var(--verde); }
 .cel-ingreso { justify-content: center; }
-.cel-logo { width: 64px; height: 64px; border-radius: 16px; background: var(--verde); color: #fff; display: grid; place-items: center; font-weight: 800; font-size: 24px; }
+.cel-logo { width: 72px; height: 72px; border-radius: 16px; background: #fff; display: block; object-fit: contain; padding: 6px; }
 .cel-tareas, .cel-lista { display: grid; gap: 12px; }
 .cel-tarea { display: flex; align-items: center; gap: 16px; text-align: left; width: 100%; min-height: 96px; padding: 18px; border-radius: 16px; border: 2px solid #cfdad4; background: #fff; color: var(--tinta); box-shadow: var(--sombra); }
 .cel-tarea strong { display: block; font-size: 21px; }

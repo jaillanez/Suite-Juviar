@@ -84,7 +84,7 @@ function Ingreso({ entrar }: { entrar: (yo: Yo) => void }) {
     finally { setEnviando(false); }
   }
   return <main className="cel cel-ingreso">
-    <span className="cel-logo">SJ</span>
+    <img className="cel-logo" src="/isotipo-enav-juviar.png" alt="Enav Juviar" />
     <h1 className="cel-titulo">Suite Juviar</h1>
     <p className="cel-texto">Entrá con el correo y la contraseña que te dio Sistemas.</p>
     <form className="cel-form" onSubmit={enviar}>
@@ -99,7 +99,7 @@ function Ingreso({ entrar }: { entrar: (yo: Yo) => void }) {
 
 function IngresoPrueba({ entrar }: { entrar: (perfil: Perfil) => void }) {
   const opciones: Perfil[] = ["SUPERADMIN", "MANTENIMIENTO", "ENCARGADO_MANTENIMIENTO", "DEPOSITO", "RRHH", "HYS", "ADMINISTRACION"];
-  return <main className="cel cel-ingreso"><span className="cel-logo">SJ</span><h1 className="cel-titulo">Modo de prueba</h1><p className="cel-texto">Elegí con qué perfil entrar.</p>
+  return <main className="cel cel-ingreso"><img className="cel-logo" src="/isotipo-enav-juviar.png" alt="Enav Juviar" /><h1 className="cel-titulo">Modo de prueba</h1><p className="cel-texto">Elegí con qué perfil entrar.</p>
     <div className="cel-lista">{opciones.map(p => <button key={p} className="cel-opcion" onClick={() => entrar(p)}><strong>{perfiles[p].nombre}</strong></button>)}</div></main>;
 }
 
