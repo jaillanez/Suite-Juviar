@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { abrirArchivo, api } from "@/lib/api";
 import { ErrorVisible, FormularioVentana as Formulario, PanelFirma, Pestanas, Tabla, Vacio, Ventana } from "./compartidos";
+import { EditorRepuestos, repuestosParaEnviar, type RepuestoEditable } from "./preventivo-gestion";
 
 type Item = { descripcion: string; codigo: string | null; cantidad: number; volvio_en: string | null; volvio_por: string };
 type Remito = Record<string, unknown> & {
@@ -58,6 +59,7 @@ function VentanaRemito({ id, sectores, puedeFirmar, cerrar, cambio }: { id: stri
   const ruta = `activos/remitos/${id}`;
   async function cargar() { try { setRemito(await api<Remito>(ruta)); setError(""); } catch (x) { setError(mensaje(x, "No se pudo leer el remito.")); } }
   useEffect(() => { void cargar(); }, [id]);
+  const [repuestos, setRepuestos] = useState<RepuestoEditable[]>([]);
   function hecho(r: Remito, texto: string) { setRemito(r); setAccion(null); setRegreso(null); setAviso(texto); cambio(); }
   async function hacer(sufijo: string, cuerpo: unknown, texto: string) {
     setError(""); setAviso("");
@@ -95,7 +97,7 @@ function VentanaRemito({ id, sectores, puedeFirmar, cerrar, cambio }: { id: stri
         { clave: "cantidad", titulo: "Cant." },
         { clave: "volvio_en", titulo: "Volvió", valor: x => x.volvio_en ? `${fecha(x.volvio_en)} · ${x.volvio_por}`
           : remito.estado !== "AFUERA" ? "—"
-          : x.codigo ? <button onClick={() => setRegreso(x.codigo)}>Registrar regreso</button>
+          : x.codigo ? <button onClick={() => { setRepuestos([]); setRegreso(x.codigo); }}>Registrar regreso</button>
           : <button onClick={() => void hacer(`/items/${x.indice}/regreso`, {}, "Regreso registrado.")}>Volvió</button> },
       ]} />
 
@@ -118,12 +120,13 @@ function VentanaRemito({ id, sectores, puedeFirmar, cerrar, cambio }: { id: stri
       </Formulario>}
       {regreso && <Formulario titulo={`Regreso de ${regreso}`} boton="Registrar regreso" cerrar={() => setRegreso(null)} enviar={async f => {
         hecho(await api<Remito>(`${ruta}/equipos/${encodeURIComponent(regreso)}/regreso`, { method: "POST", body: JSON.stringify({
-          costo: Number(f.get("costo")), empresa: f.get("empresa"), trabajo_realizado: f.get("trabajo"), sector_id: f.get("sector_id") }) }), "Regreso registrado.");
-      }}>
+          costo: Number(f.get("costo")), empresa: f.get("empresa"), trabajo_realizado: f.get("trabajo"), sector_id: f.get("sector_id"), repuestos: repuestosParaEnviar(repuestos) }) }), "Regreso registrado.");
+      }} tamano="ancha">
         <label>Costo de la reparación ($)<input name="costo" type="number" min={0} step="0.01" required autoFocus /></label>
         <label>Empresa a la que va la factura<select name="empresa" required defaultValue=""><option value="" disabled>Elegí la empresa</option>{Object.entries(EMPRESAS).map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></label>
         <label>Trabajo realizado<input name="trabajo" maxLength={500} /></label>
         <label>Vuelve al sector<select name="sector_id" required defaultValue=""><option value="" disabled>Elegí el sector</option>{sectores.map(s => <option key={s.id} value={s.id}>{s.nombre} · {s.bodega_nombre}</option>)}</select></label>
+        <EditorRepuestos repuestos={repuestos} cambiar={setRepuestos} ayuda="Lo que cambió el taller, para tenerlo anotado. Si el repuesto ya está en la factura del taller, dejá el costo vacío para no contarlo dos veces." />
       </Formulario>}
     </>}
   </Ventana>;

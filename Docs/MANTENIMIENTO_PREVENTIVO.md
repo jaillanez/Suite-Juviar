@@ -1,0 +1,101 @@
+# Mantenimiento preventivo
+
+Gestión → Equipos y activos. Sirve para no esperar a que un equipo se rompa: cada tipo de
+equipo tiene su lista de tareas, el sistema calcula cuándo toca cada una y avisa por mail.
+
+## Ficha del equipo
+
+En «Editar datos» de cada equipo, además de marca, modelo y serie, se puede cargar (todo es
+opcional):
+
+- fecha de compra o instalación, proveedor, garantía hasta, valor;
+- datos técnicos (texto libre: potencia, caudal, medidas de sellos…);
+- importancia: alta (si se para, se para la planta), media o baja. Ordena los avisos;
+- si tiene **horómetro** y cuántas horas marca. Cada vez que se cargan las horas queda
+  anotado con la fecha y quién (botón «Cargar horas» en la ficha, o al registrar un
+  mantenimiento).
+
+Los equipos cargados antes siguen igual: los datos nuevos quedan vacíos hasta que alguien los
+complete.
+
+## El plan: tareas por tipo de equipo
+
+Preventivo → Plan por tipo. Cada tarea tiene un nombre, los pasos para tildar y una frecuencia:
+
+- **cada tantos días** (por ejemplo, cada 7 días);
+- **cada tantas horas de uso**: sólo para equipos con horómetro; a los demás no se les pide;
+- **antes de vendimia**: una vez por año, antes de la fecha de vendimia de Parámetros
+  (15 de enero si no se cambia). Lo hecho hasta 90 días después de esa fecha cuenta para esa
+  vendimia (llegó tarde); lo hecho más adelante ya cuenta para la vendimia siguiente.
+
+El plan lo arma el **Encargado de Mantenimiento** (y el superadministrador). El resto de
+Mantenimiento lo ve y registra lo que hace.
+
+**Cargar plan de ejemplo**: agrega tareas pensadas para una bodega (bombas, moledoras y
+despalilladoras, prensas, equipos de frío, compresores, autoelevadores, tableros eléctricos,
+calderas, filtros, línea de envasado, sinfines, tanques) a los tipos que ya existen, según su
+nombre. No toca ni repite lo que ya está cargado. Quedan marcadas «Ejemplo» hasta que alguien
+las edite; se pueden cambiar o borrar. Sólo se cargan con ese botón, nunca solas.
+
+### Ajuste por equipo
+
+En la ficha del equipo → Preventivo → «Ajustar», el Encargado puede no usar una tarea en ese
+equipo o darle otra frecuencia. «Volver a lo del tipo» deshace el ajuste.
+
+## Vencimientos
+
+Para cada equipo que no está dado de baja y cada tarea que le corresponde:
+
+- próxima vez = última vez que se hizo + la frecuencia;
+- si nunca se hizo: se cuenta desde la fecha de compra o instalación y, si no está, desde
+  el alta en el sistema. Para las tareas por horas, desde la primera lectura del horómetro.
+
+Estados: **vencida**, **vence este mes**, **al día**. Las tareas por horas calculan la fecha
+aproximada según cuántas horas por día se viene usando el equipo (con dos lecturas o más);
+sin eso, avisan cuando falta menos del 10 % de las horas. Un equipo con horómetro sin horas
+cargadas figura como «Faltan las horas».
+
+Preventivo → Vencimientos muestra lo vencido y lo próximo, con filtros por bodega, sector y
+tipo. Tocando una fila se abre el equipo; en su ficha está el plan y el historial.
+
+## Registrar lo hecho
+
+Botón «Registrar mantenimiento» (en Vencimientos, en Hechos o en la ficha): equipo, tarea (u
+«otro trabajo» fuera del plan), fecha (hoy si no se cambia; no puede ser posterior), quién lo
+hizo, tiempo, observaciones, pasos tildados, horas del horómetro (obligatorias en tareas por
+horas) y **repuestos cambiados** (descripción, cantidad y costo; sólo queda anotado, no hay
+stock).
+
+Al registrar el regreso de un equipo de un taller externo también se pueden anotar los
+repuestos que cambió el taller. Si ya están en la factura del taller, conviene dejar el costo
+vacío para no contarlos dos veces.
+
+Preventivo → Hechos lista lo registrado (del 1.º del mes a hoy si no se cambian las fechas).
+El Encargado puede borrar un registro cargado por error.
+
+## Avisos por mail
+
+Gestión → Parámetros → «Mantenimiento preventivo: vendimia y avisos por mail»:
+
+- fecha de vendimia;
+- quién recibe los avisos: se eligen usuarios activos de la suite que tengan mail;
+- día del mes del **resumen mensual** y hora a partir de la cual sale;
+- **aviso semanal** sí o no, qué día y cuántos días para adelante mira.
+
+El resumen mensual trae: lo vencido, lo que vence en el mes, los equipos que están en un taller
+externo hace más de los «días máximos afuera» de los remitos (sin ese número cargado, todos los
+que están en taller) y lo que se gastó el mes anterior (talleres externos y repuestos de los
+mantenimientos hechos en planta). El aviso semanal trae lo que vence en los días elegidos y lo
+ya vencido.
+
+Los mails salen por la misma casilla de Gmail de RRHH que usa «¿Olvidaste tu contraseña?». La
+API revisa cada 15 minutos si toca mandar alguno; cada resumen sale una sola vez por mes (o por
+semana) y queda anotado. Si ese día el sistema estuvo apagado o el correo falló, sale apenas se
+pueda. «Enviar resumen ahora» sirve para probar: no cuenta como el envío del mes.
+
+Para apagar los envíos automáticos en un servidor: `SJ_AVISOS_MANTENIMIENTO=0`.
+
+## Instalación
+
+No hace falta nada en las bases PostgreSQL: todo queda en la base local del módulo (SQLite),
+igual que los equipos.

@@ -149,6 +149,9 @@ def construir_routers(rrhh):
         "activos": crear_activos(
             entorno, ruta_modulos, puerta=PuertaDMZ(dsn_fila) if dsn_fila else None,
             sincronizar_cada=60 if dsn_fila and os.getenv("SJ_SINCRONIZAR_REMITOS", "1").strip() not in {"0", "false", "no"}
+            else None,
+            # Resumen mensual y aviso semanal de mantenimiento: sale por la casilla de RRHH de Parámetros.
+            avisar_cada=900 if os.getenv("SJ_AVISOS_MANTENIMIENTO", "1").strip() not in {"0", "false", "no"}
             else None),
         "mosto": crear_mosto(mosto, entorno),
         "controles-arca": crear_controles_arca(controles, entorno),

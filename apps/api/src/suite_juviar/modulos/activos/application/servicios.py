@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import asdict, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 from threading import RLock
 from typing import Any
 from uuid import uuid4
@@ -14,17 +14,37 @@ from ..domain.modelos import (
     EMPRESAS,
     Activo,
     EstadoActivo,
+    LecturaHorometro,
     Movimiento,
     Reparacion,
+    RepuestoCambiado,
     Sector,
     TipoActivo,
     TipoMovimiento,
 )
 from ..domain.puertos import RepositorioActivos
 
+# San Juan no cambia la hora en verano: UTC−3 todo el año.
+ZONA_LOCAL = timezone(timedelta(hours=-3), "San Juan")
+# Datos de la ficha ampliada que se pueden cambiar desde «Editar datos».
+CAMPOS_FICHA = ("descripcion", "marca", "modelo", "numero_serie", "fecha_instalacion", "proveedor",
+                "garantia_hasta", "valor", "datos_tecnicos", "importancia", "usa_horometro")
+
 
 def _ahora() -> datetime:
     return datetime.now(UTC)
+
+
+def fecha_local(momento: datetime) -> date:
+    return (momento if momento.tzinfo else momento.replace(tzinfo=UTC)).astimezone(ZONA_LOCAL).date()
+
+
+def _limpio(campo: str, valor: Any) -> Any:
+    if isinstance(valor, str):
+        valor = valor.strip()
+        if campo == "importancia":
+            valor = valor.lower()
+    return valor
 
 
 def _mismo_nombre(a: str, b: str) -> bool:
@@ -101,28 +121,67 @@ class GestionarActivos:
 
     # --- Activos ---------------------------------------------------------
     def dar_de_alta(self, tipo_id: str, descripcion: str, sector_id: str, actor: str,
-                    marca: str = "", modelo: str = "", numero_serie: str = "") -> Activo:
+                    marca: str = "", modelo: str = "", numero_serie: str = "", *,
+                    horas_actuales: float | None = None, **ficha: Any) -> Activo:
         tipo = self._tipo(tipo_id)
         self._sector(sector_id)
+        extra = {c: _limpio(c, v) for c, v in ficha.items() if c in CAMPOS_FICHA}
         with self._bloqueo:
             patron = re.compile(rf"^{tipo.prefijo}-(\d+)$")
             usados = [int(m.group(1)) for c in self.repo.activos if (m := patron.match(c))]
             codigo = f"{tipo.prefijo}-{max(usados, default=0) + 1:04d}"
             activo = Activo(codigo, tipo_id, descripcion.strip(), sector_id, marca.strip(),
-                            modelo.strip(), numero_serie.strip(), EstadoActivo.EN_PLANTA, _ahora(), actor)
+                            modelo.strip(), numero_serie.strip(), EstadoActivo.EN_PLANTA, _ahora(), actor,
+                            **extra)
+            self._validar_fechas(activo)
             self.repo.activos[codigo] = activo
         self.repo.registrar_movimiento(Movimiento(codigo, TipoMovimiento.ALTA, activo.alta_en, actor,
                                                   hacia_sector_id=sector_id))
+        if horas_actuales is not None:
+            activo = self.cargar_horas(codigo, horas_actuales, actor)
         return activo
 
-    def editar(self, codigo: str, descripcion: str, marca: str = "", modelo: str = "",
-               numero_serie: str = "") -> Activo:
+    def editar(self, codigo: str, actor: str = "", **cambios: Any) -> Activo:
+        """Cambia sólo los datos que llegan; las horas se cargan con `cargar_horas` (quedan en el historial)."""
+        desconocidos = set(cambios) - set(CAMPOS_FICHA) - {"horas_actuales"}
+        if desconocidos:
+            raise ValueError(f"Dato desconocido: {', '.join(sorted(desconocidos))}.")
+        horas = cambios.pop("horas_actuales", None)
         with self._bloqueo:
-            self._no_de_baja(self.obtener(codigo))
-            activo = replace(self.obtener(codigo), descripcion=descripcion.strip(), marca=marca.strip(),
-                             modelo=modelo.strip(), numero_serie=numero_serie.strip())
-            self.repo.activos[codigo] = activo
+            actual = self.obtener(codigo)
+            self._no_de_baja(actual)
+            activo = replace(actual, **{c: _limpio(c, v) for c, v in cambios.items()})
+            if not activo.usa_horometro and activo.horas_actuales is not None:
+                activo = replace(activo, horas_actuales=None)
+            self._validar_fechas(activo)
+            self.repo.activos[activo.codigo] = activo
+            if horas is not None and horas != activo.horas_actuales:
+                activo = self.cargar_horas(activo.codigo, horas, actor)
             return activo
+
+    @staticmethod
+    def _validar_fechas(activo: Activo) -> None:
+        hoy = fecha_local(_ahora())
+        if activo.fecha_instalacion and activo.fecha_instalacion > hoy:
+            raise ValueError("La fecha de compra o instalación no puede ser posterior a hoy.")
+        if activo.garantia_hasta and activo.fecha_instalacion and activo.garantia_hasta < activo.fecha_instalacion:
+            raise ValueError("La garantía no puede terminar antes de la compra o instalación.")
+
+    def cargar_horas(self, codigo: str, horas: float, actor: str, origen: str = "ficha",
+                     momento: datetime | None = None) -> Activo:
+        """Anota la lectura del horómetro y la deja en el historial con fecha y quién."""
+        with self._bloqueo:
+            activo = self.obtener(codigo)
+            self._no_de_baja(activo)
+            if not activo.usa_horometro:
+                raise ValueError("Este equipo no tiene horómetro. Marcalo en «Editar datos».")
+            activo = replace(activo, horas_actuales=horas)
+            self.repo.activos[activo.codigo] = activo
+            self.repo.registrar_lectura(LecturaHorometro(activo.codigo, horas, momento or _ahora(), actor, origen))
+            return activo
+
+    def lecturas_de(self, codigo: str) -> list[LecturaHorometro]:
+        return sorted((x for x in self.repo.lecturas() if x.codigo == codigo), key=lambda x: x.fecha)
 
     def obtener(self, codigo: str) -> Activo:
         try:
@@ -159,7 +218,8 @@ class GestionarActivos:
             return reparacion
 
     def registrar_regreso(self, codigo: str, costo: float, trabajo_realizado: str, hacia_sector_id: str,
-                          actor: str, empresa: str) -> Reparacion:
+                          actor: str, empresa: str,
+                          repuestos: tuple[RepuestoCambiado, ...] | list[RepuestoCambiado] = ()) -> Reparacion:
         with self._bloqueo:
             activo = self.obtener(codigo)
             self._sector(hacia_sector_id)
@@ -167,7 +227,8 @@ class GestionarActivos:
             if activo.estado is not EstadoActivo.EN_TALLER or abierta is None:
                 raise ValueError("El equipo no figura en un taller externo.")
             cerrada = replace(abierta, regreso_en=_ahora(), regreso_por=actor, costo=costo,
-                              trabajo_realizado=trabajo_realizado.strip(), empresa=empresa.strip().upper())
+                              trabajo_realizado=trabajo_realizado.strip(), empresa=empresa.strip().upper(),
+                              repuestos=tuple(repuestos))
             self.repo.reparaciones[cerrada.id] = cerrada
             self.repo.activos[activo.codigo] = replace(activo, estado=EstadoActivo.EN_PLANTA, sector_id=hacia_sector_id)
             self.repo.registrar_movimiento(Movimiento(activo.codigo, TipoMovimiento.REGRESO_TALLER, cerrada.regreso_en,
@@ -250,4 +311,5 @@ class GestionarActivos:
             **self.vista(activo),
             "historial": sorted(historial, key=lambda m: m["fecha"], reverse=True),
             "detalle_reparaciones": [asdict(r) for r in self._reparaciones_de(activo.codigo)],
+            "lecturas_horometro": [asdict(x) for x in reversed(self.lecturas_de(activo.codigo))][:50],
         }

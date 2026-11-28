@@ -1231,3 +1231,28 @@ th button {
 .campo-extraido .origen { font-size: .85rem; color: var(--muted); }
 .lectura-ia-estado { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 @media (max-width: 600px) { .modal-completa { height: calc(100dvh - 20px); padding: 12px; } }
+
+/* ---------- Mantenimiento preventivo ---------- */
+.estado-prev-vencida { background: #fbe3e1; color: #8a1c12; }
+.estado-prev-este_mes { background: #fff1cf; color: #76500b; }
+.estado-prev-al_dia { background: #e3f1e9; color: #1f5c45; }
+.estado-prev-sin_horas, .estado-prev-no_aplica { background: #eceeed; color: #5b6b64; }
+.resumen-preventivo { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
+.resumen-preventivo button.estado { border: 1px solid transparent; cursor: pointer; font-size: .85rem; padding: 6px 12px; min-height: 0; }
+.resumen-preventivo button.elegido { border-color: currentColor; }
+.marca-ejemplo { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; border: 1px dashed var(--muted); color: var(--muted); font-size: .7rem; font-weight: 700; vertical-align: middle; }
+.item-repuesto { display: grid; grid-template-columns: minmax(0, 2fr) 90px 120px 40px; gap: 6px; align-items: center; margin-bottom: 6px; }
+.item-repuesto > * { min-width: 0; }
+.item-repuesto button { padding: 0; }
+@media (max-width: 720px) { .item-repuesto { grid-template-columns: 1fr 1fr 40px; } .item-repuesto input:first-child { grid-column: 1 / -1; } }
+.campos-en-linea { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+label.tilde { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+label.tilde input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; flex: none; }
+.pasos-lista { margin: 0; padding-left: 18px; }
+.pasos-lista li { margin: 2px 0; }
+.ficha .ficha-ancha { grid-column: 1 / -1; }
+.texto-libre { white-space: pre-wrap; font-weight: 500; }
+.boton-chico { min-height: 0; padding: 2px 10px; font-size: .8rem; }
+.mas-datos { border: 1px solid var(--borde); border-radius: 10px; padding: 8px 12px; }
+.mas-datos[open] { display: grid; gap: 14px; }
+.mas-datos summary { cursor: pointer; font-weight: 600; }

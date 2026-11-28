@@ -49,3 +49,9 @@ Gestión → Parámetros → «Remitos de salida de Mantenimiento»:
 ## Instalación
 
 Aplicar `infra/041_remitos_mantenimiento.sql` en la base de la fila antes de instalar el código.
+
+## Mantenimiento preventivo
+
+Plan por tipo de equipo, vencimientos, registro de lo hecho con repuestos y avisos por mail:
+ver `MANTENIMIENTO_PREVENTIVO.md`. Al registrar el regreso de un equipo también se pueden anotar
+los repuestos que cambió el taller.

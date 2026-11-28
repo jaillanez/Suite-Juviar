@@ -5,7 +5,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
-from .modelos import Activo, Movimiento, Reparacion, Sector, TipoActivo
+from .modelos import Activo, LecturaHorometro, Movimiento, Reparacion, Sector, TipoActivo
+from .preventivo import (
+    AjusteTarea,
+    EnvioAviso,
+    MantenimientoHecho,
+    ParametrosPreventivo,
+    TareaPreventiva,
+)
 from .remitos import MensajeWhatsapp, ParametrosRemitos, Remito
 
 
@@ -18,6 +25,18 @@ class RepositorioActivos(Protocol):
     def registrar_movimiento(self, movimiento: Movimiento) -> None: ...
 
     def movimientos(self) -> list[Movimiento]: ...
+
+    def registrar_lectura(self, lectura: LecturaHorometro) -> None: ...
+
+    def lecturas(self) -> list[LecturaHorometro]: ...
+
+
+class RepositorioPreventivo(Protocol):
+    tareas: MutableMapping[str, TareaPreventiva]
+    ajustes: MutableMapping[str, AjusteTarea]  # clave: AjusteTarea.clave(codigo, tarea_id)
+    hechos: MutableMapping[str, MantenimientoHecho]
+    parametros: MutableMapping[str, ParametrosPreventivo]
+    envios: MutableMapping[str, EnvioAviso]
 
 
 class Impresora(Protocol):

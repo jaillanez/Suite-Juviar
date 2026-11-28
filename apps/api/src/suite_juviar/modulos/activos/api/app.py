@@ -6,6 +6,7 @@ import logging
 import threading
 from collections.abc import Callable
 from dataclasses import asdict
+from datetime import date
 from io import BytesIO
 from typing import Annotated, Literal
 
@@ -15,17 +16,21 @@ from pydantic import BaseModel, Field
 
 from suite_juviar.plataforma.identidad.api.dependencias import (
     SesionActual,
+    enviar_correo_interno,
     exigir_identidad_configurada,
     exigir_permiso,
+    usuarios_de_la_suite,
 )
 
+from ..application.preventivo import EnviarCorreo, GestionarPreventivo, ListarUsuarios
 from ..application.remitos import GestionarRemitos
 from ..application.servicios import GestionarActivos
-from ..domain.modelos import BODEGAS
+from ..domain.modelos import BODEGAS, RepuestoCambiado
+from ..domain.preventivo import texto_frecuencia
 from ..domain.puertos import Impresora, PuertaGuardia
 from ..infrastructure.guardia_dmz import PuertaSinConfigurar
 from ..infrastructure.remito_pdf import remito_pdf
-from ..infrastructure.sqlite import ActivosSQLite, RemitosSQLite
+from ..infrastructure.sqlite import ActivosSQLite, PreventivoSQLite, RemitosSQLite
 from ..infrastructure.zebra import (
     PUERTO_ZEBRA,
     ConfiguracionEtiqueta,
@@ -35,6 +40,8 @@ from ..infrastructure.zebra import (
 )
 
 Costo = Annotated[float, Field(ge=0, lt=1e10, allow_inf_nan=False)]
+Horas = Annotated[float, Field(ge=0, lt=1e7, allow_inf_nan=False)]
+Frecuencia = Literal["dias", "horas", "vendimia"]
 _registro = logging.getLogger(__name__)
 
 
@@ -53,6 +60,70 @@ class ActivoEntrada(BaseModel):
     marca: str = Field(default="", max_length=60)
     modelo: str = Field(default="", max_length=60)
     numero_serie: str = Field(default="", max_length=60)
+    # Ficha ampliada, todo opcional. Al editar sólo cambia lo que llega.
+    fecha_instalacion: date | None = None
+    proveedor: str = Field(default="", max_length=120)
+    garantia_hasta: date | None = None
+    valor: Costo | None = None
+    datos_tecnicos: str = Field(default="", max_length=2000)
+    importancia: Literal["", "alta", "media", "baja"] = ""
+    usa_horometro: bool = False
+    horas_actuales: Horas | None = None
+
+
+class RepuestoEntrada(BaseModel):
+    descripcion: str = Field(min_length=1, max_length=120)
+    cantidad: float = Field(default=1, gt=0, lt=1e6, allow_inf_nan=False)
+    costo: Costo | None = None
+
+    def dominio(self) -> RepuestoCambiado:
+        return RepuestoCambiado(self.descripcion.strip(), self.cantidad, self.costo)
+
+
+class TareaEntrada(BaseModel):
+    tipo_id: str
+    nombre: str = Field(min_length=1, max_length=120)
+    frecuencia: Frecuencia
+    cada: int | None = Field(default=None, ge=1, le=100_000)
+    pasos: list[Annotated[str, Field(max_length=200)]] = Field(default=[], max_length=40)
+
+
+class AjusteEntrada(BaseModel):
+    activa: bool = True
+    frecuencia: Frecuencia | None = None
+    cada: int | None = Field(default=None, ge=1, le=100_000)
+
+
+class HechoEntrada(BaseModel):
+    codigo: str = Field(min_length=1, max_length=20)
+    tarea_id: str | None = None  # sin tarea = otro trabajo fuera del plan
+    otro: str = Field(default="", max_length=200)
+    fecha: date | None = None  # sin fecha: hoy
+    hecho_por: str = Field(min_length=1, max_length=120)
+    minutos: int | None = Field(default=None, ge=1, le=10_000)
+    observaciones: str = Field(default="", max_length=1000)
+    pasos_hechos: list[Annotated[str, Field(max_length=200)]] = Field(default=[], max_length=40)
+    horas: Horas | None = None
+    repuestos: list[RepuestoEntrada] = Field(default=[], max_length=30)
+
+
+class HorasEntrada(BaseModel):
+    horas: Horas
+
+
+class ParametrosPreventivoEntrada(BaseModel):
+    vendimia_mes: int = Field(default=1, ge=1, le=12)
+    vendimia_dia: int = Field(default=15, ge=1, le=31)
+    destinatarios: list[str] = Field(default=[], max_length=50)
+    dia_resumen: int = Field(default=1, ge=1, le=28)
+    aviso_semanal: bool = False
+    dia_semanal: int = Field(default=0, ge=0, le=6)
+    dias_anticipacion: int = Field(default=7, ge=1, le=60)
+    hora_envio: int = Field(default=7, ge=0, le=23)
+
+
+class EnviarResumenEntrada(BaseModel):
+    tipo: Literal["mensual", "semanal"] = "mensual"
 
 
 class AltaEntrada(ActivoEntrada):
@@ -75,6 +146,7 @@ class RegresoTallerEntrada(BaseModel):
     trabajo_realizado: str = Field(default="", max_length=500)
     sector_id: str
     empresa: str
+    repuestos: list[RepuestoEntrada] = Field(default=[], max_length=30)
 
 
 class BajaEntrada(BaseModel):
@@ -130,16 +202,26 @@ def crear_router(
     crear_impresora: Callable[[str, int], Impresora] = ImpresoraZebraRed,
     puerta: PuertaGuardia | None = None,
     sincronizar_cada: int | None = None,
+    *,
+    avisar_cada: int | None = None,
+    enviar_correo: EnviarCorreo | None = enviar_correo_interno,
+    listar_usuarios: ListarUsuarios | None = None,
 ) -> APIRouter:
     exigir_identidad_configurada(entorno)
     repo = ActivosSQLite(ruta_base)
     servicio = GestionarActivos(repo)
     remitos = GestionarRemitos(RemitosSQLite(ruta_base), servicio, puerta or PuertaSinConfigurar())
+    preventivo = GestionarPreventivo(
+        PreventivoSQLite(ruta_base), servicio, listar_usuarios or _usuarios_de_la_suite, enviar_correo,
+        dias_maximos_taller=lambda: remitos.parametros().dias_maximos_fuera)
     if sincronizar_cada:
         _iniciar_sincronizacion(remitos, sincronizar_cada)
+    if avisar_cada:
+        _iniciar_avisos(preventivo, avisar_cada)
     app = APIRouter()
     operar = [Depends(exigir_permiso("activos.gestionar"))]
     firmar = [Depends(exigir_permiso("activos.remitos.firmar"))]
+    planificar = [Depends(exigir_permiso("activos.preventivo.planificar"))]
     administrar = [Depends(exigir_permiso("parametros.gestionar"))]
 
     def hacer(funcion):
@@ -200,7 +282,7 @@ def crear_router(
     def regreso_equipo(remito_id: str, codigo: str, entrada: RegresoTallerEntrada, sesion: SesionActual):
         return hacer(lambda: remitos.vista(remitos.regreso_equipo(
             remito_id, codigo, entrada.costo, entrada.trabajo_realizado, entrada.sector_id, entrada.empresa,
-            sesion.actor)))
+            sesion.actor, [r.dominio() for r in entrada.repuestos])))
 
     @app.get("/remitos/{remito_id}/pdf", dependencies=operar)
     def pdf_remito(remito_id: str):
@@ -326,8 +408,11 @@ def crear_router(
     @app.post("/equipos", status_code=201, dependencies=operar)
     def alta(entrada: AltaEntrada, sesion: SesionActual):
         try:
+            extra = entrada.model_dump(exclude={"tipo_id", "sector_id", "descripcion", "marca", "modelo",
+                                                "numero_serie", "horas_actuales"})
             activo = servicio.dar_de_alta(entrada.tipo_id, entrada.descripcion, entrada.sector_id, sesion.actor,
-                                          entrada.marca, entrada.modelo, entrada.numero_serie)
+                                          entrada.marca, entrada.modelo, entrada.numero_serie,
+                                          horas_actuales=entrada.horas_actuales, **extra)
             return servicio.vista(activo)
         except (ValueError, LookupError) as exc:
             raise _error(exc) from exc
@@ -340,12 +425,14 @@ def crear_router(
             raise _error(exc) from exc
 
     @app.put("/equipos/{codigo}", dependencies=operar)
-    def editar(codigo: str, entrada: ActivoEntrada):
-        try:
-            return servicio.vista(servicio.editar(codigo, entrada.descripcion, entrada.marca, entrada.modelo,
-                                                  entrada.numero_serie))
-        except (ValueError, LookupError) as exc:
-            raise _error(exc) from exc
+    def editar(codigo: str, entrada: ActivoEntrada, sesion: SesionActual):
+        # Sólo lo que llega: una pantalla vieja que manda cuatro datos no borra la ficha ampliada.
+        return hacer(lambda: servicio.vista(servicio.editar(
+            codigo, sesion.actor, **entrada.model_dump(include=entrada.model_fields_set | {"descripcion"}))))
+
+    @app.post("/equipos/{codigo}/horometro", dependencies=operar)
+    def cargar_horas(codigo: str, entrada: HorasEntrada, sesion: SesionActual):
+        return hacer(lambda: servicio.vista(servicio.cargar_horas(codigo, entrada.horas, sesion.actor)))
 
     @app.post("/equipos/{codigo}/traslado", dependencies=operar)
     def trasladar(codigo: str, entrada: TrasladoEntrada, sesion: SesionActual):
@@ -365,7 +452,8 @@ def crear_router(
     def registrar_regreso(codigo: str, entrada: RegresoTallerEntrada, sesion: SesionActual):
         try:
             return asdict(servicio.registrar_regreso(codigo, entrada.costo, entrada.trabajo_realizado,
-                                                     entrada.sector_id, sesion.actor, entrada.empresa))
+                                                     entrada.sector_id, sesion.actor, entrada.empresa,
+                                                     [r.dominio() for r in entrada.repuestos]))
         except (ValueError, LookupError) as exc:
             raise _error(exc) from exc
 
@@ -395,7 +483,111 @@ def crear_router(
             raise HTTPException(502, str(exc)) from exc
         return {"ok": True, "copias": entrada.copias}
 
+    # --- Mantenimiento preventivo -----------------------------------------
+    def vista_tarea(t) -> dict:
+        tipo = repo.tipos.get(t.tipo_id)
+        return {**asdict(t), "tipo": tipo.nombre if tipo else "",
+                "frecuencia_texto": texto_frecuencia(t.frecuencia, t.cada)}
+
+    @app.get("/preventivo/tareas", dependencies=operar)
+    def tareas(tipo_id: str | None = None):
+        return [vista_tarea(t) for t in preventivo.tareas(tipo_id)]
+
+    @app.post("/preventivo/tareas", status_code=201, dependencies=planificar)
+    def crear_tarea(entrada: TareaEntrada, sesion: SesionActual):
+        return hacer(lambda: vista_tarea(preventivo.guardar_tarea(
+            entrada.tipo_id, entrada.nombre, entrada.frecuencia, entrada.cada, entrada.pasos, sesion.actor)))
+
+    @app.put("/preventivo/tareas/{tarea_id}", dependencies=planificar)
+    def editar_tarea(tarea_id: str, entrada: TareaEntrada, sesion: SesionActual):
+        return hacer(lambda: vista_tarea(preventivo.guardar_tarea(
+            entrada.tipo_id, entrada.nombre, entrada.frecuencia, entrada.cada, entrada.pasos, sesion.actor,
+            tarea_id)))
+
+    @app.delete("/preventivo/tareas/{tarea_id}", status_code=204, dependencies=planificar)
+    def eliminar_tarea(tarea_id: str):
+        hacer(lambda: preventivo.eliminar_tarea(tarea_id))
+
+    @app.post("/preventivo/plan-de-ejemplo", dependencies=planificar)
+    def plan_de_ejemplo(sesion: SesionActual):
+        return preventivo.cargar_ejemplo(sesion.actor)
+
+    @app.get("/preventivo/vencimientos", dependencies=operar)
+    def vencimientos(bodega: str | None = None, sector_id: str | None = None, tipo_id: str | None = None,
+                     estado: str | None = None):
+        return preventivo.vencimientos(bodega, sector_id, tipo_id, estado)
+
+    @app.get("/preventivo/hechos", dependencies=operar)
+    def hechos(desde: date | None = None, hasta: date | None = None, codigo: str | None = None):
+        return preventivo.hechos(desde, hasta, codigo)
+
+    @app.post("/preventivo/hechos", status_code=201, dependencies=operar)
+    def registrar_hecho(entrada: HechoEntrada, sesion: SesionActual):
+        return hacer(lambda: asdict(preventivo.registrar(
+            entrada.codigo, entrada.tarea_id, entrada.fecha or preventivo.hoy(), entrada.hecho_por, sesion.actor,
+            otro=entrada.otro, minutos=entrada.minutos, observaciones=entrada.observaciones,
+            pasos_hechos=entrada.pasos_hechos, horas=entrada.horas,
+            repuestos=[r.dominio() for r in entrada.repuestos])))
+
+    @app.delete("/preventivo/hechos/{hecho_id}", status_code=204, dependencies=planificar)
+    def eliminar_hecho(hecho_id: str):
+        hacer(lambda: preventivo.eliminar_hecho(hecho_id))
+
+    @app.get("/equipos/{codigo}/preventivo", dependencies=operar)
+    def plan_equipo(codigo: str):
+        return hacer(lambda: preventivo.plan_equipo(codigo))
+
+    @app.put("/equipos/{codigo}/preventivo/{tarea_id}", dependencies=planificar)
+    def ajustar_tarea(codigo: str, tarea_id: str, entrada: AjusteEntrada, sesion: SesionActual):
+        return hacer(lambda: asdict(preventivo.ajustar(codigo, tarea_id, entrada.activa, entrada.frecuencia,
+                                                       entrada.cada, sesion.actor)))
+
+    @app.delete("/equipos/{codigo}/preventivo/{tarea_id}", status_code=204, dependencies=planificar)
+    def quitar_ajuste(codigo: str, tarea_id: str):
+        hacer(lambda: preventivo.quitar_ajuste(codigo, tarea_id))
+
+    @app.get("/parametros-preventivo", dependencies=operar)
+    def ver_parametros_preventivo():
+        return preventivo.vista_parametros()
+
+    @app.put("/parametros-preventivo", dependencies=administrar)
+    def guardar_parametros_preventivo(entrada: ParametrosPreventivoEntrada, sesion: SesionActual):
+        hacer(lambda: preventivo.guardar_parametros(sesion.actor, **entrada.model_dump()))
+        return preventivo.vista_parametros()
+
+    @app.get("/parametros-preventivo/usuarios", dependencies=administrar)
+    def usuarios_para_avisos():
+        return preventivo.usuarios_para_avisos()
+
+    @app.get("/parametros-preventivo/envios", dependencies=administrar)
+    def envios_preventivo():
+        return preventivo.envios()
+
+    @app.post("/parametros-preventivo/enviar-ahora", dependencies=administrar)
+    def enviar_resumen_ahora(entrada: EnviarResumenEntrada, sesion: SesionActual):
+        return hacer(lambda: asdict(preventivo.enviar_ahora(entrada.tipo, sesion.actor)))
+
     return app
+
+
+def _usuarios_de_la_suite() -> list[dict]:
+    return [{"id": u.id, "nombre": u.nombre, "email": u.email, "perfil": u.perfil, "activo": u.activo}
+            for u in usuarios_de_la_suite()]
+
+
+def _iniciar_avisos(preventivo: GestionarPreventivo, cada_segundos: int) -> threading.Thread:
+    """Revisa cada tanto si toca mandar el resumen mensual o el aviso semanal (no los repite)."""
+    def ciclo() -> None:
+        while True:
+            threading.Event().wait(cada_segundos)
+            try:
+                preventivo.revisar_envios()
+            except Exception:  # noqa: BLE001 - el ciclo no se corta por un error puntual
+                _registro.exception("No se pudieron revisar los avisos de mantenimiento.")
+
+    hilo = threading.Thread(target=ciclo, name="avisos-mantenimiento", daemon=True)
+    hilo.start()
+    return hilo
 
 
 def _iniciar_sincronizacion(remitos: GestionarRemitos, cada_segundos: int) -> threading.Thread:
