@@ -32,7 +32,7 @@ export default function SubirFactura() {
 
   if (estado === "cargando") return <main className="cel" aria-busy="true"><p className="cel-cargando">Cargando…</p></main>;
   if (estado === "sin_link") return <main className="cel cel-ingreso">
-    <span className="cel-logo">SJ</span>
+    <img className="cel-logo" src="/isotipo-enav-juviar.png" alt="Enav Juviar" />
     <h1 className="cel-titulo">Subir facturas</h1>
     <p className="cel-texto">Para entrar, abrí el link personal que te mandó Administración (por ejemplo por WhatsApp).</p>
     <p className="cel-pie">Si no lo tenés o dejó de andar, pedile uno nuevo a Administración.</p>
@@ -75,7 +75,7 @@ function TecladoPin({ codigo, entrar }: { codigo: string; entrar: (yo: Yo) => vo
   });
 
   return <main className="cel cel-ingreso">
-    <span className="cel-logo">SJ</span>
+    <img className="cel-logo" src="/isotipo-enav-juviar.png" alt="Enav Juviar" />
     <h1 className="cel-titulo">Subir facturas</h1>
     {sinTeclado ? <p className="cel-error" role="alert">{error}</p> : <>
       <p className="cel-texto">Escribí tu PIN de {LARGO_PIN} números.</p>

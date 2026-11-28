@@ -22,7 +22,7 @@ export function RecuperarClave() {
     finally { setEnviando(false); }
   }
   return <main className="cel cel-ingreso">
-    <span className="cel-logo">SJ</span>
+    <img className="cel-logo" src="/isotipo-enav-juviar.png" alt="Enav Juviar" />
     <h1 className="cel-titulo">Recuperar contraseña</h1>
     {listo ? <>
       <p className="cel-exito" role="status">{listo}</p>
@@ -68,7 +68,7 @@ export function RestablecerClave() {
 
   if (token === null) return <main className="cel" aria-busy="true"><p className="cel-cargando">Cargando…</p></main>;
   return <main className="cel cel-ingreso">
-    <span className="cel-logo">SJ</span>
+    <img className="cel-logo" src="/isotipo-enav-juviar.png" alt="Enav Juviar" />
     <h1 className="cel-titulo">Elegí una contraseña nueva</h1>
     {listo ? <>
       <p className="cel-exito" role="status">Listo, ya cambiaste la contraseña. Por seguridad se cerraron las sesiones que tenías abiertas.</p>
