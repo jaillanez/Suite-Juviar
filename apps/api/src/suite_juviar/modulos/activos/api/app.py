@@ -26,7 +26,7 @@ from ..application.preventivo import EnviarCorreo, GestionarPreventivo, ListarUs
 from ..application.remitos import GestionarRemitos
 from ..application.servicios import GestionarActivos
 from ..domain.modelos import BODEGAS, RepuestoCambiado
-from ..domain.preventivo import texto_frecuencia
+from ..domain.preventivo import PasoResultado, texto_frecuencia
 from ..domain.puertos import Impresora, PuertaGuardia
 from ..infrastructure.guardia_dmz import PuertaSinConfigurar
 from ..infrastructure.remito_pdf import remito_pdf
@@ -94,6 +94,12 @@ class AjusteEntrada(BaseModel):
     cada: int | None = Field(default=None, ge=1, le=100_000)
 
 
+class PasoEntrada(BaseModel):
+    paso: str = Field(min_length=1, max_length=200)
+    resultado: Literal["ok", "problema", "no_hecho"] = "ok"
+    nota: str = Field(default="", max_length=300)
+
+
 class HechoEntrada(BaseModel):
     codigo: str = Field(min_length=1, max_length=20)
     tarea_id: str | None = None  # sin tarea = otro trabajo fuera del plan
@@ -103,6 +109,7 @@ class HechoEntrada(BaseModel):
     minutos: int | None = Field(default=None, ge=1, le=10_000)
     observaciones: str = Field(default="", max_length=1000)
     pasos_hechos: list[Annotated[str, Field(max_length=200)]] = Field(default=[], max_length=40)
+    pasos_resultado: list[PasoEntrada] = Field(default=[], max_length=40)
     horas: Horas | None = None
     repuestos: list[RepuestoEntrada] = Field(default=[], max_length=30)
 
@@ -521,13 +528,19 @@ def crear_router(
     def hechos(desde: date | None = None, hasta: date | None = None, codigo: str | None = None):
         return preventivo.hechos(desde, hasta, codigo)
 
+    @app.get("/preventivo/personal", dependencies=operar)
+    def personal_mantenimiento():
+        return preventivo.personal_mantenimiento()
+
     @app.post("/preventivo/hechos", status_code=201, dependencies=operar)
     def registrar_hecho(entrada: HechoEntrada, sesion: SesionActual):
         return hacer(lambda: asdict(preventivo.registrar(
             entrada.codigo, entrada.tarea_id, entrada.fecha or preventivo.hoy(), entrada.hecho_por, sesion.actor,
             otro=entrada.otro, minutos=entrada.minutos, observaciones=entrada.observaciones,
             pasos_hechos=entrada.pasos_hechos, horas=entrada.horas,
-            repuestos=[r.dominio() for r in entrada.repuestos])))
+            repuestos=[r.dominio() for r in entrada.repuestos],
+            pasos_resultado=[PasoResultado(p.paso.strip(), p.resultado, p.nota.strip())
+                             for p in entrada.pasos_resultado])))
 
     @app.delete("/preventivo/hechos/{hecho_id}", status_code=204, dependencies=planificar)
     def eliminar_hecho(hecho_id: str):

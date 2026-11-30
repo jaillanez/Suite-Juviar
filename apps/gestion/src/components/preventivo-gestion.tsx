@@ -25,7 +25,11 @@ type Hecho = Record<string, unknown> & {
   id: string; codigo: string; tarea_id: string | null; tarea_nombre: string; fecha: string; hecho_por: string;
   minutos: number | null; observaciones: string; pasos_hechos: string[]; horas: number | null; repuestos: Repuesto[];
   cargado_por: string; descripcion: string; tipo: string; costo_repuestos: number; fuera_del_plan: boolean;
+  pasos_resultado?: PasoHecho[]; cumplimiento?: number | null; con_problemas?: boolean;
 };
+type ResultadoPaso = "ok" | "problema" | "no_hecho";
+type PasoHecho = { paso: string; resultado: ResultadoPaso; nota: string };
+const RESULTADOS: [ResultadoPaso, string][] = [["ok", "Bien"], ["problema", "Con problema"], ["no_hecho", "No se hizo"]];
 type Tarea = Record<string, unknown> & { id: string; tipo_id: string; nombre: string; frecuencia: FrecuenciaId; cada: number | null; pasos: string[]; ejemplo: boolean; tipo: string; frecuencia_texto: string };
 type PlanEquipo = { codigo: string; dado_de_baja: boolean; usa_horometro: boolean; horas_actuales: number | null; plan: FilaPlan[]; hechos: Hecho[] };
 type Usuario = { id: string; nombre: string; email: string; perfil: string };
@@ -112,14 +116,24 @@ export function FormularioMantenimiento({ codigo: codigoFijo, tareaInicial, cerr
     return () => { vigente = false; };
   }, [codigo]);
   const elegida = plan?.plan.find(f => f.tarea_id === tarea);
+  const [pasos, setPasos] = useState<Record<string, PasoHecho>>({});
+  const [personal, setPersonal] = useState<string[]>([]); const [quien, setQuien] = useState("");
+  useEffect(() => { api<string[]>("activos/preventivo/personal").then(setPersonal).catch(() => setPersonal([])); }, []);
+  useEffect(() => { setPasos({}); }, [tarea, plan]);
+  const marcarPaso = (paso: string, cambio: Partial<PasoHecho>) =>
+    setPasos(actual => ({ ...actual, [paso]: { ...(actual[paso] ?? { paso, resultado: "ok", nota: "" }), ...cambio } }));
   return <Formulario titulo="Registrar mantenimiento hecho" boton="Guardar" tamano="ancha" cerrar={cerrar} enviar={async f => {
     if (!plan) throw new Error("Elegí un equipo válido.");
     if (!tarea) throw new Error("Elegí qué tarea se hizo.");
+    const pendiente = elegida?.pasos.find(p => !pasos[p]);
+    if (pendiente) throw new Error(`Marcá cómo terminó cada paso. Falta: «${pendiente}».`);
+    const sinNota = elegida?.pasos.find(p => pasos[p]?.resultado === "problema" && !pasos[p].nota.trim());
+    if (sinNota) throw new Error(`Contá qué problema hubo en «${sinNota}».`);
     const horasCargadas = String(f.get("horas") || "").trim(); const minutos = String(f.get("minutos") || "").trim();
     await api("activos/preventivo/hechos", { method: "POST", body: JSON.stringify({
       codigo: plan.codigo, tarea_id: tarea === "otro" ? null : tarea, otro: f.get("otro") ?? "", fecha: f.get("fecha") || hoyLocal(),
       hecho_por: f.get("hecho_por"), minutos: minutos ? Number(minutos) : null, observaciones: f.get("observaciones") ?? "",
-      pasos_hechos: f.getAll("pasos").map(String), horas: horasCargadas ? Number(horasCargadas) : null, repuestos: repuestosParaEnviar(repuestos),
+      pasos_resultado: tarea === "otro" ? [] : (elegida?.pasos ?? []).map(p => pasos[p]), horas: horasCargadas ? Number(horasCargadas) : null, repuestos: repuestosParaEnviar(repuestos),
     }) });
     guardado();
   }}>
@@ -134,12 +148,28 @@ export function FormularioMantenimiento({ codigo: codigoFijo, tareaInicial, cerr
         <option value="otro">Otro trabajo (fuera del plan)</option>
       </select></label>
       {tarea === "otro" && <label>Contá qué trabajo se hizo<input name="otro" required maxLength={200} /></label>}
-      {elegida && elegida.pasos.length > 0 && <fieldset className="franjas"><legend>Pasos hechos</legend>
-        {elegida.pasos.map(p => <label key={p} className="tilde"><input type="checkbox" name="pasos" value={p} /> {p}</label>)}
+      {elegida && elegida.pasos.length > 0 && <fieldset className="franjas"><legend>Cómo terminó cada paso</legend>
+        <button type="button" onClick={() => elegida.pasos.forEach(p => marcarPaso(p, { resultado: "ok", nota: "" }))}>Todo bien</button>
+        {elegida.pasos.map(p => <div key={p} className="paso-resultado">
+          <span>{p}</span>
+          <div className="opciones-paso" role="radiogroup" aria-label={p}>
+            {RESULTADOS.map(([valor, texto]) => <label key={valor} className={`opcion-paso opcion-${valor}`}>
+              <input type="radio" name={`paso-${p}`} checked={pasos[p]?.resultado === valor} onChange={() => marcarPaso(p, { resultado: valor })} /> {texto}</label>)}
+          </div>
+          {pasos[p] && pasos[p].resultado !== "ok" && <input aria-label={`Qué pasó en ${p}`} maxLength={300} value={pasos[p].nota}
+            onChange={e => marcarPaso(p, { nota: e.target.value })} required={pasos[p].resultado === "problema"}
+            placeholder={pasos[p].resultado === "problema" ? "Contá qué problema hubo" : "Por qué no se hizo (opcional)"} />}
+        </div>)}
       </fieldset>}
       <div className="campos-en-linea">
         <label>Fecha<input name="fecha" type="date" required defaultValue={hoyLocal()} max={hoyLocal()} /></label>
-        <label>Quién lo hizo<input name="hecho_por" required maxLength={120} /></label>
+        {personal.length > 0 && <label>Quién lo hizo<select value={quien} onChange={e => setQuien(e.target.value)} required>
+          <option value="" disabled>Elegí la persona</option>
+          {personal.map(n => <option key={n} value={n}>{n}</option>)}
+          <option value="__otra">Otra persona (escribir el nombre)</option>
+        </select></label>}
+        {personal.length > 0 && quien !== "__otra" ? <input type="hidden" name="hecho_por" value={quien} />
+          : <label>{personal.length ? "Nombre de quien lo hizo" : "Quién lo hizo"}<input name="hecho_por" required maxLength={120} /></label>}
         <label>Tiempo (minutos)<input name="minutos" type="number" min={1} max={10000} /></label>
         {plan.usa_horometro && <label>Horas del horómetro{elegida?.frecuencia === "horas" ? "" : " (opcional)"}<input name="horas" type="number" min={0} step="0.1" required={elegida?.frecuencia === "horas"} placeholder={plan.horas_actuales !== null ? `Última: ${horas(plan.horas_actuales)}` : ""} /></label>}
       </div>
@@ -200,7 +230,9 @@ function TablaHechos({ hechos, alBorrar, alElegir }: { hechos: Hecho[]; alBorrar
   return <Tabla etiqueta="Mantenimientos hechos" porPagina={15} filas={hechos} alElegir={alElegir} columnas={[
     { clave: "fecha", titulo: "Fecha", valor: h => dia(h.fecha) },
     { clave: "codigo", titulo: "Equipo", valor: h => `${h.codigo}${h.descripcion ? ` · ${h.descripcion}` : ""}` },
-    { clave: "tarea_nombre", titulo: "Qué se hizo", valor: h => <>{h.tarea_nombre}{h.fuera_del_plan && <small className="ayuda"> (fuera del plan)</small>}{h.pasos_hechos.length > 0 && <small className="ayuda"> · {h.pasos_hechos.length} pasos</small>}</> },
+    { clave: "tarea_nombre", titulo: "Qué se hizo", valor: h => <>{h.tarea_nombre}{h.fuera_del_plan && <small className="ayuda"> (fuera del plan)</small>}{h.cumplimiento != null ? <span className={`estado ${h.con_problemas ? "estado-alerta" : "estado-ok"}`} title={(h.pasos_resultado ?? []).filter(p => p.resultado !== "ok").map(p => `${p.paso}: ${p.resultado === "problema" ? "con problema" : "no se hizo"}${p.nota ? ` (${p.nota})` : ""}`).join("\n")}> {h.cumplimiento} %{h.con_problemas ? " · con problemas" : ""}</span>
+      : h.pasos_hechos.length > 0 && <small className="ayuda"> · {h.pasos_hechos.length} pasos</small>}
+      {(h.pasos_resultado ?? []).filter(p => p.resultado !== "ok").map(p => <small key={p.paso} className="ayuda paso-con-problema">{p.resultado === "problema" ? "⚠" : "✕"} {p.paso}{p.nota ? `: ${p.nota}` : ""}</small>)}</> },
     { clave: "hecho_por", titulo: "Quién" },
     { clave: "minutos", titulo: "Tiempo", valor: h => h.minutos ? `${h.minutos} min` : "—" },
     { clave: "horas", titulo: "Horómetro", valor: h => h.horas !== null ? `${horas(h.horas)} h` : "—" },

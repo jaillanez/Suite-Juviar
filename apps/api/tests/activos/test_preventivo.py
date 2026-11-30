@@ -451,3 +451,39 @@ def test_api_parametros_y_enviar_resumen_ahora():
     assert enviado.status_code == 200 and enviado.json()["prueba"] is True
     assert correo.enviados[0][0] == "ana@enav.com.ar"
     assert len(c.get("/activos/parametros-preventivo/envios", headers=ADMIN).json()) == 1
+
+
+def test_cada_paso_queda_bien_con_problema_o_sin_hacer(entorno):
+    from suite_juviar.modulos.activos.domain.preventivo import PasoResultado
+
+    activos, preventivo, _, _, tipo, sector = entorno
+    equipo = _equipo(activos, tipo, sector)
+    tarea = preventivo.guardar_tarea(tipo.id, "Revisión", "dias", 30, ["Sello", "Ruidos", "Filtro"], "enc")
+    with pytest.raises(ValueError, match="Falta: «Filtro»"):
+        preventivo.registrar(equipo.codigo, tarea.id, date(2026, 11, 5), "Juan", "op",
+                             pasos_resultado=[PasoResultado("Sello"), PasoResultado("Ruidos")])
+    with pytest.raises(ValueError, match="qué problema"):
+        PasoResultado("Ruidos", "problema")
+    hecho = preventivo.registrar(equipo.codigo, tarea.id, date(2026, 11, 5), "Juan", "op", pasos_resultado=[
+        PasoResultado("Filtro", "no_hecho", "No había filtro"), PasoResultado("Sello"),
+        PasoResultado("Ruidos", "problema", "Rodamiento con ruido")])
+    assert [p.paso for p in hecho.pasos_resultado] == ["Sello", "Ruidos", "Filtro"]  # en el orden de la tarea
+    assert hecho.cumplimiento == 33 and hecho.con_problemas
+    assert hecho.pasos_hechos == ("Sello", "Ruidos")
+    (fila,) = preventivo.hechos()
+    assert fila["cumplimiento"] == 33 and fila["con_problemas"] is True
+    todo_bien = preventivo.registrar(equipo.codigo, tarea.id, date(2026, 11, 6), "Juan", "op",
+                                     pasos_resultado=[PasoResultado(p) for p in tarea.pasos])
+    assert todo_bien.cumplimiento == 100 and not todo_bien.con_problemas
+
+
+def test_quien_lo_hizo_sale_del_personal_de_mantenimiento(tmp_path):
+    activos = GestionarActivos(ActivosSQLite(tmp_path / "m.sqlite3"))
+    usuarios = [
+        {"id": 1, "nombre": "Pérez, Juan", "perfil": "MANTENIMIENTO", "activo": True, "email": ""},
+        {"id": 2, "nombre": "Gómez, Ana", "perfil": "ENCARGADO_MANTENIMIENTO", "activo": True, "email": "a@x"},
+        {"id": 3, "nombre": "Baja, Luis", "perfil": "MANTENIMIENTO", "activo": False, "email": ""},
+        {"id": 4, "nombre": "Ruiz, Eva", "perfil": "ADMINISTRACION", "activo": True, "email": "e@x"},
+    ]
+    preventivo = GestionarPreventivo(PreventivoSQLite(tmp_path / "m.sqlite3"), activos, lambda: usuarios)
+    assert preventivo.personal_mantenimiento() == ["Gómez, Ana", "Pérez, Juan"]
