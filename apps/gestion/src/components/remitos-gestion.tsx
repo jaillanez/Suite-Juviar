@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { abrirArchivo, api } from "@/lib/api";
+import { normalizarCodigo } from "@/lib/codigos";
 import { ErrorVisible, FormularioVentana as Formulario, PanelFirma, Pestanas, Tabla, Vacio, Ventana } from "./compartidos";
 import { EditorRepuestos, repuestosParaEnviar, type RepuestoEditable } from "./preventivo-gestion";
 
@@ -29,7 +30,7 @@ function EditorItems({ items, cambiar }: { items: Item[]; cambiar: (items: Item[
   return <fieldset className="franjas"><legend>Qué sale</legend>
     <p className="ayuda">Equipo con etiqueta: poné el código y la descripción se completa sola. Herramienta sin etiqueta: dejá el código vacío y describila.</p>
     {items.map((x, i) => <div key={i} className="item-remito">
-      <input aria-label="Código" placeholder="Código, ej. BOM-0001" maxLength={20} value={x.codigo ?? ""} onChange={e => poner(i, { codigo: e.target.value.toUpperCase() })} />
+      <input aria-label="Código" placeholder="Código, ej. BOM-0001" maxLength={20} value={x.codigo ?? ""} onChange={e => poner(i, { codigo: e.target.value.toUpperCase() })} onBlur={e => poner(i, { codigo: normalizarCodigo(e.target.value) })} />
       <input aria-label="Descripción" placeholder="Descripción, ej. Amoladora Bosch" maxLength={200} value={x.descripcion} onChange={e => poner(i, { descripcion: e.target.value })} />
       <input aria-label="Cantidad" type="number" min={1} max={999} value={x.cantidad} onChange={e => poner(i, { cantidad: Number(e.target.value) || 1 })} />
       <button type="button" aria-label="Quitar" title="Quitar" disabled={items.length === 1} onClick={() => cambiar(items.filter((_, j) => j !== i))}>✕</button>

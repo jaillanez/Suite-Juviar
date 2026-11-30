@@ -10,7 +10,7 @@ from threading import RLock
 from typing import Any
 from uuid import uuid4
 
-from ..domain.modelos import BODEGAS, Activo, EstadoActivo, RepuestoCambiado
+from ..domain.modelos import BODEGAS, Activo, EstadoActivo, RepuestoCambiado, normalizar_codigo
 from ..domain.preventivo import (
     DIAS_SEMANA,
     MESES,
@@ -242,7 +242,7 @@ class GestionarPreventivo:
         tipos = self.activos.repo.tipos
         filas = []
         for h in self.repo.hechos.values():
-            if codigo and h.codigo != codigo.strip().upper():
+            if codigo and h.codigo != normalizar_codigo(codigo):
                 continue
             if (desde and h.fecha < desde) or (hasta and h.fecha > hasta):
                 continue

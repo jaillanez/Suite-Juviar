@@ -11,7 +11,7 @@ from threading import RLock
 from typing import Any
 from uuid import uuid4
 
-from ..domain.modelos import BODEGAS, EstadoActivo
+from ..domain.modelos import BODEGAS, EstadoActivo, normalizar_codigo
 from ..domain.puertos import PuertaGuardia, RepositorioRemitos
 from ..domain.remitos import (
     EstadoRemito,
@@ -70,6 +70,7 @@ class GestionarRemitos:
             descripcion = (item.get("descripcion") or "").strip()
             if codigo:
                 activo = self.activos.obtener(codigo)
+                codigo = activo.codigo
                 if activo.estado is EstadoActivo.DE_BAJA:
                     raise ValueError(f"{codigo} está dado de baja.")
                 if activo.estado is EstadoActivo.EN_TALLER:
@@ -194,7 +195,7 @@ class GestionarRemitos:
                        empresa: str, actor: str, repuestos: tuple | list = ()) -> Remito:
         with self._bloqueo:
             remito = self.obtener(remito_id)
-            codigo = codigo.strip().upper()
+            codigo = normalizar_codigo(codigo)
             if remito.estado is not EstadoRemito.AFUERA or not any(i.codigo == codigo and i.afuera for i in remito.items):
                 raise ValueError(f"{codigo} no figura afuera en este remito.")
             self.activos.registrar_regreso(codigo, costo, trabajo, sector_id, actor, empresa, repuestos)

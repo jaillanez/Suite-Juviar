@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { normalizarCodigo } from "@/lib/codigos";
 import { hoyLocal, rangoMesActual } from "@/lib/fechas";
 import { Confirmacion, ErrorVisible, FormularioVentana as Formulario, Pestanas, Tabla, Vacio } from "./compartidos";
 
@@ -94,8 +95,14 @@ export function EditorRepuestos({ repuestos, cambiar, ayuda }: { repuestos: Repu
 export function FormularioMantenimiento({ codigo: codigoFijo, tareaInicial, cerrar, guardado }: { codigo?: string; tareaInicial?: string; cerrar: () => void; guardado: () => void }) {
   const [codigo, setCodigo] = useState(codigoFijo ?? ""); const [plan, setPlan] = useState<PlanEquipo | null>(null); const [errorPlan, setErrorPlan] = useState("");
   const [tarea, setTarea] = useState(tareaInicial ?? ""); const [repuestos, setRepuestos] = useState<RepuestoEditable[]>([]);
+  const [equipos, setEquipos] = useState<{ codigo: string; descripcion: string }[]>([]);
   useEffect(() => {
-    const buscado = codigo.trim().toUpperCase();
+    if (codigoFijo) return;
+    api<{ codigo: string; descripcion: string; estado: string }[]>("activos/equipos")
+      .then(l => setEquipos(l.filter(e => e.estado !== "DE_BAJA"))).catch(() => setEquipos([]));
+  }, [codigoFijo]);
+  useEffect(() => {
+    const buscado = normalizarCodigo(codigo);
     setPlan(null); setErrorPlan("");
     if (!/^[A-Z]{2,5}-\d{1,6}$/.test(buscado)) return;
     let vigente = true;
@@ -117,7 +124,8 @@ export function FormularioMantenimiento({ codigo: codigoFijo, tareaInicial, cerr
     guardado();
   }}>
     {codigoFijo ? <p className="ayuda">Equipo {codigoFijo}.</p>
-      : <label>Código del equipo<input value={codigo} onChange={e => setCodigo(e.target.value.toUpperCase())} required maxLength={20} autoFocus placeholder="Escaneá o escribí, ej. BOM-0001" autoComplete="off" /></label>}
+      : <label>Equipo<input value={codigo} onChange={e => setCodigo(e.target.value.toUpperCase())} onBlur={() => setCodigo(c => normalizarCodigo(c))} required maxLength={20} autoFocus placeholder="Escaneá, escribí (ej. BOM-1) o elegí de la lista" autoComplete="off" list="equipos-preventivo" /></label>}
+    {!codigoFijo && <datalist id="equipos-preventivo">{equipos.map(e => <option key={e.codigo} value={e.codigo}>{e.descripcion}</option>)}</datalist>}
     {errorPlan && <ErrorVisible mensaje={errorPlan} />}
     {plan && <>
       <label>Qué se hizo<select value={tarea} onChange={e => setTarea(e.target.value)} required>

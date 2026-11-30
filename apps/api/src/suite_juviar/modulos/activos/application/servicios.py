@@ -21,6 +21,7 @@ from ..domain.modelos import (
     Sector,
     TipoActivo,
     TipoMovimiento,
+    normalizar_codigo,
 )
 from ..domain.puertos import RepositorioActivos
 
@@ -184,10 +185,13 @@ class GestionarActivos:
         return sorted((x for x in self.repo.lecturas() if x.codigo == codigo), key=lambda x: x.fecha)
 
     def obtener(self, codigo: str) -> Activo:
-        try:
-            return self.repo.activos[codigo.strip().upper()]
-        except KeyError:
-            raise LookupError(f"No hay ningún activo con el código {codigo.strip().upper()}.") from None
+        escrito = codigo.strip().upper()
+        for clave in dict.fromkeys((escrito, normalizar_codigo(escrito))):
+            try:
+                return self.repo.activos[clave]
+            except KeyError:
+                continue
+        raise LookupError(f"No hay ningún activo con el código {escrito}.")
 
     def trasladar(self, codigo: str, hacia_sector_id: str, actor: str, detalle: str = "") -> Activo:
         with self._bloqueo:
