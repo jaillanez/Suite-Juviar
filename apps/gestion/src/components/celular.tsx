@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { FormEvent, PointerEvent, ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Empresa, Perfil, perfiles } from "@/lib/acceso";
+import { normalizarCodigo } from "@/lib/codigos";
 import { api } from "@/lib/api";
 import { hoyLocal } from "@/lib/fechas";
 import { importeEscrito, prepararFoto } from "@/lib/foto-factura";
@@ -207,7 +208,7 @@ function LeerEquipo({ volver }: { volver: () => void }) {
   const [manual, setManual] = useState(false); const [intento, setIntento] = useState(0);
   const abrir = useCallback(async (codigo: string) => {
     setError(""); setBuscando(true);
-    try { setEquipo(await api<Equipo>(`activos/equipos/${encodeURIComponent(codigo.toUpperCase())}`)); }
+    try { setEquipo(await api<Equipo>(`activos/equipos/${encodeURIComponent(normalizarCodigo(codigo))}`)); }
     catch (x) { setError(mensaje(x, "No encontramos ese equipo.")); setIntento(n => n + 1); }
     finally { setBuscando(false); }
   }, []);

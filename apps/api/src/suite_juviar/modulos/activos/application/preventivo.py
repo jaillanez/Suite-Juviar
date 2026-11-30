@@ -10,7 +10,7 @@ from threading import RLock
 from typing import Any
 from uuid import uuid4
 
-from ..domain.modelos import BODEGAS, Activo, EstadoActivo, RepuestoCambiado
+from ..domain.modelos import BODEGAS, Activo, EstadoActivo, RepuestoCambiado, normalizar_codigo
 from ..domain.preventivo import (
     DIAS_SEMANA,
     MESES,
@@ -20,6 +20,7 @@ from ..domain.preventivo import (
     Frecuencia,
     MantenimientoHecho,
     ParametrosPreventivo,
+    PasoResultado,
     TareaPreventiva,
     Vencimiento,
     calcular_por_horas,
@@ -101,6 +102,19 @@ class GestionarPreventivo:
                         "perfil": u.get("perfil", "")}
                        for u in usuarios if u.get("activo") and u.get("email")),
                       key=lambda u: u["nombre"].casefold())
+
+    PERFILES_MANTENIMIENTO = frozenset({"MANTENIMIENTO", "ENCARGADO_MANTENIMIENTO"})
+
+    def personal_mantenimiento(self) -> list[str]:
+        """Nombres de los usuarios activos del sector Mantenimiento: entre ellos se elige quién lo hizo."""
+        try:
+            usuarios = self._listar_usuarios()
+        except Exception:  # noqa: BLE001 - sin el ingreso configurado se escribe el nombre a mano
+            _registro.warning("No se pudieron leer los usuarios de la suite.", exc_info=True)
+            return []
+        nombres = {(u.get("nombre") or "").strip() for u in usuarios
+                   if u.get("activo") and u.get("perfil") in self.PERFILES_MANTENIMIENTO}
+        return sorted((n for n in nombres if n), key=str.casefold)
 
     # --- Plan por tipo ---------------------------------------------------
     def tareas(self, tipo_id: str | None = None) -> list[TareaPreventiva]:
@@ -194,20 +208,30 @@ class GestionarPreventivo:
     def registrar(self, codigo: str, tarea_id: str | None, fecha: date, hecho_por: str, actor: str, *,
                   otro: str = "", minutos: int | None = None, observaciones: str = "",
                   pasos_hechos: Iterable[str] = (), horas: float | None = None,
-                  repuestos: Iterable[RepuestoCambiado] = ()) -> MantenimientoHecho:
+                  repuestos: Iterable[RepuestoCambiado] = (),
+                  pasos_resultado: Iterable[PasoResultado] = ()) -> MantenimientoHecho:
         with self._bloqueo:
             activo = self.activos.obtener(codigo)
             if activo.estado is EstadoActivo.DE_BAJA:
                 raise ValueError("El equipo está dado de baja.")
             if fecha > self.hoy():
                 raise ValueError("La fecha no puede ser posterior a hoy.")
+            resultados = tuple(pasos_resultado)
             pasos = tuple(dict.fromkeys(p.strip() for p in pasos_hechos if p.strip()))
+            if resultados:
+                pasos = tuple(r.paso for r in resultados if r.resultado != "no_hecho")
             if tarea_id:
                 tarea = self._tarea(tarea_id)
                 if tarea.tipo_id != activo.tipo_id:
                     raise ValueError("Esa tarea no es del plan de este tipo de equipo.")
-                if set(pasos) - set(tarea.pasos):
-                    raise ValueError("Hay pasos tildados que no son de esa tarea.")
+                if set(pasos) - set(tarea.pasos) or {r.paso for r in resultados} - set(tarea.pasos):
+                    raise ValueError("Hay pasos que no son de esa tarea.")
+                if resultados:
+                    faltan = [p for p in tarea.pasos if p not in {r.paso for r in resultados}]
+                    if faltan:
+                        raise ValueError(f"Marcá cómo terminó cada paso. Falta: «{faltan[0]}».")
+                    orden = {p: i for i, p in enumerate(tarea.pasos)}
+                    resultados = tuple(sorted({r.paso: r for r in resultados}.values(), key=lambda r: orden[r.paso]))
                 nombre = tarea.nombre
                 frecuencia, _ = self._frecuencia_de(activo, tarea)
                 if frecuencia is Frecuencia.HORAS and activo.usa_horometro and horas is None:
@@ -216,13 +240,13 @@ class GestionarPreventivo:
                 if not otro.strip():
                     raise ValueError("Contá qué trabajo se hizo.")
                 nombre = otro.strip()
-                if pasos:
+                if pasos or resultados:
                     raise ValueError("Un trabajo fuera del plan no tiene pasos para tildar.")
             if horas is not None and not activo.usa_horometro:
                 raise ValueError("Este equipo no tiene horómetro. Marcalo en «Editar datos».")
             hecho = MantenimientoHecho(str(uuid4()), activo.codigo, tarea_id or None, nombre, fecha,
                                        hecho_por.strip(), minutos, observaciones.strip(), pasos, horas,
-                                       tuple(repuestos), actor, self._reloj())
+                                       tuple(repuestos), actor, self._reloj(), resultados)
             self.repo.hechos[hecho.id] = hecho
             # La lectura más nueva pasa a ser la del equipo; una carga atrasada con menos horas no la pisa.
             if horas is not None and (activo.horas_actuales is None or horas > activo.horas_actuales):
@@ -242,7 +266,7 @@ class GestionarPreventivo:
         tipos = self.activos.repo.tipos
         filas = []
         for h in self.repo.hechos.values():
-            if codigo and h.codigo != codigo.strip().upper():
+            if codigo and h.codigo != normalizar_codigo(codigo):
                 continue
             if (desde and h.fecha < desde) or (hasta and h.fecha > hasta):
                 continue
@@ -250,7 +274,8 @@ class GestionarPreventivo:
             tipo = tipos.get(activo.tipo_id) if activo else None
             filas.append({**asdict(h), "descripcion": activo.descripcion if activo else "",
                           "tipo": tipo.nombre if tipo else "", "costo_repuestos": h.costo_repuestos,
-                          "fuera_del_plan": h.tarea_id is None})
+                          "fuera_del_plan": h.tarea_id is None, "cumplimiento": h.cumplimiento,
+                          "con_problemas": h.con_problemas})
         return sorted(filas, key=lambda f: (f["fecha"], f["cargado_en"] or datetime.min.replace(tzinfo=UTC)),
                       reverse=True)
 

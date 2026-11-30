@@ -6,6 +6,14 @@ from datetime import date, datetime
 from enum import StrEnum
 
 _PREFIJO = re.compile(r"^[A-Z]{2,5}$")
+_CODIGO_ESCRITO = re.compile(r"^([A-Z]{2,5})[\s\-_.]*0*(\d{1,6})$")
+
+
+def normalizar_codigo(texto: str) -> str:
+    """Código de equipo como lo guarda la suite: «bom-1», «BOM 1» o «BOM1» → «BOM-0001»."""
+    limpio = (texto or "").strip().upper()
+    hallado = _CODIGO_ESCRITO.match(limpio)
+    return f"{hallado.group(1)}-{int(hallado.group(2)):04d}" if hallado else limpio
 
 # El grupo es uno solo; lo que importa es en qué bodega está cada equipo.
 BODEGAS = {"chimbas": "Chimbas", "media-agua": "Media Agua", "lavalle": "Lavalle"}

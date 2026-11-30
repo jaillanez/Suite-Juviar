@@ -116,6 +116,28 @@ class AjusteTarea:
         return f"{codigo}|{tarea_id}"
 
 
+RESULTADOS_PASO = {"ok": "Bien", "problema": "Con problema", "no_hecho": "No se hizo"}
+
+
+@dataclass(frozen=True, slots=True)
+class PasoResultado:
+    """Cómo terminó cada paso de la tarea: bien, con problema o sin hacer (con nota si no fue bien)."""
+
+    paso: str
+    resultado: str = "ok"
+    nota: str = ""
+
+    __getstate__ = estado_guardado
+    __setstate__ = leer_estado_guardado
+
+    def __post_init__(self) -> None:
+        _obligatorio("El paso", self.paso)
+        if self.resultado not in RESULTADOS_PASO:
+            raise ValueError("Cada paso va como «Bien», «Con problema» o «No se hizo».")
+        if self.resultado == "problema" and not self.nota.strip():
+            raise ValueError(f"Contá qué problema hubo en «{self.paso}».")
+
+
 @dataclass(frozen=True, slots=True)
 class MantenimientoHecho:
     id: str
@@ -131,6 +153,8 @@ class MantenimientoHecho:
     repuestos: tuple[RepuestoCambiado, ...] = ()
     cargado_por: str = ""
     cargado_en: datetime | None = None
+    # Al final para que los registros ya guardados sigan cargando (sin resultado por paso).
+    pasos_resultado: tuple[PasoResultado, ...] = ()
 
     __getstate__ = estado_guardado
     __setstate__ = leer_estado_guardado
@@ -146,6 +170,17 @@ class MantenimientoHecho:
     @property
     def costo_repuestos(self) -> float:
         return sum(r.costo or 0 for r in self.repuestos)
+
+    @property
+    def cumplimiento(self) -> int | None:
+        """Porcentaje de pasos que salieron bien; None si la tarea no tenía pasos."""
+        if not self.pasos_resultado:
+            return None
+        return round(100 * sum(p.resultado == "ok" for p in self.pasos_resultado) / len(self.pasos_resultado))
+
+    @property
+    def con_problemas(self) -> bool:
+        return any(p.resultado != "ok" for p in self.pasos_resultado)
 
 
 @dataclass(frozen=True, slots=True)

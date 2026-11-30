@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useRef, useState } from "react";
+import { normalizarCodigo } from "@/lib/codigos";
 import { api } from "@/lib/api";
 import { hoyLocal } from "@/lib/fechas";
 import { Confirmacion, ErrorVisible, FormularioVentana as Formulario, Tabla, Vacio, Ventana } from "./compartidos";
@@ -267,7 +268,7 @@ export function ActivosGestion({ perfil }: { perfil: string }) {
     if (lector.current) lector.current.value = "";
   }
   async function abrir(leido: string) {
-    const codigo = leido.trim().toUpperCase();
+    const codigo = normalizarCodigo(leido);
     if (!codigo) return;
     try { await api(`activos/equipos/${encodeURIComponent(codigo)}`); setAbierto(codigo); }
     catch (x) { setErrorLectura(mensaje(x, "No se encontró el equipo.")); }

@@ -202,3 +202,19 @@ def test_no_se_cambia_la_bodega_de_un_sector_con_equipos():
     c.post("/activos/equipos", json={"tipo_id": bomba["id"], "sector_id": molienda["id"], "descripcion": "x"})
     assert c.put(f"/activos/sectores/{molienda['id']}", json={"nombre": "Molienda", "bodega": "lavalle"}).status_code == 400
     assert c.put(f"/activos/sectores/{molienda['id']}", json={"nombre": "Molienda 1", "bodega": "chimbas"}).status_code == 200
+
+
+@pytest.mark.parametrize("escrito", ["BOM-1", "bom-1", "BOM 1", "BOM1", "BOM-001", "bom-0001", " BOM_1 "])
+def test_el_codigo_escrito_sin_ceros_se_completa(escrito):
+    from suite_juviar.modulos.activos.domain.modelos import normalizar_codigo
+
+    assert normalizar_codigo(escrito) == "BOM-0001"
+
+
+def test_buscar_un_equipo_sin_escribir_los_ceros():
+    c = cliente()
+    bomba, _, molienda, _ = preparar(c)
+    c.post("/activos/equipos", json={"tipo_id": bomba["id"], "sector_id": molienda["id"], "descripcion": "Bomba"})
+    respuesta = c.get("/activos/equipos/bom-1")
+    assert respuesta.status_code == 200 and respuesta.json()["codigo"] == "BOM-0001"
+    assert c.get("/activos/equipos/BOM-2").status_code == 404
