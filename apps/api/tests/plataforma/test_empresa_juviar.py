@@ -201,6 +201,10 @@ def preparar_bases(tmp_path: Path) -> dict[str, Path]:
     cn.execute("CREATE TABLE entrega_epp (id TEXT PRIMARY KEY, cabecera_json TEXT, observaciones TEXT)")
     cn.execute("INSERT INTO entrega_epp VALUES ('e1', ?, 'Entregado en JUBIAR')",
                (json.dumps({"legajo": "1210", "empresa": VIEJO}),))
+    cn.execute("INSERT INTO entrega_epp VALUES ('e2', ?, '')", (json.dumps({"legajo": "1", "empresa": "ENAV"}),))
+    cn.execute("CREATE TABLE constancia_original (id_entrega TEXT PRIMARY KEY, contenido BLOB, entregas_json TEXT)")
+    cn.execute("INSERT INTO constancia_original VALUES ('e1', ?, '[]')", (b"%PDF-1.4 JUBIAR %%EOF",))
+    cn.execute("INSERT INTO constancia_original VALUES ('e2', ?, '[]')", (b"%PDF-1.4 ENAV %%EOF",))
     cn.commit()
     cn.close()
     return {"modulos": modulos, "usuarios": usuarios, "rrhh": rrhh}
@@ -220,8 +224,9 @@ def test_probar_cuenta_sin_escribir_y_despues_migra_una_sola_vez(tmp_path):
     assert {k: resumen(v) for k, v in bases.items()} == antes
     assert not list(tmp_path.glob("*.antes-juviar-*"))
     por_base = {i.ruta.name: i.cambios for i in informes}
-    assert por_base["usuarios.sqlite3"] == {"usuario.empresa": 2, "sesion.empresa": 1}
-    assert por_base["rrhh_epp.sqlite3"] == {"entrega_epp.cabecera_json": 1}
+    assert por_base["usuarios.sqlite3"] == {"usuario.empresa": 2, "sesion.empresa": 1, "evento_acceso.detalle": 1}
+    assert por_base["rrhh_epp.sqlite3"] == {"entrega_epp.cabecera_json": 1, "entrega_epp.observaciones": 1,
+                                            "constancia_original (se vuelven a generar con JUVIAR)": 1}
     # Reparación r1, parámetros y la casilla (clave del registro): el PDF y r2 no.
     assert por_base["modulos.sqlite3"] == {"objeto_persistente.valor": 2, "objeto_persistente.clave": 1}
     assert "cambiaría" in salida.getvalue()
@@ -233,13 +238,15 @@ def test_probar_cuenta_sin_escribir_y_despues_migra_una_sola_vez(tmp_path):
     cn = sqlite3.connect(bases["usuarios"])
     assert cn.execute("SELECT empresa FROM usuario ORDER BY id").fetchall() == [("ENAV,JUVIAR",), ("JUVIAR",)]
     assert cn.execute("SELECT empresa FROM sesion").fetchone() == ("JUVIAR",)
-    # El texto libre de la bitácora queda como se escribió.
-    assert VIEJO in cn.execute("SELECT detalle FROM evento_acceso").fetchone()[0]
+    # También el texto libre: la empresa se escribe con V en todos lados.
+    assert cn.execute("SELECT detalle FROM evento_acceso").fetchone()[0] == "Alta en ENAV,JUVIAR por pedido de JUVIAR S.A."
     cn.close()
 
     cn = sqlite3.connect(bases["rrhh"])
-    cabecera, observaciones = cn.execute("SELECT cabecera_json, observaciones FROM entrega_epp").fetchone()
-    assert json.loads(cabecera)["empresa"] == "JUVIAR" and observaciones == "Entregado en JUBIAR"
+    cabecera, observaciones = cn.execute("SELECT cabecera_json, observaciones FROM entrega_epp WHERE id='e1'").fetchone()
+    assert json.loads(cabecera)["empresa"] == "JUVIAR" and observaciones == "Entregado en JUVIAR"
+    # La constancia con JUBIAR se borra para que se regenere; la de ENAV queda.
+    assert cn.execute("SELECT id_entrega FROM constancia_original").fetchall() == [("e2",)]
     cn.close()
 
     base = BaseColeccionesSQLite(bases["modulos"])

@@ -13,7 +13,11 @@ Qué cambia, en cada tabla de cada base:
   correo por empresa, mensajes del personal…): cualquier texto que sea exactamente el código,
   también como clave de un diccionario o como clave del propio registro.
 
-No toca texto libre (bitácoras, observaciones) ni archivos (PDF de constancias firmadas).
+- texto libre (bitácoras, observaciones, nombres): «JUBIAR», «Jubiar» y «jubiar» pasan a
+  «JUVIAR», «Juviar» y «juviar»;
+- constancias PDF de EPP ya generadas de entregas que decían JUBIAR: se borra el archivo guardado
+  y la suite lo vuelve a generar, ya con JUVIAR, la próxima vez que se pida (mismo contenido,
+  misma firma de la entrega).
 
 Uso, dentro del contenedor (toma las rutas de SJ_*_SQLITE_PATH):
 
@@ -52,8 +56,18 @@ _JSON_NUEVO = f'"{NUEVO}"'
 # --- conversión de valores ------------------------------------------------------------
 
 
+_VARIANTES = (("JUBIAR", "JUVIAR"), ("Jubiar", "Juviar"), ("jubiar", "juviar"))
+
+
+def corregir_escritura(valor: str) -> str:
+    """Cualquier texto: la empresa se escribe con V, en mayúsculas, con inicial o en minúsculas."""
+    for viejo, nuevo in _VARIANTES:
+        valor = valor.replace(viejo, nuevo)
+    return valor
+
+
 def convertir_texto(valor: str) -> str:
-    """Código suelto, lista de códigos o JSON; cualquier otro texto queda igual."""
+    """Código suelto, lista de códigos, JSON o texto libre con la empresa mal escrita."""
     if valor.strip().upper() == VIEJO:
         return NUEVO
     if _LISTA_CODIGOS.match(valor) and VIEJO in valor.split(","):
@@ -68,9 +82,8 @@ def convertir_texto(valor: str) -> str:
             json.loads(valor)
         except ValueError:
             return valor
-        # Sólo se reemplaza el token JSON completo: un texto que dice «JUBIAR S.A.» no cambia.
-        return valor.replace(_JSON_VIEJO, _JSON_NUEVO)
-    return valor
+        return corregir_escritura(valor)
+    return corregir_escritura(valor)
 
 
 def convertir_objeto(valor: Any) -> Any:
@@ -78,7 +91,7 @@ def convertir_objeto(valor: Any) -> Any:
     if isinstance(valor, Enum):
         return valor
     if isinstance(valor, str):
-        return NUEVO if valor == VIEJO else valor
+        return NUEVO if valor == VIEJO else corregir_escritura(valor)
     if isinstance(valor, (bytes, bytearray, int, float, complex, bool, type(None))):
         return valor
     if isinstance(valor, dict):
@@ -123,11 +136,12 @@ def convertir_objeto(valor: Any) -> Any:
 
 
 def pickle_con_codigo_viejo(contenido: bytes) -> bool:
-    """True si el pickle tiene algún texto que es exactamente el código viejo."""
-    if VIEJO.encode() not in contenido:
+    """True si el pickle tiene algún texto con la empresa escrita con B."""
+    if not any(v.encode() in contenido for v, _ in _VARIANTES):
         return False
     try:
-        return any(isinstance(arg, str) and arg == VIEJO for _, arg, _ in pickletools.genops(contenido))
+        return any(isinstance(arg, str) and corregir_escritura(arg) != arg
+                   for _, arg, _ in pickletools.genops(contenido))
     except Exception:  # noqa: BLE001 - no es un pickle (un PDF, una imagen): no se toca
         return False
 
@@ -202,7 +216,19 @@ def revisar_base(ruta: Path, *, escribir: bool) -> Informe:
     else:
         cn = sqlite3.connect(f"file:{ruta}?mode=ro", uri=True, timeout=30)
     try:
-        for tabla in _tablas(cn):
+        # Constancias PDF ya generadas de entregas que decían JUBIAR: se regeneran con JUVIAR.
+        tablas = _tablas(cn)
+        if {"constancia_original", "entrega_epp"} <= set(tablas):
+            viejas = [f[0] for f in cn.execute(
+                "SELECT o.id_entrega FROM constancia_original o JOIN entrega_epp e ON e.id = o.id_entrega "
+                "WHERE instr(lower(e.cabecera_json), 'jubiar') > 0 OR instr(lower(o.entregas_json), 'jubiar') > 0")]
+            if viejas:
+                informe.cambios["constancia_original (se vuelven a generar con JUVIAR)"] = len(viejas)
+                if escribir:
+                    cn.executemany("DELETE FROM constancia_original WHERE id_entrega = ?", [(i,) for i in viejas])
+        for tabla in tablas:
+            if tabla == "constancia_original":
+                continue  # el PDF guardado no se edita: se regenera (arriba)
             columnas = _columnas(cn, tabla)
             try:
                 filas = cn.execute(f'SELECT rowid, * FROM "{tabla}"').fetchall()
