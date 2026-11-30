@@ -1,6 +1,6 @@
 # Suite Juviar — Estructura del proyecto
 
-**Versión:** 0.1 · **Base normativa:** `00_Base_Comun_Sistema_Unificado_ENAV_Jubiar_v02.md`
+**Versión:** 0.1 · **Base normativa:** `00_Base_Comun_Sistema_Unificado_ENAV_Juviar_v02.md`
 
 Monolito modular con Domain-Driven Design. Un solo backend desplegable, dividido internamente en módulos que no se importan entre sí.
 
@@ -112,7 +112,7 @@ Estas definiciones bloquean partes concretas del scaffold:
 
 | Definición pendiente | Qué bloquea |
 |---|---|
-| Razón social y CUIT de cada unidad (ENAV / ANAP / Jubiar) | Si `NumeroLegajo` es único global o único por empresa |
+| Razón social y CUIT de cada unidad (ENAV / ANAP / Juviar) | Si `NumeroLegajo` es único global o único por empresa |
 | Método de firma del trabajador (tablet / PIN / biometría) | El adaptador de `MotorDeFirma` y la pantalla de depósito |
 | Qué es la declaración jurada | El módulo entero |
 | Autenticación y canal del bot | `apps/consulta/api/router.py`, hoy devuelve 501 |

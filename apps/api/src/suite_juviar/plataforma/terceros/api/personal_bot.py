@@ -13,15 +13,33 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
 
+from suite_juviar.plataforma.empresas import EMPRESAS as EMPRESAS_DEL_GRUPO
+from suite_juviar.plataforma.empresas import normalizar_empresa
 from suite_juviar.plataforma.identidad.api.dependencias import SesionActual, exigir_permiso
 from suite_juviar.plataforma.terceros.telefono import TelefonoInvalido
 from suite_juviar.plataforma.terceros.telefono import normalizar as normalizar_telefono
 
-from .tablero_fila import _escribir, _leer
+from .tablero_fila import _escribir as _escribir_dmz
+from .tablero_fila import _leer as _leer_dmz
 
 router = APIRouter(prefix="/personal-bot", tags=["bot"])
 Autorizado = Annotated[object, Depends(exigir_permiso("bot.personal.gestionar"))]
-EMPRESAS = {"ENAV", "JUBIAR"}
+EMPRESAS = set(EMPRESAS_DEL_GRUPO)
+
+
+def _con_empresa(fila: Any) -> Any:
+    """La DMZ puede tener filas (o historial) con el código viejo de la empresa."""
+    if isinstance(fila, dict):
+        return {k: normalizar_empresa(v) if k == "empresa" else _con_empresa(v) for k, v in fila.items()}
+    return fila
+
+
+def _leer(consulta: str, parametros: dict[str, Any]) -> list[dict[str, Any]]:
+    return [_con_empresa(f) for f in _leer_dmz(consulta, parametros)]
+
+
+def _escribir(consulta: str, parametros: dict[str, Any]) -> dict[str, Any]:
+    return _con_empresa(_escribir_dmz(consulta, parametros))
 
 _buscar: Callable[..., list[Any]] | None = None
 _obtener: Callable[[str], Any] | None = None
@@ -110,7 +128,7 @@ def guardar(datos: Alta, sesion: SesionActual, _: Autorizado):
     persona = obtener(datos.legajo)
     if persona is None:
         raise HTTPException(404, "Ese legajo no existe.")
-    empresa = str(persona.empresa).upper()
+    empresa = normalizar_empresa(str(persona.empresa).upper())
     if empresa not in EMPRESAS:
         raise HTTPException(409, f"El legajo es de una empresa que el bot no atiende ({persona.empresa}).")
     return _escribir(

@@ -13,6 +13,8 @@ from threading import Lock
 from typing import Protocol
 from uuid import uuid4
 
+from ...empresas import EMPRESAS as ORDEN_EMPRESAS
+from ...empresas import normalizar_empresa
 from ..domain.usuarios import (
     DatosDeUsuarioInvalidos,
     IngresoInvalido,
@@ -22,7 +24,7 @@ from ..domain.usuarios import (
 )
 
 _N, _R, _P = 2**14, 8, 1
-EMPRESAS = frozenset({"ENAV", "JUBIAR"})
+EMPRESAS = frozenset(ORDEN_EMPRESAS)
 DURACION_SESION = timedelta(hours=12)
 INTENTOS_PERMITIDOS = 5  # por correo y equipo de origen
 INTENTOS_POR_ORIGEN = 30  # por equipo de origen, sumando todos los correos
@@ -134,7 +136,7 @@ class ServicioIngreso:
         usuario = encontrado[0]
         with self._bloqueo_fallos:
             self._fallos.pop(f"{origen}|{email}", None)
-        empresa_sesion = (empresa or "").upper()
+        empresa_sesion = normalizar_empresa((empresa or "").upper())
         if empresa_sesion not in usuario.empresas:
             empresa_sesion = usuario.empresas[0]
         token = secrets.token_urlsafe(32)
@@ -168,7 +170,7 @@ class ServicioIngreso:
             self.repositorio.registrar_evento(resuelto[0].email, "SALIDA")
 
     def cambiar_empresa(self, token: str, empresa: str) -> None:
-        empresa = empresa.upper()
+        empresa = normalizar_empresa(empresa.upper())
         resuelto = self.resolver(token)
         if resuelto is None:
             raise IngresoInvalido("La sesión venció. Volvé a ingresar.")
@@ -197,12 +199,12 @@ class ServicioIngreso:
         perfil = perfil.upper()
         if perfil not in self.perfiles_validos:
             raise DatosDeUsuarioInvalidos("Perfil inexistente.")
-        elegidas = {e.strip().upper() for e in empresas if e.strip()}
+        elegidas = {normalizar_empresa(e.strip().upper()) for e in empresas if e.strip()}
         if not elegidas:
             raise DatosDeUsuarioInvalidos("Elegí al menos una empresa.")
         if not elegidas <= EMPRESAS:
             raise DatosDeUsuarioInvalidos("Empresa inexistente.")
-        return perfil, tuple(e for e in ("ENAV", "JUBIAR") if e in elegidas)
+        return perfil, tuple(e for e in ORDEN_EMPRESAS if e in elegidas)
 
     def crear_usuario(self, actor: str, email: str, nombre: str, perfil: str,
                       empresas: list[str] | tuple[str, ...], clave_inicial: str) -> Usuario:

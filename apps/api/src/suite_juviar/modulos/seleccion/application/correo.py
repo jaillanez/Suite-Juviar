@@ -11,11 +11,14 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
+from suite_juviar.plataforma.empresas import EMPRESAS as EMPRESAS_DEL_GRUPO
+from suite_juviar.plataforma.empresas import MapaPorEmpresa, normalizar_empresa
+
 from ..domain.puertos import FuenteCV
 from .extraccion import ExtraerDatosCV
 from .ingesta import IngestarCVs
 
-EMPRESAS = ("ENAV", "JUBIAR")
+EMPRESAS = EMPRESAS_DEL_GRUPO
 _CASILLA = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -57,7 +60,8 @@ class CorreoRRHH:
         al_incorporar: Callable[[str], None] | None = None,
     ) -> None:
         self._al_incorporar = al_incorporar or (lambda _cv_id: None)  # p. ej. la lectura con IA en segundo plano
-        self._parametros = parametros
+        # La casilla guardada con el código viejo de la empresa se sigue encontrando.
+        self._parametros = MapaPorEmpresa(parametros)
         self._enviar_correo = enviar_correo  # (casilla, clave, destino, asunto, cuerpo)
         self._cifrador = cifrador
         self._crear_bandeja = crear_bandeja
@@ -66,7 +70,7 @@ class CorreoRRHH:
 
     @staticmethod
     def _empresa(empresa: str) -> str:
-        empresa = empresa.strip().upper()
+        empresa = normalizar_empresa(empresa.strip().upper())
         if empresa not in EMPRESAS:
             raise ValueError("Empresa desconocida.")
         return empresa
@@ -81,7 +85,8 @@ class CorreoRRHH:
             "actualizado_por": datos.get("actualizado_por"),
             "actualizado_en": datos.get("actualizado_en"),
             "ultima_lectura": datos.get("ultima_lectura"),
-            "ultimo_resultado": datos.get("ultimo_resultado"),
+            "ultimo_resultado": ({**datos["ultimo_resultado"], "empresa": empresa}
+                                 if datos.get("ultimo_resultado") else datos.get("ultimo_resultado")),
         }
 
     def listar(self) -> list[dict[str, Any]]:
@@ -114,7 +119,7 @@ class CorreoRRHH:
         return datos, self._crear_bandeja(datos["casilla"], clave, datos.get("ultima_lectura"), datos.get("cursor"))
 
     def enviar_aviso(self, destino: str, asunto: str, cuerpo: str) -> bool:
-        """Manda un aviso interno desde la casilla de RRHH: primero ENAV, si no está, JUBIAR.
+        """Manda un aviso interno desde la casilla de RRHH: primero ENAV, si no está, JUVIAR.
 
         La contraseña no sale de acá. Devuelve False si no hay ninguna casilla cargada."""
         if self._enviar_correo is None:

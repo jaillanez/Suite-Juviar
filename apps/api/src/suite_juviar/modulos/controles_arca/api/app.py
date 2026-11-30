@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from pydantic import BaseModel, Field
 
+from suite_juviar.plataforma.empresas_api import CodigoEmpresa
 from suite_juviar.plataforma.identidad.api.dependencias import (
     SesionActual,
     exigir_alguno,
@@ -26,7 +27,7 @@ Cuit = Annotated[str, Field(max_length=13)]
 
 
 class FacturaEntrada(BaseModel):
-    empresa: Literal["ENAV", "JUBIAR"]
+    empresa: CodigoEmpresa
     cuit_emisor: Cuit
     razon_social: str = Field(default="", max_length=120)
     tipo_comprobante: int = Field(gt=0, lt=1000)
@@ -47,13 +48,13 @@ FotoBase64 = Annotated[str, Field(min_length=1, max_length=2_800_000)]
 class FacturaQREntrada(BaseModel):
     qr: str = Field(min_length=1, max_length=2000)
     foto_base64: FotoBase64
-    empresa: Literal["ENAV", "JUBIAR"] | None = None
+    empresa: CodigoEmpresa | None = None
 
 
 class FotoEntrada(BaseModel):
     foto_base64: FotoBase64
     # Si el servidor encuentra el QR y el receptor no es del grupo, con qué empresa cargarla.
-    empresa: Literal["ENAV", "JUBIAR"] | None = None
+    empresa: CodigoEmpresa | None = None
     # «solo_qr»: buscar sólo el QR (antes de pedir permiso para mandar la foto a la IA externa);
     # «solo_texto»: sólo leer el texto (el QR ya se buscó).
     modo: Literal["todo", "solo_qr", "solo_texto"] = "todo"
@@ -82,7 +83,7 @@ class ParametrosEntrada(BaseModel):
     excluir_controlador_fiscal: bool
     ambiente: Literal["homologacion", "produccion"]
     cuit_representante: Cuit
-    cuit_empresas: dict[Literal["ENAV", "JUBIAR"], Annotated[str, Field(max_length=13)]]
+    cuit_empresas: dict[CodigoEmpresa, Annotated[str, Field(max_length=13)]]
     url_apocrifas: str = Field(max_length=300)
     url_rg18: str = Field(max_length=300)
     enlaces_impositivo: list[Annotated[str, Field(max_length=300)]] = Field(min_length=1, max_length=6)
@@ -92,7 +93,7 @@ class CertificadoEntrada(BaseModel):
     certificado_pem: str = Field(min_length=1, max_length=20000)
 
 
-Empresas = list[Literal["ENAV", "JUBIAR"]]
+Empresas = list[CodigoEmpresa]
 Pin = Annotated[str, Field(pattern=r"^[0-9]{3}$")]
 
 

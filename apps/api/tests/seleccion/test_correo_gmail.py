@@ -128,7 +128,7 @@ def test_la_clave_se_guarda_cifrada_y_nunca_se_devuelve():
 
 def test_empresas_separadas_y_casilla_invalida():
     correo, _ = servicio(GmailFalso([]))
-    correo.guardar("JUBIAR", "jubiar@gmail.com", CLAVE, "admin")
+    correo.guardar("JUVIAR", "juviar@gmail.com", CLAVE, "admin")
     assert correo.ver("ENAV")["clave_cargada"] is False
     with pytest.raises(ValueError):
         correo.guardar("OTRA", "x@gmail.com", CLAVE, "admin")
@@ -185,9 +185,9 @@ def test_solo_administradores_ven_y_cambian_parametros():
                           json={"casilla": "rrhh@gmail.com", "clave_aplicacion": CLAVE})
     assert respuesta.status_code == 200
     assert CLAVE not in respuesta.text
-    assert [f["empresa"] for f in admin.get("/parametros/correo-rrhh").json()] == ["ENAV", "JUBIAR"]
+    assert [f["empresa"] for f in admin.get("/parametros/correo-rrhh").json()] == ["ENAV", "JUVIAR"]
     assert admin.post("/parametros/correo-rrhh/ENAV/probar").json() == {"ok": True}
-    assert admin.post("/parametros/correo-rrhh/JUBIAR/probar").status_code == 400
+    assert admin.post("/parametros/correo-rrhh/JUVIAR/probar").status_code == 400
 
 
 def test_sin_clave_de_parametros_en_produccion_avisa():

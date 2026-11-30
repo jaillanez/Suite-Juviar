@@ -18,7 +18,7 @@ function fecha(valor: string) {
   return new Date(valor).toLocaleString("es-AR", { dateStyle: "short", timeStyle: "short" });
 }
 
-const EMPRESAS = ["ENAV", "JUBIAR"];
+const EMPRESAS = ["ENAV", "JUVIAR"];
 
 function SelectorEmpresas({ valor }: { valor: string[] }) {
   return <fieldset className="empresas-usuario"><legend>Empresas a las que tiene acceso</legend>{EMPRESAS.map(e => <label key={e}><input type="checkbox" name="empresas" value={e} defaultChecked={valor.includes(e)} /> {e}</label>)}</fieldset>;

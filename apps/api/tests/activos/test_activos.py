@@ -67,7 +67,7 @@ def test_traslados_y_reparaciones_quedan_en_el_historial_con_costo_acumulado():
     assert c.post(f"/activos/equipos/{codigo}/traslado", json={"sector_id": bodega["id"]}).json()["sector"] == "Bodega"
     assert c.post(f"/activos/equipos/{codigo}/traslado", json={"sector_id": bodega["id"]}).status_code == 400
 
-    for costo, empresa in ((1000, "ENAV"), (2500.5, "JUBIAR")):
+    for costo, empresa in ((1000, "ENAV"), (2500.5, "JUVIAR")):
         assert c.post(f"/activos/equipos/{codigo}/taller",
                       json={"taller": "Taller Pérez", "motivo": "Pierde agua"}).status_code == 200
         # En taller no se puede trasladar ni volver a enviar.
@@ -84,8 +84,8 @@ def test_traslados_y_reparaciones_quedan_en_el_historial_con_costo_acumulado():
     assert [m["tipo"] for m in ficha["historial"]][::-1] == [
         "ALTA", "TRASLADO", "SALIDA_TALLER", "REGRESO_TALLER", "SALIDA_TALLER", "REGRESO_TALLER"]
     assert ficha["historial"][-2]["hacia_sector"] == "Bodega (Lavalle)"
-    assert ficha["costo_por_empresa"] == {"ENAV": 1000, "JUBIAR": 2500.5}
-    assert ficha["detalle_reparaciones"][0]["empresa"] == "JUBIAR"
+    assert ficha["costo_por_empresa"] == {"ENAV": 1000, "JUVIAR": 2500.5}
+    assert ficha["detalle_reparaciones"][0]["empresa"] == "JUVIAR"
 
 
 def test_listado_con_los_mas_reparados_primero_y_busqueda():

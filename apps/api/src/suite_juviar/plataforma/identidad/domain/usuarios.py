@@ -17,7 +17,7 @@ class Usuario:
     email: str
     nombre: str
     perfil: str
-    empresas: tuple[str, ...]  # ENAV, JUBIAR o las dos; el selector elige en cuál trabaja
+    empresas: tuple[str, ...]  # ENAV, JUVIAR o las dos; el selector elige en cuál trabaja
     activo: bool
     debe_cambiar_clave: bool
     creado_en: datetime

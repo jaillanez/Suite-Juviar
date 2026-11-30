@@ -7,10 +7,12 @@ nunca lo ve.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import MISSING, dataclass, field, fields
 from datetime import datetime
 from enum import StrEnum
 from typing import Any
+
+from suite_juviar.plataforma.empresas import normalizar_empresa
 
 
 class TipoMensaje(StrEnum):
@@ -75,10 +77,32 @@ class MensajeRRHH:
     salud_en: datetime | None = None
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "empresa", normalizar_empresa(self.empresa))
         if self.archivo is not None and self.archivo_tipo not in TIPOS_ARCHIVO:
             raise ValueError("Tipo de archivo no admitido.")
         if self.confirmacion not in CONFIRMACIONES:
             raise ValueError("Estado de confirmación desconocido.")
+
+    # Se guarda con pickle. Los guardados antes de corregir el nombre traen el código viejo de
+    # la empresa; los que traen menos campos toman el valor por defecto.
+    def __getstate__(self) -> list[object]:
+        return [getattr(self, f.name) for f in fields(self)]
+
+    def __setstate__(self, estado: list[object] | tuple[object, ...]) -> None:
+        campos = fields(self)
+        if len(estado) > len(campos):
+            raise ValueError("El mensaje guardado tiene más datos de los que se conocen.")
+        for campo, valor in zip(campos, estado, strict=False):
+            object.__setattr__(self, campo.name, valor)
+        for campo in campos[len(estado):]:
+            if campo.default is not MISSING:
+                valor = campo.default
+            elif campo.default_factory is not MISSING:
+                valor = campo.default_factory()
+            else:
+                raise ValueError(f"Al mensaje guardado le falta «{campo.name}».")
+            object.__setattr__(self, campo.name, valor)
+        object.__setattr__(self, "empresa", normalizar_empresa(self.empresa))
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +120,9 @@ class MensajeEntrante:
     archivo: bytes | None = None
     archivo_tipo: str = ""
     archivo_nombre: str = ""
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "empresa", normalizar_empresa(self.empresa))
 
 
 @dataclass(frozen=True, slots=True)

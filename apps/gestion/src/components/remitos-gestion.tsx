@@ -17,7 +17,7 @@ type Sector = { id: string; nombre: string; bodega_nombre: string };
 type Parametros = { dias_maximos_fuera: number | null; modo_whatsapp: "revision" | "directo"; actualizado_por: string; actualizado_en: string | null };
 
 const BODEGAS: Record<string, string> = { chimbas: "Chimbas", "media-agua": "Media Agua", lavalle: "Lavalle" };
-const EMPRESAS: Record<string, string> = { ENAV: "ENAV", JUBIAR: "Juviar" };
+const EMPRESAS: Record<string, string> = { ENAV: "ENAV", JUVIAR: "Juviar" };
 const ESTADOS: Record<Remito["estado"], string> = { BORRADOR: "Falta firmar", AUTORIZADO: "Autorizado, falta salir", AFUERA: "Afuera", CERRADO: "Volvió todo", ANULADO: "Anulado" };
 const fecha = (v: string | null) => v ? new Date(v).toLocaleString("es-AR", { dateStyle: "short", timeStyle: "short" }) : "—";
 const mensaje = (x: unknown, defecto: string) => x instanceof Error ? x.message : defecto;

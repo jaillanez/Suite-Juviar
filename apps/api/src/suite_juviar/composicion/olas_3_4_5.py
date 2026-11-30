@@ -126,7 +126,7 @@ def construir_routers(rrhh):
     def aviso_desde_rrhh(destino: str, asunto: str, cuerpo: str) -> bool:
         return correo_rrhh.enviar_aviso(destino, asunto, cuerpo) if correo_rrhh else False
 
-    # Los correos de «¿Olvidaste tu contraseña?» salen por la misma casilla (ENAV y si no, JUBIAR).
+    # Los correos de «¿Olvidaste tu contraseña?» salen por la misma casilla (ENAV y si no, JUVIAR).
     configurar_envio_correo(aviso_desde_rrhh)
     mosto = GestionarMosto(MostoSQLite(ruta_modulos), (
         # El aviso por mail sale desde la casilla de RRHH cargada en Parámetros.

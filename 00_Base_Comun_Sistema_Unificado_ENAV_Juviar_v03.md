@@ -1,9 +1,9 @@
-# Base Común del Sistema Unificado — ENAV S.A. y Jubiar
+# Base Común del Sistema Unificado — ENAV S.A. y Juviar
 
-**Versión:** 0.2
+**Versión:** 0.3
 **Uso:** este documento se copia sin modificar en todos los proyectos de trabajo. Si algo cambia acá, se actualiza en todos.
 
-**Cambios respecto de la v0.1:** se incorpora el mapa completo de módulos (turnos, cosecha, descarga de camiones, bot de consulta, declaración jurada), la identidad de terceros externos y el capítulo de instrucciones de construcción.
+**Cambios respecto de la v0.2:** se incorpora la estructura de código construida y las decisiones de arquitectura tomadas durante la implementación de la base.
 
 ---
 
@@ -22,15 +22,15 @@ Todo lo demás (matriz de EPP, esquemas de turno, enología, logística de vendi
 
 ## 2. Mapa de módulos
 
-| # | Módulo | Qué resuelve | Proyecto donde se releva |
-|---|---|---|---|
-| 0 | **Base transversal** | Identidad, conexión, firma, bitácora | Base |
-| 1 | **RRHH / Higiene y Seguridad** | Legajos, EPP, licencias médicas, reclutamiento | RRHH |
-| 2 | **Turnos y asistencia** | Turnos rotativos, novedades, sincronización Time ↔ Nexus | RRHH (con insumo de Producción) |
-| 3 | **Cosecha y personal temporario** | Alta masiva estacional, corresponsabilidad gremial, EPP de temporarios | Productivo + RRHH |
-| 4 | **Descarga de camiones** | Recepción de uva: pesaje, romaneo, productor, transportista | Productivo |
-| 5 | **Bot de consulta** | Consulta externa del estado de descargas | Productivo |
-| 6 | **Declaración jurada** | Formulario declarativo con firma y resguardo legal | A definir (ver §7) |
+| # | Módulo | Qué resuelve | Proyecto donde se releva | Ruta real en el código |
+|---|---|---|---|---|
+| 0 | **Base transversal** | Identidad, conexión, firma, bitácora | Base | `plataforma/identidad`, `plataforma/terceros`, `plataforma/firma`, `plataforma/bitacora`, `plataforma/outbox`, `plataforma/parametria`, `plataforma/cripto` |
+| 1 | **RRHH / Higiene y Seguridad** | Legajos, EPP, licencias médicas, reclutamiento | RRHH | `modulos/rrhh_epp` |
+| 2 | **Turnos y asistencia** | Turnos rotativos, novedades, sincronización Time ↔ Nexus | RRHH (con insumo de Producción) | `modulos/turnos` |
+| 3 | **Cosecha y personal temporario** | Alta masiva estacional, corresponsabilidad gremial, EPP de temporarios | Productivo + RRHH | `modulos/cosecha` |
+| 4 | **Descarga de camiones** | Recepción de uva: pesaje, romaneo, productor, transportista | Productivo | `modulos/recepcion` |
+| 5 | **Bot de consulta** | Consulta externa del estado de descargas | Productivo | `apps/consulta` |
+| 6 | **Declaración jurada** | Formulario declarativo con firma y resguardo legal | A definir (ver §7) | `modulos/ddjj` |
 
 El módulo 0 no es un módulo más: es la base sobre la que se apoyan los otros seis. Nada se construye antes que él.
 
@@ -53,7 +53,7 @@ Ningún módulo crea, edita ni guarda su propia lista de personal. Todos leen de
 | DNI | Nexus | Nexus |
 | Puesto de trabajo | Nexus | Nexus |
 | Sector / unidad | Nexus | Nexus |
-| Empresa (ENAV / Jubiar) | Nexus | Nexus |
+| Empresa (ENAV / Juviar) | Nexus | Nexus |
 
 Consecuencia práctica: cuando el sistema genere la constancia de entrega de EPP, los campos de **Nombre, DNI y Puesto** de la cabecera del RD 062/11 se traen automáticamente de Nexus. No se tipean a mano.
 
@@ -80,7 +80,7 @@ Esto significa que el módulo de descarga de camiones no es solo logística: en 
 
 ### 3.4 Punto a confirmar antes de programar
 
-En la documentación aparecen indistintamente **ENAV** y **ANAP** como unidad periférica junto a Jubiar. Hay que confirmar la razón social correcta de cada unidad y si el sistema maneja dos CUIT separados (ENAV S.A. figura con CUIT 30-69313567-9). Esto define si el legajo es único global o único por empresa.
+En la documentación aparecen indistintamente **ENAV** y **ANAP** como unidad periférica junto a Juviar. Hay que confirmar la razón social correcta de cada unidad y si el sistema maneja dos CUIT separados (ENAV S.A. figura con CUIT 30-69313567-9). Esto define si el legajo es único global o único por empresa.
 
 ---
 
@@ -89,7 +89,7 @@ En la documentación aparecen indistintamente **ENAV** y **ANAP** como unidad pe
 ### 4.1 Situación actual
 
 - **Servidor central de Nexus:** Santa Fe. Es el núcleo de datos.
-- **Unidades periféricas:** Jubiar y la segunda unidad (ver §3.4).
+- **Unidades periféricas:** Juviar y la segunda unidad (ver §3.4).
 - **Servidor local:** Chimbas. Hoy las administrativas guardan ahí PDFs escaneados de facturas y currículums, de forma manual.
 - **Conectividad:** túneles VPN entre sedes.
 - **Time ↔ Nexus:** existe sincronización de legajos, pero la auditoría de desvíos de turnos rotativos todavía se hace en Excel.
@@ -104,9 +104,13 @@ Fundamento:
 - Los Stored Procedures evitan permisos de escritura directa sobre las tablas base y dejan bitácora auditable.
 - Menor costo y menor tiempo de puesta en marcha.
 
+La implementación trabaja con **dos motores de base de datos**: PostgreSQL 18.6 es la base propia de la suite y SQL Server, donde corre Nexus en Santa Fe, queda como fuente externa de solo lectura a través de la VPN. El repositorio de legajos es el único componente que toca Nexus; ningún otro módulo accede directamente a ese motor.
+
 ### 4.3 La excepción: el bot de consulta
 
 El bot rompe este esquema y hay que tratarlo aparte. Es el **único componente que atiende usuarios fuera de la red de la empresa** (productores y transportistas consultando desde su celular).
+
+Por eso quedó construido como un segundo desplegable en `apps/consulta`, con dependencias propias que, a propósito, no incluyen el paquete de la API. La separación de proceso, red y dependencias hace que las cinco reglas siguientes ya no dependan de una convención: se cumplen estructuralmente.
 
 Reglas no negociables para el bot:
 
@@ -181,6 +185,10 @@ Cualquier módulo nuevo, sin excepción:
 6. **Define su dueño del dato.** Cada tabla maestra tiene un área responsable de mantenerla. Si no se puede nombrar al dueño, el maestro está mal planteado.
 7. **Funciona sin conexión o falla de forma clara.** En depósito, báscula y viña la red se cae. El módulo espera y reintenta, o avisa; nunca pierde el registro en silencio.
 
+Estas siete reglas se verifican en integración continua con **import-linter**, mediante siete contratos de arquitectura. Si alguien introduce una dependencia que las viola, el build se rompe antes de integrar el cambio.
+
+La operación móvil se concentra en **una sola aplicación** con tres perfiles internos: **campo** (fichaje y tareaje), **depósito** (entrega de EPP con firma) y **báscula** (pesadas y romaneos). El perfil corresponde al puesto y sector del legajo; no lo elige el usuario.
+
 ### 6.2 Orden de construcción
 
 El orden no es por urgencia percibida sino por dependencia técnica. Un módulo no arranca hasta que lo que está arriba de él funciona.
@@ -218,10 +226,12 @@ Un módulo está listo cuando, además de funcionar:
 
 ### 7.1 Prioritarias
 
+- [x] **Arquitectura de acceso.** Acceso a Nexus por Vistas y Stored Procedures en SQL Server vía VPN; PostgreSQL 18.6 como base propia de la suite.
+- [x] **Motor de firma como servicio compartido.** Vive en la base transversal y es invocado por los módulos que generan documentos firmados.
 - [ ] **Qué es la declaración jurada.** El término se usa para cosas muy distintas: DDJJ de existencias y cosecha ante el INV, DDJJ de salud o domicilio del empleado, DDJJ de carga del transportista. Cada una tiene otro firmante, otro destinatario y otro plazo legal. Sin esto no se puede ubicar el módulo.
 - [ ] **Quién consulta el bot y qué puede ver.** Productores, transportistas o ambos. Define autenticación y canal.
 - [ ] **Verificación documental del productor tercero** (Ley 9133). Qué se exige y qué queda registrado.
-- [ ] Confirmar razones sociales y CUIT de cada unidad (ENAV / ANAP / Jubiar).
+- [ ] Confirmar razones sociales y CUIT de cada unidad (ENAV / ANAP / Juviar).
 - [ ] Elegir método de firma electrónica del trabajador (tablet / PIN / biometría).
 
 ### 7.2 Insumos a conseguir

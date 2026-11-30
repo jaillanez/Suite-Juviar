@@ -41,7 +41,7 @@ ACTOR_HYS = "Paula Echegaray"
 ACTOR_MEDICO = "Dr. Sergio Lorenzo Bravo"
 ACTOR_DEPOSITO = "Mauricio Torres"
 ACTOR_SUPERVISOR = "Osvaldo Atencio"
-OPERADOR_PANOL = {"ENAV": "1192", "JUBIAR": "1210"}
+OPERADOR_PANOL = {"ENAV": "1192", "JUVIAR": "1210"}
 
 
 # --------------------------------------------------------------------------

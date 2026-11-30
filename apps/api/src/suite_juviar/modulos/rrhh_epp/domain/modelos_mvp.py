@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime
 
+from suite_juviar.plataforma.empresas import normalizar_empresa
+
 MOTIVOS_RECLAMO_CALIDAD = frozenset(
     {"ROTURA", "DESGASTE_PREMATURO", "TALLE", "MOLESTIA_USO", "DEFECTO_FABRICA"}
 )
@@ -32,6 +34,10 @@ class Legajo:
     empresa: str
     tipo_vinculo: str
     activo: bool
+
+    def __post_init__(self) -> None:
+        # La sigla llega de Nexus o de una entrega guardada: puede traer el código viejo.
+        object.__setattr__(self, "empresa", normalizar_empresa(self.empresa))
 
     @property
     def nombre_completo(self) -> str:

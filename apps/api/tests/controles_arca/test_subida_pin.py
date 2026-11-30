@@ -206,14 +206,14 @@ def test_con_pin_solo_ve_sus_facturas_y_solo_carga_en_sus_empresas(entorno):
     assert "administracion" not in str(r) and ajena["id"] not in str(r)
     assert c.get(f"/controles-arca/celular/facturas/{ajena['id']}").status_code == 404
     assert c.get(f"/controles-arca/celular/facturas/{ajena['id']}/foto").status_code == 404
-    # JUBIAR no es de sus empresas: el QR dice que el receptor es ENAV, así que otra factura a JUBIAR no se carga.
-    s.guardar_parametros({**s.vista_parametros(), "cuit_empresas": {"ENAV": "30546689979", "JUBIAR": "30500010912"}},
+    # JUVIAR no es de sus empresas: el QR dice que el receptor es ENAV, así que otra factura a JUVIAR no se carga.
+    s.guardar_parametros({**s.vista_parametros(), "cuit_empresas": {"ENAV": "30546689979", "JUVIAR": "30500010912"}},
                          "admin")
-    a_jubiar = c.post("/controles-arca/celular/qr", json={
+    a_juviar = c.post("/controles-arca/celular/qr", json={
         "qr": url_qr(datos_qr(nroCmp=9, nroDocRec=30500010912)), "foto_base64": FOTO})
-    assert a_jubiar.status_code == 403 and "JUBIAR" in a_jubiar.json()["detail"]
+    assert a_juviar.status_code == 403 and "JUVIAR" in a_juviar.json()["detail"]
     elegida = c.post("/controles-arca/celular/qr", json={
-        "qr": url_qr(datos_qr(nroCmp=10, nroDocRec=30712345671)), "foto_base64": FOTO, "empresa": "JUBIAR"})
+        "qr": url_qr(datos_qr(nroCmp=10, nroDocRec=30712345671)), "foto_base64": FOTO, "empresa": "JUVIAR"})
     assert elegida.status_code == 403
     assert len(s.repo.facturas) == 1
     # La suya sí la ve completa.
@@ -222,7 +222,7 @@ def test_con_pin_solo_ve_sus_facturas_y_solo_carga_en_sus_empresas(entorno):
     # Y Gestión con «operar» sigue usando el celular como siempre, sin recortes.
     otra_vez = gestion.post("/controles-arca/celular/qr", json={"qr": url_qr(datos_qr(nroCmp=11)), "foto_base64": FOTO})
     assert otra_vez.json()["factura"]["cargada_por"].startswith("Juan Pérez (PIN")
-    assert gestion.get("/controles-arca/celular/catalogo").json()["empresas"] == ["ENAV", "JUBIAR"]
+    assert gestion.get("/controles-arca/celular/catalogo").json()["empresas"] == ["ENAV", "JUVIAR"]
 
 
 def test_desactivar_o_regenerar_revoca_las_sesiones(entorno):
@@ -298,7 +298,7 @@ def test_administracion_solo_con_parametros_gestionar_y_queda_auditada(entorno):
     assert admin(app).post("/controles-arca/subida-pin/personas",
                            json={"nombre": "X", "empresas": ["ENAV"], "pin": "12"}).status_code == 422
     assert admin(app).post("/controles-arca/subida-pin/personas/no-existe/link").status_code == 404
-    nuevo = alta(app, empresas=("ENAV", "JUBIAR"))
+    nuevo = alta(app, empresas=("ENAV", "JUVIAR"))
     c = celular(app)
     entrar(c, nuevo["codigo"], nuevo["pin"])
     c.post("/controles-arca/celular/qr", json={"qr": url_qr(), "foto_base64": FOTO})
@@ -309,7 +309,7 @@ def test_administracion_solo_con_parametros_gestionar_y_queda_auditada(entorno):
     entrar(c, nuevo["codigo"], otro_pin(nuevo["pin"]))
     fila = admin(app).get("/controles-arca/subida-pin/personas").json()[0]
     assert fila["facturas"] == 1 and fila["estado"] == "bloqueado" and fila["bloqueado_hasta"]
-    assert fila["ultimo_ingreso"] and fila["empresas"] == ["ENAV", "JUBIAR"] and fila["creado_por"] == "superadmin"
+    assert fila["ultimo_ingreso"] and fila["empresas"] == ["ENAV", "JUVIAR"] and fila["creado_por"] == "superadmin"
     admin(app).post(f"/controles-arca/subida-pin/personas/{fila['id']}/desactivar")
     acciones = [e["accion"] for e in admin(app).get("/controles-arca/subida-pin/eventos").json()]
     for accion in ("ALTA_SUBIDA_PIN", "INGRESO_SUBIDA", "INGRESO_SUBIDA_FALLIDO", "BLOQUEO_SUBIDA",
@@ -383,8 +383,8 @@ def test_servicio_con_reloj_inyectable():
 
     reloj = Reloj()
     servicio = subida_pin.ServicioSubidaPin(Repo(), reloj=reloj)
-    persona, pin, codigo = servicio.alta("admin", "  Ana   María ", ["jubiar"])
-    assert persona.nombre == "Ana María" and persona.empresas == ("JUBIAR",)
+    persona, pin, codigo = servicio.alta("admin", "  Ana   María ", ["juviar"])
+    assert persona.nombre == "Ana María" and persona.empresas == ("JUVIAR",)
     with pytest.raises(IngresoSubidaInvalido) as error:
         servicio.ingresar(codigo, otro_pin(pin))
     assert error.value.motivo == "pin" and error.value.intentos_restantes == 4

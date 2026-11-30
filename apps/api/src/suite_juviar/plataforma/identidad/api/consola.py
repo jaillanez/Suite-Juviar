@@ -1,6 +1,6 @@
 """Crea el primer usuario de Gestión desde la consola del servidor.
 
-    python -m suite_juviar.plataforma.identidad.api.consola correo@empresa "Nombre" SUPERADMIN ENAV,JUBIAR
+    python -m suite_juviar.plataforma.identidad.api.consola correo@empresa "Nombre" SUPERADMIN ENAV,JUVIAR
 
 La contraseña se pide sin mostrarla en pantalla. Los demás usuarios se crean
 desde la pantalla Usuarios de Gestión.

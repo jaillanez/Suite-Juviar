@@ -5,12 +5,15 @@ from dataclasses import MISSING, dataclass, fields
 from datetime import date, datetime
 from enum import StrEnum
 
+from suite_juviar.plataforma.empresas import EMPRESAS as EMPRESAS_DEL_GRUPO
+from suite_juviar.plataforma.empresas import normalizar_empresa
+
 _PREFIJO = re.compile(r"^[A-Z]{2,5}$")
 
 # El grupo es uno solo; lo que importa es en qué bodega está cada equipo.
 BODEGAS = {"chimbas": "Chimbas", "media-agua": "Media Agua", "lavalle": "Lavalle"}
 # A qué empresa del grupo se imputa la factura de una reparación.
-EMPRESAS = ("ENAV", "JUBIAR")
+EMPRESAS = EMPRESAS_DEL_GRUPO
 # Qué tan grave es que el equipo se pare: ordena los avisos de mantenimiento.
 IMPORTANCIAS = ("alta", "media", "baja")
 
@@ -185,9 +188,14 @@ class Reparacion:
     repuestos: tuple[RepuestoCambiado, ...] = ()  # lo que cambió el taller, sólo registro
 
     __getstate__ = estado_guardado
-    __setstate__ = leer_estado_guardado
+
+    def __setstate__(self, estado: list[object] | tuple[object, ...]) -> None:
+        leer_estado_guardado(self, estado)
+        # Las guardadas antes de corregir el nombre traen el código viejo de la empresa.
+        object.__setattr__(self, "empresa", normalizar_empresa(self.empresa))
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "empresa", normalizar_empresa(self.empresa))
         _obligatorio("El taller", self.taller)
         if self.empresa is not None and self.empresa not in EMPRESAS:
             raise ValueError("Elegí a qué empresa va la factura: ENAV o Juviar.")

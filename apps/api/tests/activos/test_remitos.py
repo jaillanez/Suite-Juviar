@@ -117,7 +117,7 @@ def test_regreso_cargado_desde_la_ficha_tambien_cierra_el_remito():
     c.post(f"/activos/remitos/{r['id']}/firma", json={"modo": "papel"}, headers=ENCARGADO)
     puerta.salieron[r["id"]] = Salida(datetime.now(UTC), "guardia:juan")
     c.get("/activos/remitos")
-    c.post("/activos/equipos/BOM-0001/regreso", json={"costo": 0, "sector_id": sector["id"], "empresa": "JUBIAR"})
+    c.post("/activos/equipos/BOM-0001/regreso", json={"costo": 0, "sector_id": sector["id"], "empresa": "JUVIAR"})
     assert c.get(f"/activos/remitos/{r['id']}").json()["estado"] == "CERRADO"
 
 

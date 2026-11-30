@@ -61,7 +61,7 @@ function Ingreso({ entrar }: { entrar: (empresa: Empresa, perfil: Perfil) => voi
   const [empresa, setEmpresa] = useState<Empresa>("ENAV");
   const [perfil, setPerfil] = useState<Perfil>("SUPERADMIN");
   return <main className="ingreso"><section className="ingreso-marca"><img className="logo-ingreso" src="/logo-enav-juviar.png" alt="Enav Juviar" /><p>Suite Juviar</p><h1>Gestión interna, en un solo lugar.</h1><p className="bajada">Operaciones de personas, seguridad y producción con trazabilidad.</p></section>
-    <form className="tarjeta ingreso-form" onSubmit={(e) => { e.preventDefault(); entrar(empresa, perfil); }}><h2>Ingresar a Gestión</h2><label>Empresa<select value={empresa} onChange={(e) => setEmpresa(e.target.value as Empresa)}><option>ENAV</option><option>JUBIAR</option></select></label><label>Perfil<select value={perfil} onChange={(e) => setPerfil(e.target.value as Perfil)}>{Object.entries(perfiles).map(([id, p]) => <option key={id} value={id}>{p.nombre}</option>)}</select></label><button className="primario">Continuar</button></form></main>;
+    <form className="tarjeta ingreso-form" onSubmit={(e) => { e.preventDefault(); entrar(empresa, perfil); }}><h2>Ingresar a Gestión</h2><label>Empresa<select value={empresa} onChange={(e) => setEmpresa(e.target.value as Empresa)}><option>ENAV</option><option>JUVIAR</option></select></label><label>Perfil<select value={perfil} onChange={(e) => setPerfil(e.target.value as Perfil)}>{Object.entries(perfiles).map(([id, p]) => <option key={id} value={id}>{p.nombre}</option>)}</select></label><button className="primario">Continuar</button></form></main>;
 }
 
 type SesionGestion = { empresa: Empresa; perfil: Perfil; real?: boolean; nombre?: string; email?: string; empresas?: Empresa[] };
@@ -168,7 +168,7 @@ function Produccion({ area, perfil }: { area: "recepcion" | "fila" | "bot"; perf
 function Configuracion({ sesion, guardar }: { sesion: { empresa: Empresa; perfil: Perfil }; guardar: (empresa: Empresa, perfil: Perfil) => void }) {
   const [empresa, setEmpresa] = useState(sesion.empresa);
   const [perfil, setPerfil] = useState(sesion.perfil);
-  return <><Encabezado titulo="Configuración" descripcion="Elegí la empresa y el perfil con los que querés recorrer la aplicación." /><section className="tarjeta configuracion"><label>Empresa<select value={empresa} onChange={(e) => setEmpresa(e.target.value as Empresa)}><option>ENAV</option><option>JUBIAR</option></select></label><label>Perfil<select value={perfil} onChange={(e) => setPerfil(e.target.value as Perfil)}>{Object.entries(perfiles).map(([id, p]) => <option key={id} value={id}>{p.nombre}</option>)}</select></label><button className="primario" onClick={() => guardar(empresa, perfil)}>Aplicar cambios</button></section></>;
+  return <><Encabezado titulo="Configuración" descripcion="Elegí la empresa y el perfil con los que querés recorrer la aplicación." /><section className="tarjeta configuracion"><label>Empresa<select value={empresa} onChange={(e) => setEmpresa(e.target.value as Empresa)}><option>ENAV</option><option>JUVIAR</option></select></label><label>Perfil<select value={perfil} onChange={(e) => setPerfil(e.target.value as Perfil)}>{Object.entries(perfiles).map(([id, p]) => <option key={id} value={id}>{p.nombre}</option>)}</select></label><button className="primario" onClick={() => guardar(empresa, perfil)}>Aplicar cambios</button></section></>;
 }
 
 function ConfiguracionReal({ sesion, actualizar }: { sesion: SesionGestion; actualizar: (yo: Yo) => void }) {

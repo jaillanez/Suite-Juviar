@@ -41,7 +41,7 @@ límite se avisa una sola vez por camión: queda el aviso en rojo en la sección
 se descarga, y sale a cada persona cargada por mail y por WhatsApp.
 
 - Mail: sale por Gmail desde la casilla de RRHH cargada en Parámetros (primero ENAV,
-  si no está, JUBIAR), con su contraseña de aplicación. Sin casilla cargada, el aviso
+  si no está, JUVIAR), con su contraseña de aplicación. Sin casilla cargada, el aviso
   dice «canal sin configurar».
 - WhatsApp: `fila.encolar_aviso_mosto` recibe los datos del camión, arma el texto en la base y
   lo deja en `fila.aviso_productor`; lo manda el worker del bot. Sólo acepta celulares activos

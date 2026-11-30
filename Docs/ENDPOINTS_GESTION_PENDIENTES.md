@@ -130,7 +130,7 @@ supervisor → anulación visible, más rechazo por URL y API.
 | `GET /legajo/{legajo}/adjuntos` | FALTA listado de metadatos |
 | `POST /legajo/adjuntos` | EXISTE base64/memoria; falta multipart, persistencia y autorización |
 | `GET /legajo/adjuntos/{id}` | EXISTE base64; falta streaming protegido |
-| `GET /legajo/{legajo}/emision.pdf` | FALTA emisión ENAV/Jubiar en PDF |
+| `GET /legajo/{legajo}/emision.pdf` | FALTA emisión ENAV/Juviar en PDF |
 
 ### Salud
 

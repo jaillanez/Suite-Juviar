@@ -31,7 +31,7 @@ proveedor. Funciona con la cámara común del celular (iPhone y Android), sin pe
   navegador si lo tiene; si no, ZXing). El servidor decodifica y valida el QR (sólo
   `https://www.afip.gob.ar/fe/qr/` o `arca.gob.ar`), da de alta la factura con el alta de siempre
   y corre los cinco controles. La empresa sale del CUIT receptor del QR comparado con los CUIT de
-  ENAV y JUBIAR de Parámetros; si no coincide, la elige la persona.
+  ENAV y JUVIAR de Parámetros; si no coincide, la elige la persona.
 - **QR que el celular no lee** (impresión borrosa de una factura escaneada): antes de leer el
   texto, el servidor vuelve a buscar el QR en la foto con `zxing-cpp` y varias pasadas (foto tal
   cual, grises con más contraste, umbral adaptativo, enfoque, recortes por zona empezando abajo a
@@ -117,7 +117,7 @@ viene vacío o no se puede bajar, se conserva el anterior.
 
 - Controles activos (1 a 5) y la excepción de controlador fiscal.
 - Ambiente: homologación o producción (cada ambiente tiene su propio certificado).
-- CUIT del representante (20172238832) y CUIT de ENAV y de JUBIAR (a cargar).
+- CUIT del representante (20172238832) y CUIT de ENAV y de JUVIAR (a cargar).
 - Direcciones de los listados (sólo sitios `afip.gob.ar`, `afip.gov.ar` o `arca.gob.ar`, con https) y enlaces del control impositivo.
 
 ## Certificado: paso a paso
@@ -133,7 +133,7 @@ ninguna pantalla ni la API la devuelven.
 3. Bajá el certificado `.crt` que da ARCA y subilo en Gestión con **«Subir certificado de ARCA»**.
    Gestión comprueba que sea del pedido generado, del CUIT del representante y que no esté vencido.
 4. En el **«Administrador de Relaciones de Clave Fiscal»** asociá el certificado (alias) a
-   `ws_sr_constancia_inscripcion` y a `wscdc`. ENAV y JUBIAR tienen que delegar esos dos
+   `ws_sr_constancia_inscripcion` y a `wscdc`. ENAV y JUVIAR tienen que delegar esos dos
    servicios en 20172238832.
 
 Para renovar, se repite desde el paso 1: el certificado anterior sigue funcionando hasta que se

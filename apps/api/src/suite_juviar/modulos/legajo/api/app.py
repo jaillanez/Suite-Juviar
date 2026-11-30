@@ -56,7 +56,7 @@ def crear_router(servicio: GestionarLegajo, entorno: str = "prueba") -> APIRoute
             raise HTTPException(404, "Legajo inexistente")
         aviso = marca_prueba(MARCA_SIMULADA, servicio.legajos.simulada)
         marca = f'<div class="simulada">{aviso}</div>' if aviso else ""
-        titulo = "Ficha de personal ENAV" if datos["formato"] == "FICHA_ENAV" else "Ficha de personal Jubiar"
+        titulo = "Ficha de personal ENAV" if datos["formato"] == "FICHA_ENAV" else "Ficha de personal Juviar"
         return (
             "<style>.simulada{background:#b00020;color:#fff;padding:16px;font-weight:bold}"
             "@media print{.simulada{display:block}}</style>"
