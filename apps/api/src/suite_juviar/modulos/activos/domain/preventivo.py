@@ -195,11 +195,16 @@ class ParametrosPreventivo:
     hora_envio: int = 7  # a partir de esta hora (de San Juan) salen los mails
     actualizado_por: str = ""
     actualizado_en: datetime | None = None
+    # Aviso de los lunes por WhatsApp al personal de Mantenimiento (al final: lo guardado antes carga igual).
+    aviso_whatsapp: bool = False
+    hora_whatsapp: int = 7
 
     __getstate__ = estado_guardado
     __setstate__ = leer_estado_guardado
 
     def __post_init__(self) -> None:
+        if not 0 <= self.hora_whatsapp <= 23:
+            raise ValueError("La hora del aviso por WhatsApp tiene que estar entre 0 y 23.")
         if not 1 <= self.vendimia_mes <= 12:
             raise ValueError("El mes de la vendimia tiene que estar entre 1 y 12.")
         if not 1 <= self.vendimia_dia <= calendar.monthrange(2024, self.vendimia_mes)[1]:

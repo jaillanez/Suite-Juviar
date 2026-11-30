@@ -25,12 +25,14 @@ from suite_juviar.plataforma.identidad.api.dependencias import (
 from ..application.preventivo import EnviarCorreo, GestionarPreventivo, ListarUsuarios
 from ..application.remitos import GestionarRemitos
 from ..application.servicios import GestionarActivos
+from ..application.whatsapp import Interpretar, LeerEtiqueta, TrabajosPorWhatsapp, Transcribir
 from ..domain.modelos import BODEGAS, RepuestoCambiado
 from ..domain.preventivo import PasoResultado, texto_frecuencia
 from ..domain.puertos import Impresora, PuertaGuardia
+from ..infrastructure import etiqueta, ia_mantenimiento, transcripcion
 from ..infrastructure.guardia_dmz import PuertaSinConfigurar
 from ..infrastructure.remito_pdf import remito_pdf
-from ..infrastructure.sqlite import ActivosSQLite, PreventivoSQLite, RemitosSQLite
+from ..infrastructure.sqlite import ActivosSQLite, PreventivoSQLite, RemitosSQLite, TrabajosSQLite
 from ..infrastructure.zebra import (
     PUERTO_ZEBRA,
     ConfiguracionEtiqueta,
@@ -43,6 +45,7 @@ Costo = Annotated[float, Field(ge=0, lt=1e10, allow_inf_nan=False)]
 Horas = Annotated[float, Field(ge=0, lt=1e7, allow_inf_nan=False)]
 Frecuencia = Literal["dias", "horas", "vendimia"]
 _registro = logging.getLogger(__name__)
+SEGUNDOS_TRABAJOS = 15
 
 
 class TipoEntrada(BaseModel):
@@ -127,6 +130,8 @@ class ParametrosPreventivoEntrada(BaseModel):
     dia_semanal: int = Field(default=0, ge=0, le=6)
     dias_anticipacion: int = Field(default=7, ge=1, le=60)
     hora_envio: int = Field(default=7, ge=0, le=23)
+    aviso_whatsapp: bool = False
+    hora_whatsapp: int = Field(default=7, ge=0, le=23)
 
 
 class EnviarResumenEntrada(BaseModel):
@@ -199,6 +204,9 @@ class ParametrosRemitosEntrada(BaseModel):
     modo_whatsapp: Literal["revision", "directo"]
 
 
+_DEL_ENTORNO = object()  # la IA, la transcripción y la lectura de etiquetas salen del entorno
+
+
 def _error(exc: Exception) -> HTTPException:
     return HTTPException(404 if isinstance(exc, LookupError) else 400, str(exc))
 
@@ -213,6 +221,9 @@ def crear_router(
     avisar_cada: int | None = None,
     enviar_correo: EnviarCorreo | None = enviar_correo_interno,
     listar_usuarios: ListarUsuarios | None = None,
+    interpretar: Interpretar | None | object = _DEL_ENTORNO,
+    transcribir: Transcribir | None | object = _DEL_ENTORNO,
+    leer_etiqueta: LeerEtiqueta | None | object = _DEL_ENTORNO,
 ) -> APIRouter:
     exigir_identidad_configurada(entorno)
     repo = ActivosSQLite(ruta_base)
@@ -221,10 +232,22 @@ def crear_router(
     preventivo = GestionarPreventivo(
         PreventivoSQLite(ruta_base), servicio, listar_usuarios or _usuarios_de_la_suite, enviar_correo,
         dias_maximos_taller=lambda: remitos.parametros().dias_maximos_fuera)
+    # Trabajo hecho por WhatsApp (infra/047): la misma base de la fila que los remitos.
+    trabajos = TrabajosPorWhatsapp(
+        preventivo, TrabajosSQLite(ruta_base),
+        puerta if puerta is not None and hasattr(puerta, "tomar_trabajos") else PuertaSinConfigurar(),
+        interpretar=(ia_mantenimiento.interpretar if ia_mantenimiento.disponible() else None)
+        if interpretar is _DEL_ENTORNO else interpretar,
+        transcribir=(transcripcion.transcribir if transcripcion.disponible() else None)
+        if transcribir is _DEL_ENTORNO else transcribir,
+        leer_etiqueta=etiqueta.leer if leer_etiqueta is _DEL_ENTORNO else leer_etiqueta,
+        avisar_falla=remitos.recibir_aviso)
     if sincronizar_cada:
         _iniciar_sincronizacion(remitos, sincronizar_cada)
+        # El empleado espera la respuesta con el celular en la mano: se revisa más seguido.
+        _iniciar_trabajos(trabajos, min(sincronizar_cada, SEGUNDOS_TRABAJOS))
     if avisar_cada:
-        _iniciar_avisos(preventivo, avisar_cada)
+        _iniciar_avisos(preventivo, avisar_cada, trabajos)
     app = APIRouter()
     operar = [Depends(exigir_permiso("activos.gestionar"))]
     firmar = [Depends(exigir_permiso("activos.remitos.firmar"))]
@@ -559,14 +582,38 @@ def crear_router(
     def quitar_ajuste(codigo: str, tarea_id: str):
         hacer(lambda: preventivo.quitar_ajuste(codigo, tarea_id))
 
+    def vista_parametros_preventivo() -> dict:
+        # Lo que hace falta configurar en el servidor para el trabajo hecho por WhatsApp.
+        return {**preventivo.vista_parametros(), "whatsapp_ia": trabajos.con_ia,
+                "whatsapp_transcripcion": trabajos.con_transcripcion}
+
     @app.get("/parametros-preventivo", dependencies=operar)
     def ver_parametros_preventivo():
-        return preventivo.vista_parametros()
+        return vista_parametros_preventivo()
 
     @app.put("/parametros-preventivo", dependencies=administrar)
     def guardar_parametros_preventivo(entrada: ParametrosPreventivoEntrada, sesion: SesionActual):
         hacer(lambda: preventivo.guardar_parametros(sesion.actor, **entrada.model_dump()))
-        return preventivo.vista_parametros()
+        return vista_parametros_preventivo()
+
+    @app.post("/parametros-preventivo/whatsapp-ahora", dependencies=administrar)
+    def aviso_whatsapp_ahora(sesion: SesionActual):
+        """Para probar: encola el aviso de esta semana a cada persona de Mantenimiento (uno por semana)."""
+        try:
+            envio = trabajos.revisar_aviso_semanal(forzar=True, actor=sesion.actor)
+        except Exception as exc:
+            raise HTTPException(502, "No se pudo conectar con el bot de WhatsApp.") from exc
+        return {"ok": True, "registrado": envio is not None}
+
+    @app.get("/preventivo/whatsapp", dependencies=operar)
+    def trabajos_whatsapp():
+        """Lo último que mandó el personal de Mantenimiento por WhatsApp y en qué quedó."""
+        return trabajos.listar()
+
+    @app.get("/preventivo/whatsapp/auditoria", dependencies=administrar)
+    def auditoria_whatsapp():
+        """Cada mensaje que salió hacia la IA o el servicio de transcripción."""
+        return trabajos.auditoria()
 
     @app.get("/parametros-preventivo/usuarios", dependencies=administrar)
     def usuarios_para_avisos():
@@ -588,8 +635,10 @@ def _usuarios_de_la_suite() -> list[dict]:
             for u in usuarios_de_la_suite()]
 
 
-def _iniciar_avisos(preventivo: GestionarPreventivo, cada_segundos: int) -> threading.Thread:
-    """Revisa cada tanto si toca mandar el resumen mensual o el aviso semanal (no los repite)."""
+def _iniciar_avisos(preventivo: GestionarPreventivo, cada_segundos: int,
+                    trabajos: TrabajosPorWhatsapp | None = None) -> threading.Thread:
+    """Revisa cada tanto si toca mandar el resumen mensual, el aviso semanal o el de los lunes por
+    WhatsApp (no los repite)."""
     def ciclo() -> None:
         while True:
             threading.Event().wait(cada_segundos)
@@ -597,8 +646,27 @@ def _iniciar_avisos(preventivo: GestionarPreventivo, cada_segundos: int) -> thre
                 preventivo.revisar_envios()
             except Exception:  # noqa: BLE001 - el ciclo no se corta por un error puntual
                 _registro.exception("No se pudieron revisar los avisos de mantenimiento.")
+            if trabajos is not None:
+                try:
+                    trabajos.revisar_aviso_semanal()
+                except Exception:  # noqa: BLE001
+                    _registro.exception("No se pudo revisar el aviso de los lunes por WhatsApp.")
 
     hilo = threading.Thread(target=ciclo, name="avisos-mantenimiento", daemon=True)
+    hilo.start()
+    return hilo
+
+
+def _iniciar_trabajos(trabajos: TrabajosPorWhatsapp, cada_segundos: int) -> threading.Thread:
+    def ciclo() -> None:
+        while True:
+            threading.Event().wait(cada_segundos)
+            try:
+                trabajos.sincronizar()
+            except Exception:  # noqa: BLE001 - el ciclo no se corta por un error puntual
+                _registro.exception("No se pudo sincronizar el trabajo hecho por WhatsApp.")
+
+    hilo = threading.Thread(target=ciclo, name="mantenimiento-whatsapp", daemon=True)
     hilo.start()
     return hilo
 

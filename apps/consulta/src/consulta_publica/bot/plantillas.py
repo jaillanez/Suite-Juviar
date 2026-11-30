@@ -80,8 +80,18 @@ LLEGADA_MICRO = Plantilla(
     descripcion="Al personal del recorrido, cuando la guardia toca «Llegó el micro» (infra/042).",
 )
 
+MANTENIMIENTO_SEMANAL = Plantilla(
+    nombre="mantenimiento_semanal",
+    cuerpo=("Hola, {{1}}. Mantenimiento de esta semana: {{2}}. Cuando termines cada trabajo, "
+            "contanos por este WhatsApp qué hiciste."),
+    ejemplos=("Juan", "2 vencidos y 3 para esta semana: BOM-0001 Bomba centrífuga, Revisión semanal (vencido)"),
+    descripcion=("Los lunes, a cada persona de Mantenimiento cargada en «Personal en el bot»: lo vencido y "
+                 "lo que vence en la semana en su bodega (infra/047). Se prende en Parámetros de preventivo."),
+)
+
 CATALOGO: dict[str, Plantilla] = {
-    p.nombre: p for p in (TURNOS_ASIGNADOS, OFERTA_POSTERGADA, MOSTO_VIRGEN_DEMORADO, LLEGADA_MICRO)
+    p.nombre: p for p in (TURNOS_ASIGNADOS, OFERTA_POSTERGADA, MOSTO_VIRGEN_DEMORADO, LLEGADA_MICRO,
+                          MANTENIMIENTO_SEMANAL)
 }
 
 

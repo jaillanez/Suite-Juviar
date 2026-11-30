@@ -52,6 +52,8 @@ class Personal:
     nombre: str
     empresa: str
     tipo: str
+    mantenimiento: bool = False  # personal de Mantenimiento: registra por acá el trabajo hecho (infra/047)
+    bodega: str | None = None
 
 
 @dataclass(frozen=True)
@@ -104,12 +106,20 @@ class RepositorioBot:
         return [fila["clientecuit"] for fila in filas]
 
     def personal(self, telefono: str) -> Personal | None:
-        with self._conexion() as conexion:
-            fila = conexion.execute(
-                """SELECT nombre, empresa, tipo FROM consulta.telefono_personal
-                   WHERE telefono = %s AND activo""",
-                (telefono,),
-            ).fetchone()
+        try:
+            with self._conexion() as conexion:
+                fila = conexion.execute(
+                    """SELECT nombre, empresa, tipo, mantenimiento, bodega FROM consulta.telefono_personal
+                       WHERE telefono = %s AND activo""",
+                    (telefono,),
+                ).fetchone()
+        except psycopg.errors.UndefinedColumn:  # base sin infra/047 todavía
+            with self._conexion() as conexion:
+                fila = conexion.execute(
+                    """SELECT nombre, empresa, tipo FROM consulta.telefono_personal
+                       WHERE telefono = %s AND activo""",
+                    (telefono,),
+                ).fetchone()
         return Personal(**fila) if fila else None
 
     def cuentas(self, telefono: str) -> list[Cuenta]:
@@ -310,6 +320,48 @@ class RepositorioBot:
             except psycopg.errors.RaiseException as exc:
                 raise ValueError(exc.diag.message_primary or "no se pudo registrar") from exc
         return int(fila["id"])
+
+    # --- Trabajo hecho de Mantenimiento (infra/047) ---------------------------------------
+
+    def registrar_trabajo(self, telefono: str, tipo: str, texto: str, archivo: bytes | None,
+                          archivo_tipo: str | None, responde_a: int | None = None) -> int:
+        """Texto, audio o foto con un trabajo hecho (o la respuesta a una pregunta de Gestión)."""
+        fila = self._funcion("SELECT fila.recibir_registro_mantenimiento(%s, %s, %s, %s, %s, %s) AS id",
+                             (telefono, tipo, texto, archivo, archivo_tipo, responde_a))
+        return int(fila["id"])
+
+    def pregunta_mantenimiento(self, telefono: str) -> dict | None:
+        """La pregunta de Gestión que ese celular tiene abierta: id, pregunta y opciones."""
+        try:
+            with self._conexion() as conexion:
+                return conexion.execute("SELECT * FROM fila.pregunta_mantenimiento_abierta(%s)",
+                                        (telefono,)).fetchone()
+        except psycopg.errors.UndefinedFunction:  # base sin infra/047 todavía
+            return None
+
+    def pedir_correccion_mantenimiento(self, registro_id: int, telefono: str) -> bool:
+        fila = self._funcion("SELECT fila.pedir_correccion_mantenimiento(%s, %s) AS ok", (registro_id, telefono))
+        return bool(fila and fila["ok"])
+
+    def guardar_pregunta_intencion(self, telefono: str, entrada_id: int) -> None:
+        """El bot preguntó para qué es un mensaje: se anota cuál era para retomarlo con la respuesta."""
+        with self._conexion() as conexion:
+            conexion.execute(
+                """INSERT INTO consulta.personal_pregunta (telefono, entrada_id) VALUES (%s, %s)
+                   ON CONFLICT (telefono) DO UPDATE SET entrada_id = EXCLUDED.entrada_id, creado_en = now()""",
+                (telefono, entrada_id))
+
+    def tomar_pregunta_intencion(self, telefono: str) -> Pendiente | None:
+        """El mensaje por el que se preguntó (de la última media hora); se borra al tomarlo."""
+        with self._conexion() as conexion:
+            fila = conexion.execute(
+                """WITH borrada AS (
+                       DELETE FROM consulta.personal_pregunta WHERE telefono = %s RETURNING entrada_id, creado_en)
+                   SELECT e.id, e.telefono, e.texto, e.intentos, e.tipo, e.media_id, e.media_nombre, e.media_tipo
+                     FROM borrada b JOIN consulta.bot_entrada e ON e.id = b.entrada_id
+                    WHERE b.creado_en > now() - interval '30 minutes' AND e.telefono = %s""",
+                (telefono, telefono)).fetchone()
+        return Pendiente(**fila) if fila else None
 
     # --- RRHH por WhatsApp (infra/042) -------------------------------------------------
 

@@ -11,6 +11,9 @@ _MEDIA = re.compile(r"^[A-Za-z0-9._-]{1,200}$")
 _MAX_TEXTO = 1000
 # Archivos que el bot acepta: los mismos que Selección lee de los CV del mail (PDF y fotos).
 TIPOS_ARCHIVO = {"application/pdf", "image/jpeg", "image/png", "image/webp"}
+# Audios: notas de voz de WhatsApp (ogg/opus) y archivos de audio comunes (infra/047). Sólo los
+# usa el personal de Mantenimiento para contar el trabajo hecho.
+TIPOS_AUDIO = {"audio/ogg", "audio/mpeg", "audio/mp4", "audio/aac", "audio/amr"}
 _NOMBRE_INVALIDO = re.compile(r"[^\w .()-]", re.UNICODE)
 
 
@@ -47,16 +50,18 @@ def _texto(mensaje: dict) -> str | None:
 
 
 def _media(mensaje: dict) -> tuple[str | None, str | None, str | None]:
-    """Identificador, nombre y tipo de la foto o el documento. Un tipo que no está en la lista
-    no se baja: queda sólo el texto que lo acompaña."""
+    """Identificador, nombre y tipo de la foto, el documento o el audio. Un tipo que no está en la
+    lista no se baja: queda sólo el texto que lo acompaña."""
     tipo_mensaje = mensaje.get("type")
-    if tipo_mensaje not in {"image", "document"}:
+    if tipo_mensaje not in {"image", "document", "audio"}:
         return None, None, None
     datos = mensaje.get(tipo_mensaje) or {}
     valor = str(datos.get("id") or "")
-    mime = str(datos.get("mime_type") or ("image/jpeg" if tipo_mensaje == "image" else "")).split(";")[0]
+    defecto = {"image": "image/jpeg", "audio": "audio/ogg"}.get(tipo_mensaje, "")
+    mime = str(datos.get("mime_type") or defecto).split(";")[0]  # «audio/ogg; codecs=opus»
     mime = mime.strip().lower()
-    if not _MEDIA.fullmatch(valor) or mime not in TIPOS_ARCHIVO:
+    admitidos = TIPOS_AUDIO if tipo_mensaje == "audio" else TIPOS_ARCHIVO
+    if not _MEDIA.fullmatch(valor) or mime not in admitidos:
         return None, None, None
     nombre = None
     if tipo_mensaje == "document":

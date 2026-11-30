@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import MutableMapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Protocol
+from typing import Any, Protocol
 
 from .modelos import Activo, LecturaHorometro, Movimiento, Reparacion, Sector, TipoActivo
 from .preventivo import (
@@ -78,3 +78,49 @@ class PuertaGuardia(Protocol):
     def tomar_mensajes(self) -> list[MensajeEntrante]: ...
 
     def confirmar_mensajes(self, ids: list[str]) -> None: ...
+
+
+# --- Trabajo hecho por WhatsApp (infra/047) ------------------------------------------------
+@dataclass(frozen=True, slots=True)
+class TrabajoEntrante:
+    """Lo que mandó una persona de Mantenimiento: el trabajo hecho o la respuesta a una pregunta."""
+
+    id: str
+    telefono: str
+    nombre: str
+    bodega: str | None
+    tipo: str  # texto | audio | foto
+    texto: str
+    recibido_en: datetime
+    archivo: bytes | None = None
+    archivo_tipo: str = ""
+    responde_a: str | None = None  # el mensaje (de esta misma persona) que le hizo la pregunta
+
+
+class PuertaTrabajos(Protocol):
+    """Lo que el bot deja en la base de la fila y lo que Gestión le contesta al empleado."""
+
+    def tomar_trabajos(self) -> list[TrabajoEntrante]: ...
+
+    def confirmar_trabajos(self, ids: list[str]) -> None:
+        """Ya se procesaron: dejan de estar pendientes y el audio o la foto se borran de la DMZ."""
+        ...
+
+    def escribir(self, registro_id: str, clave: str, texto: str, pregunta: str | None,
+                 opciones: list[str] | None) -> bool:
+        """Mensaje al empleado (con botones si hay opciones). Con pregunta, espera su respuesta."""
+        ...
+
+    def personal_mantenimiento(self) -> list[dict[str, Any]]:
+        """Celulares activos de Mantenimiento: telefono, nombre, bodega."""
+        ...
+
+    def encolar_semanal(self, telefono: str, semana: str, texto: str, parametros: list[str]) -> bool: ...
+
+
+class RepositorioTrabajos(Protocol):
+    conversaciones: MutableMapping[str, dict[str, Any]]
+
+    def auditar(self, asiento: dict[str, Any]) -> None: ...
+
+    def auditoria(self) -> list[dict[str, Any]]: ...

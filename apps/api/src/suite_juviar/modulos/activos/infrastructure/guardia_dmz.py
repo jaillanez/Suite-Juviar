@@ -1,4 +1,5 @@
-"""Remitos que ve la guardia y mensajes de WhatsApp de mantenimiento, en la base de la fila (infra/041).
+"""Remitos que ve la guardia y mensajes de WhatsApp de mantenimiento, en la base de la fila (infra/041),
+y el trabajo hecho que manda el personal de Mantenimiento por WhatsApp (infra/047).
 
 Gestión no escribe las tablas: usa funciones de la base que validan y dejan quién hizo cada cosa.
 """
@@ -10,7 +11,7 @@ import json
 import psycopg
 from psycopg.rows import dict_row
 
-from ..domain.puertos import MensajeEntrante, Salida
+from ..domain.puertos import MensajeEntrante, Salida, TrabajoEntrante
 from ..domain.remitos import Remito
 
 
@@ -31,6 +32,21 @@ class PuertaSinConfigurar:
 
     def confirmar_mensajes(self, ids: list[str]) -> None:
         return None
+
+    def tomar_trabajos(self) -> list[TrabajoEntrante]:
+        return []
+
+    def confirmar_trabajos(self, ids: list[str]) -> None:
+        return None
+
+    def escribir(self, registro_id, clave, texto, pregunta, opciones) -> bool:
+        raise RuntimeError("Falta configurar la conexión con la base de la fila.")
+
+    def personal_mantenimiento(self) -> list[dict]:
+        return []
+
+    def encolar_semanal(self, telefono, semana, texto, parametros) -> bool:
+        raise RuntimeError("Falta configurar la conexión con la base de la fila.")
 
 
 class PuertaDMZ:
@@ -73,3 +89,44 @@ class PuertaDMZ:
     def confirmar_mensajes(self, ids: list[str]) -> None:
         with self._conectar() as cn:
             cn.execute("SELECT fila.confirmar_mensajes_mantenimiento(%s::bigint[])", ([int(i) for i in ids],))
+
+    # --- Trabajo hecho por WhatsApp (infra/047) -----------------------------------------
+    def tomar_trabajos(self) -> list[TrabajoEntrante]:
+        with self._conectar() as cn:
+            filas = cn.execute("SELECT * FROM fila.registros_mantenimiento_pendientes(20)").fetchall()
+        return [TrabajoEntrante(str(f["id"]), f["telefono"], f["nombre"], f["bodega"], f["tipo"], f["texto"] or "",
+                                f["recibido_en"], bytes(f["archivo"]) if f["archivo"] is not None else None,
+                                f["archivo_tipo"] or "", str(f["responde_a"]) if f["responde_a"] else None)
+                for f in filas]
+
+    def confirmar_trabajos(self, ids: list[str]) -> None:
+        with self._conectar() as cn:
+            cn.execute("SELECT fila.confirmar_registros_mantenimiento(%s::bigint[])", ([int(i) for i in ids],))
+
+    def escribir(self, registro_id: str, clave: str, texto: str, pregunta: str | None,
+                 opciones: list[str] | None) -> bool:
+        try:
+            with self._conectar() as cn:
+                fila = cn.execute("SELECT fila.escribir_mantenimiento(%s, %s, %s, %s, %s::jsonb) AS nuevo",
+                                  (int(registro_id), clave, texto, pregunta,
+                                   json.dumps(opciones) if opciones else None)).fetchone()
+        except psycopg.errors.RaiseException as exc:
+            raise ValueError(exc.diag.message_primary or "la base rechazó el mensaje") from exc
+        return bool(fila["nuevo"])
+
+    def personal_mantenimiento(self) -> list[dict]:
+        with self._conectar() as cn:
+            filas = cn.execute(
+                """SELECT telefono, nombre, bodega FROM consulta.telefono_personal
+                    WHERE activo AND mantenimiento ORDER BY nombre""").fetchall()
+        return [dict(f) for f in filas]
+
+    def encolar_semanal(self, telefono: str, semana: str, texto: str, parametros: list[str]) -> bool:
+        try:
+            with self._conectar() as cn:
+                fila = cn.execute(
+                    "SELECT fila.encolar_aviso_semanal_mantenimiento(%s, %s, %s, %s::jsonb) AS nuevo",
+                    (telefono, semana, texto, json.dumps(parametros))).fetchone()
+        except psycopg.errors.RaiseException as exc:
+            raise ValueError(exc.diag.message_primary or "la base rechazó el aviso") from exc
+        return bool(fila["nuevo"])

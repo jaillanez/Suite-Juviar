@@ -225,17 +225,26 @@ class GestionarRemitos:
         recibidos = self.puerta.tomar_mensajes()
         if not recibidos:
             return
-        modo = self.parametros().modo_whatsapp
         for entrante in recibidos:
             if entrante.id in self.repo.mensajes:
                 continue
-            mensaje = MensajeWhatsapp(entrante.id, entrante.telefono, entrante.nombre, entrante.texto[:1000],
-                                      entrante.recibido_en, entrante.foto, entrante.foto_tipo)
-            if modo is ModoWhatsapp.DIRECTO:
-                remito = self._remito_desde(mensaje, f"whatsapp:{mensaje.nombre}")
-                mensaje = replace(mensaje, remito_id=remito.id)
-            self.repo.mensajes[mensaje.id] = mensaje
+            self._incorporar(MensajeWhatsapp(entrante.id, entrante.telefono, entrante.nombre,
+                                             entrante.texto[:1000], entrante.recibido_en, entrante.foto,
+                                             entrante.foto_tipo))
         self.puerta.confirmar_mensajes([m.id for m in recibidos])
+
+    def _incorporar(self, mensaje: MensajeWhatsapp) -> None:
+        if self.parametros().modo_whatsapp is ModoWhatsapp.DIRECTO:
+            remito = self._remito_desde(mensaje, f"whatsapp:{mensaje.nombre}")
+            mensaje = replace(mensaje, remito_id=remito.id)
+        self.repo.mensajes[mensaje.id] = mensaje
+
+    def recibir_aviso(self, mensaje_id: str, telefono: str, nombre: str, texto: str, recibido_en: datetime) -> None:
+        """Aviso de falla que llegó como «trabajo hecho» y la persona confirmó que era una falla
+        (infra/047): entra a la misma bandeja que los mensajes de mantenimiento."""
+        with self._bloqueo:
+            if mensaje_id not in self.repo.mensajes:
+                self._incorporar(MensajeWhatsapp(mensaje_id, telefono, nombre, texto[:1000], recibido_en))
 
     def _remito_desde(self, mensaje: MensajeWhatsapp, actor: str) -> Remito:
         texto = mensaje.texto.strip()

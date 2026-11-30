@@ -25,7 +25,7 @@ type Hecho = Record<string, unknown> & {
   id: string; codigo: string; tarea_id: string | null; tarea_nombre: string; fecha: string; hecho_por: string;
   minutos: number | null; observaciones: string; pasos_hechos: string[]; horas: number | null; repuestos: Repuesto[];
   cargado_por: string; descripcion: string; tipo: string; costo_repuestos: number; fuera_del_plan: boolean;
-  pasos_resultado?: PasoHecho[]; cumplimiento?: number | null; con_problemas?: boolean;
+  pasos_resultado?: PasoHecho[]; cumplimiento?: number | null; con_problemas?: boolean; por_whatsapp?: boolean;
 };
 type ResultadoPaso = "ok" | "problema" | "no_hecho";
 type PasoHecho = { paso: string; resultado: ResultadoPaso; nota: string };
@@ -37,6 +37,7 @@ type Envio = { clave: string; tipo: string; enviado_en: string; destinatarios: s
 type Parametros = {
   vendimia_mes: number; vendimia_dia: number; destinatarios: string[]; dia_resumen: number; aviso_semanal: boolean;
   dia_semanal: number; dias_anticipacion: number; hora_envio: number; actualizado_por: string; actualizado_en: string | null;
+  aviso_whatsapp: boolean; hora_whatsapp: number; whatsapp_ia?: boolean; whatsapp_transcripcion?: boolean;
 };
 
 export const ESTADOS_PREVENTIVO: Record<Estado, string> = { VENCIDA: "Vencida", ESTE_MES: "Vence este mes", AL_DIA: "Al día", SIN_HORAS: "Faltan las horas" };
@@ -233,7 +234,7 @@ function TablaHechos({ hechos, alBorrar, alElegir }: { hechos: Hecho[]; alBorrar
     { clave: "tarea_nombre", titulo: "Qué se hizo", valor: h => <>{h.tarea_nombre}{h.fuera_del_plan && <small className="ayuda"> (fuera del plan)</small>}{h.cumplimiento != null ? <span className={`estado ${h.con_problemas ? "estado-alerta" : "estado-ok"}`} title={(h.pasos_resultado ?? []).filter(p => p.resultado !== "ok").map(p => `${p.paso}: ${p.resultado === "problema" ? "con problema" : "no se hizo"}${p.nota ? ` (${p.nota})` : ""}`).join("\n")}> {h.cumplimiento} %{h.con_problemas ? " · con problemas" : ""}</span>
       : h.pasos_hechos.length > 0 && <small className="ayuda"> · {h.pasos_hechos.length} pasos</small>}
       {(h.pasos_resultado ?? []).filter(p => p.resultado !== "ok").map(p => <small key={p.paso} className="ayuda paso-con-problema">{p.resultado === "problema" ? "⚠" : "✕"} {p.paso}{p.nota ? `: ${p.nota}` : ""}</small>)}</> },
-    { clave: "hecho_por", titulo: "Quién" },
+    { clave: "hecho_por", titulo: "Quién", valor: h => <>{h.hecho_por}{h.por_whatsapp && <small className="estado estado-ok" title="Lo cargó la persona desde WhatsApp y lo confirmó"> por WhatsApp</small>}</> },
     { clave: "minutos", titulo: "Tiempo", valor: h => h.minutos ? `${h.minutos} min` : "—" },
     { clave: "horas", titulo: "Horómetro", valor: h => h.horas !== null ? `${horas(h.horas)} h` : "—" },
     { clave: "repuestos", titulo: "Repuestos", valor: h => h.repuestos.length ? `${h.repuestos.map(r => `${r.cantidad} × ${r.descripcion}`).join(", ")}${h.costo_repuestos ? ` · ${pesos(h.costo_repuestos)}` : ""}` : "—" },
@@ -406,9 +407,16 @@ export function ParametrosPreventivo() {
         vendimia_mes: Number(f.get("vendimia_mes")), vendimia_dia: Number(f.get("vendimia_dia")), destinatarios: f.getAll("destinatarios").map(String),
         dia_resumen: Number(f.get("dia_resumen")), aviso_semanal: f.get("aviso_semanal") === "on", dia_semanal: Number(f.get("dia_semanal")),
         dias_anticipacion: Number(f.get("dias_anticipacion")), hora_envio: Number(f.get("hora_envio")),
+        aviso_whatsapp: f.get("aviso_whatsapp") === "on", hora_whatsapp: Number(f.get("hora_whatsapp")),
       }) }));
       setAviso("Guardado.");
     } catch (x) { setError(mensaje(x, "No se pudo guardar.")); }
+    setOcupado("");
+  }
+  async function avisoWhatsapp() {
+    setOcupado("whatsapp"); setError(""); setAviso("");
+    try { await api("activos/parametros-preventivo/whatsapp-ahora", { method: "POST" }); setAviso("Aviso de esta semana encolado para el personal de Mantenimiento."); await cargar(); }
+    catch (x) { setError(mensaje(x, "No se pudo mandar el aviso por WhatsApp.")); }
     setOcupado("");
   }
   async function enviar(tipo: "mensual" | "semanal") {
@@ -446,10 +454,19 @@ export function ParametrosPreventivo() {
         </div>
         <p className="ayuda">El resumen mensual trae lo vencido, lo que vence en el mes, los equipos que están en un taller externo hace más de los días máximos de los remitos y lo que se gastó el mes anterior. El aviso semanal trae lo que vence en los días de anticipación. Cada uno sale una sola vez; si ese día el sistema estuvo apagado, sale apenas vuelve.</p>
       </fieldset>
+      <fieldset className="franjas"><legend>WhatsApp del personal de Mantenimiento</legend>
+        <label className="tilde"><input type="checkbox" name="aviso_whatsapp" defaultChecked={datos.aviso_whatsapp} /> Los lunes, mandarle por WhatsApp a cada persona de Mantenimiento lo vencido y lo que vence en la semana en su bodega</label>
+        <div className="campos-en-linea">
+          <label>A partir de la hora<input name="hora_whatsapp" type="number" min={0} max={23} required defaultValue={datos.hora_whatsapp} /></label>
+        </div>
+        <p className="ayuda">Quién es de Mantenimiento (y de qué bodega) se marca en «Personal en el bot». Sale una vez por semana, sólo el lunes; «Mandar el aviso por WhatsApp ahora» manda el de esta semana y no se repite. Para que llegue aunque la persona no haya escrito en las últimas 24 horas, Meta tiene que aprobar la plantilla «mantenimiento_semanal».</p>
+        <p className="ayuda">Trabajo hecho por WhatsApp: {datos.whatsapp_ia ? "lo interpreta la IA (DeepSeek)" : "sin IA cargada: se interpreta con reglas simples"} · {datos.whatsapp_transcripcion ? "los audios se pasan a texto" : "falta la clave para pasar los audios a texto: el bot pide que lo escriban"}.</p>
+      </fieldset>
       <div className="acciones">
         <button className="primario" disabled={!!ocupado}>{ocupado === "guardar" ? "Guardando…" : "Guardar"}</button>
         <button type="button" disabled={!!ocupado} onClick={() => void enviar("mensual")}>{ocupado === "mensual" ? "Enviando…" : "Enviar resumen ahora"}</button>
         <button type="button" disabled={!!ocupado} onClick={() => void enviar("semanal")}>{ocupado === "semanal" ? "Enviando…" : "Enviar aviso semanal ahora"}</button>
+        <button type="button" disabled={!!ocupado} onClick={() => void avisoWhatsapp()}>{ocupado === "whatsapp" ? "Enviando…" : "Mandar el aviso por WhatsApp ahora"}</button>
         {aviso && <span className="ayuda">{aviso}</span>}
       </div>
       <p className="ayuda">«Enviar ahora» sirve para probar: le llega a la gente elegida (guardá antes) y no cuenta como el envío del mes o la semana. Sale por la casilla de correo de RRHH cargada más arriba.</p>
