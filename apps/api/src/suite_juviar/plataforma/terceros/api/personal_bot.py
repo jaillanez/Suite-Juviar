@@ -21,6 +21,7 @@ from suite_juviar.plataforma.terceros.telefono import normalizar as normalizar_t
 
 from .tablero_fila import _escribir as _escribir_dmz
 from .tablero_fila import _leer as _leer_dmz
+from .tablero_fila import sedes
 
 router = APIRouter(prefix="/personal-bot", tags=["bot"])
 Autorizado = Annotated[object, Depends(exigir_permiso("bot.personal.gestionar"))]
@@ -71,7 +72,10 @@ def _persona(p: Any) -> dict[str, str]:
 def listar(_: Autorizado):
     return _leer(
         """SELECT p.telefono, p.legajo, p.nombre, p.empresa, p.tipo, p.activo, p.alta_por, p.alta_en,
-                  p.actualizado_por, p.actualizado_en, p.recorrido_id, r.nombre AS recorrido, r.sede AS recorrido_sede
+                  p.actualizado_por, p.actualizado_en, p.recorrido_id, r.nombre AS recorrido, r.sede AS recorrido_sede,
+                  -- infra/047; por to_jsonb para que ande también en una base sin la migración.
+                  COALESCE((to_jsonb(p) -> 'mantenimiento')::boolean, false) AS mantenimiento,
+                  to_jsonb(p) ->> 'bodega' AS bodega
              FROM consulta.telefono_personal p
              LEFT JOIN fila.recorrido_micro r ON r.id = p.recorrido_id
             ORDER BY p.activo DESC, p.nombre""",
@@ -97,6 +101,26 @@ def asignar_recorrido(datos: Recorrido, sesion: SesionActual, _: Autorizado,
         "SELECT * FROM consulta.asignar_recorrido_personal(%(telefono)s, %(recorrido)s, %(actor)s)",
         {"telefono": telefono, "recorrido": datos.recorrido_id, "actor": sesion.actor},
     )
+
+
+class Mantenimiento(BaseModel):
+    mantenimiento: bool
+    bodega: str = Field(default="", max_length=30)  # vacío: todas las bodegas
+
+
+@router.post("/{telefono}/mantenimiento")
+def marcar_mantenimiento(datos: Mantenimiento, sesion: SesionActual, _: Autorizado,
+                         telefono: str = Path(pattern=r"^\d{8,20}$")):
+    """Personal de Mantenimiento (infra/047): registra por WhatsApp el trabajo hecho y los lunes
+    recibe lo que vence en su bodega."""
+    bodega = datos.bodega.strip() if datos.mantenimiento else ""
+    if bodega and bodega not in sedes():
+        raise HTTPException(422, "Elegí una bodega de la lista.")
+    fila = _escribir(
+        "SELECT * FROM consulta.marcar_mantenimiento_personal(%(telefono)s, %(mantenimiento)s, %(bodega)s, %(actor)s)",
+        {"telefono": telefono, "mantenimiento": datos.mantenimiento, "bodega": bodega or None, "actor": sesion.actor},
+    )
+    return {"telefono": fila.get("telefono"), "mantenimiento": fila.get("mantenimiento"), "bodega": fila.get("bodega")}
 
 
 @router.get("/personas")

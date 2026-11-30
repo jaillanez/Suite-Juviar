@@ -51,3 +51,19 @@ class RemitosSQLite:
         self.remitos = MapaSQLite(base, "activos.remitos")
         self.mensajes = MapaSQLite(base, "activos.mensajes_whatsapp")
         self.parametros = MapaSQLite(base, "activos.parametros_remitos")
+
+
+class TrabajosSQLite:
+    """Conversaciones del trabajo hecho por WhatsApp (sin audios ni fotos) y la auditoría de lo que
+    salió hacia servicios externos (IA y transcripción)."""
+
+    def __init__(self, ruta: str | Path) -> None:
+        base = BaseColeccionesSQLite(ruta)
+        self.conversaciones = MapaSQLite(base, "activos.whatsapp_conversaciones")
+        self._auditoria = ListaSQLite(base, "activos.whatsapp_auditoria")
+
+    def auditar(self, asiento: dict) -> None:
+        self._auditoria.append(asiento)
+
+    def auditoria(self) -> list[dict]:
+        return list(self._auditoria)

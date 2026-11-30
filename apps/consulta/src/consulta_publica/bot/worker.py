@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 import psycopg
 from consulta_publica.lectura.repositorio_descargas import RepositorioDescargasPg
 
+from . import mantenimiento as trabajo
 from . import transporte
 from .archivos import nombre_reporte, preparar
 from .chattigo import ErrorChattigo
@@ -29,7 +30,7 @@ from .dialogo import (
 )
 from .estadisticas import formatear_kg, resumir
 from .graficos import generar as generar_grafico
-from .plantillas import LLEGADA_MICRO, armar
+from .plantillas import LLEGADA_MICRO, MANTENIMIENTO_SEMANAL, armar
 from .reporte_pdf import generar as generar_reporte
 from .reporte_pdf import generar_comprobante, nombre_comprobante
 from .repositorio import RepositorioBot
@@ -44,7 +45,10 @@ def saludo_personal(persona) -> str:
     """Saludo al personal con lo que puede hacer por el bot."""
     nombre = persona.nombre.split(",")[-1].strip().split(" ")[0].title() or persona.nombre
     tipo = TIPOS_PERSONAL.get(persona.tipo, persona.tipo)
-    return f"Hola, {nombre} ({tipo}, {persona.empresa}).\n{AYUDA_PERSONAL}"
+    ayuda = AYUDA_PERSONAL
+    if getattr(persona, "mantenimiento", False):
+        ayuda = AYUDA_PERSONAL.replace("• Mantenimiento: ", f"• {trabajo.AYUDA_TRABAJO}\n• Salida a taller o falla: ")
+    return f"Hola, {nombre} ({tipo}, {persona.empresa}).\n{ayuda}"
 
 
 PALABRAS_MANTENIMIENTO = ("salida", "sale ", "mantenimiento", "taller", "remito")
@@ -70,6 +74,7 @@ CV_RECIBIDO = "Recibimos tu CV. Gracias por postularte: lo revisa Recursos Human
 CONFIRMADO = "Gracias, quedó confirmado. RRHH revisa el certificado."
 PEDIR_CORRECCION = "Escribí en un mensaje los días correctos (o lo que esté mal) y se lo pasamos a RRHH."
 CORRECCION_RECIBIDA = "Gracias, le pasamos tu corrección a RRHH, que revisa el certificado."
+AUDIO_SOLO_TEXTO = "Por ahora no podemos escuchar audios por acá: escribí el mensaje, por favor."
 
 
 # Texto del aviso del micro: el mismo de la plantilla llegada_micro (por Meta sale la plantilla con
@@ -79,12 +84,17 @@ def texto_aviso_micro(recorrido: str) -> str:
 
 
 def _con_archivo(pendiente) -> bool:
+    """Foto o documento (un audio no cuenta: sólo lo usa Mantenimiento, infra/047)."""
+    if trabajo.es_audio(pendiente):
+        return False
     return getattr(pendiente, "tipo", "text") in {"image", "document"} or bool(getattr(pendiente, "media_id", None))
 
 
 def destino_personal(pendiente) -> str:
-    """certificado, epp, mantenimiento, sin_palabra (mandó un archivo sin decir para qué) o saludo."""
+    """certificado, epp, mantenimiento, sin_palabra (mandó un archivo sin decir para qué), audio o saludo."""
     texto = pendiente.texto or ""
+    if trabajo.es_audio(pendiente):
+        return "audio"
     if PALABRAS_CERTIFICADO.search(texto):
         return "certificado"
     if PALABRAS_EPP.search(texto):
@@ -189,19 +199,35 @@ def responder_confirmacion(bot, pendiente) -> str | None:
     return None
 
 
-def respuesta_personal(bot, salida, pendiente, persona) -> tuple[str, bool]:
-    """(texto, registró algo). Lo que se registró no se reintenta: quedaría dos veces."""
-    confirmacion = responder_confirmacion(bot, pendiente)
-    if confirmacion is not None:
-        return confirmacion, True
-    destino = destino_personal(pendiente)
+def derivar_personal(bot, salida, destino: str, pendiente) -> tuple[str, bool]:
+    """(texto, registró algo) de los caminos de siempre: RRHH o el mensaje para el Encargado."""
     if destino in {"certificado", "epp"} and hasattr(bot, "registrar_rrhh"):
         return registrar_rrhh(bot, salida, pendiente, destino), True
     if destino == "mantenimiento" and hasattr(bot, "registrar_mantenimiento"):
         return registrar_mantenimiento(bot, salida, pendiente), True
+    return PEDIR_PALABRA, False
+
+
+def respuesta_personal(bot, salida, pendiente, persona) -> tuple[str, bool, list[str]]:
+    """(texto, registró algo, botones). Lo que se registró no se reintenta: quedaría dos veces."""
+    confirmacion = responder_confirmacion(bot, pendiente)
+    if confirmacion is not None:
+        return confirmacion, True, []
+    if getattr(persona, "mantenimiento", False) and hasattr(bot, "registrar_trabajo"):
+        # Personal de Mantenimiento: el trabajo hecho por WhatsApp (infra/047).
+        contestacion = trabajo.atender(bot, salida, pendiente,
+                                       lambda destino, mensaje: derivar_personal(bot, salida, destino, mensaje))
+        if contestacion is not None:
+            return contestacion.texto, contestacion.registro, contestacion.opciones
+    destino = destino_personal(pendiente)
+    if destino in {"certificado", "epp", "mantenimiento"}:
+        texto, registro = derivar_personal(bot, salida, destino, pendiente)
+        return texto, registro, []
     if destino == "sin_palabra":
-        return PEDIR_PALABRA, False
-    return saludo_personal(persona), False
+        return PEDIR_PALABRA, False, []
+    if destino == "audio":
+        return AUDIO_SOLO_TEXTO, False, []
+    return saludo_personal(persona), False, []
 
 
 def registrar_mantenimiento(bot, salida, pendiente) -> str:
@@ -260,14 +286,14 @@ def procesar_una_vez(bot: RepositorioBot, consultas, salida, maximo_hora: int = 
         persona = bot.personal(pendiente.telefono) if hasattr(bot, "personal") else None
         if persona is not None:
             try:
-                texto, registro = respuesta_personal(bot, salida, pendiente, persona)
+                texto, registro, opciones = respuesta_personal(bot, salida, pendiente, persona)
             except (psycopg.Error, OSError) as exc:  # no quedó nada registrado: se puede reintentar
                 bot.reintentar(pendiente.id, str(exc), MAX_INTENTOS)
                 log.warning("no se pudo registrar el mensaje del personal (intento %s): %s",
                             pendiente.intentos + 1, exc)
                 continue
             try:
-                wamid = salida.enviar_texto(pendiente.telefono, texto)
+                texto, wamid = enviar_con_opciones(salida, pendiente.telefono, texto, opciones)
             except (ErrorChattigo, transporte.ErrorTransporte, psycopg.Error, RuntimeError,
                     ValueError, OSError) as exc:
                 if registro:
@@ -359,6 +385,17 @@ def procesar_una_vez(bot: RepositorioBot, consultas, salida, maximo_hora: int = 
             continue
         bot.cerrar(pendiente.id, "respondido", respuesta=texto, wamid_salida=wamid)
     return len(pendientes) + enviar_avisos(bot, salida) + enviar_avisos_personal(bot, salida)
+
+
+def enviar_con_opciones(salida, telefono: str, texto: str, opciones: list[str] | None) -> tuple[str, str]:
+    """(texto que queda en la cola, wamid). Por Meta, las opciones van como botones; en el
+    simulador y por Chattigo, numeradas en el texto."""
+    if not opciones:
+        return texto, salida.enviar_texto(telefono, texto)
+    numerado = texto + "\n\n" + "\n".join(f"{i} — {o}" for i, o in enumerate(opciones, start=1))
+    if hasattr(salida, "enviar_opciones"):
+        return numerado, salida.enviar_opciones(telefono, texto, list(opciones))
+    return numerado, salida.enviar_texto(telefono, numerado)
 
 
 def enviar_respuesta(salida, telefono: str, respuesta) -> tuple[str, str]:
@@ -482,9 +519,10 @@ def enviar_avisos(bot, salida) -> int:
 
 
 def enviar_avisos_personal(bot, salida) -> int:
-    """Mensajes al personal (infra/042): llegó el micro de su recorrido, o lo que se leyó de su
-    certificado para que lo confirme. Se manejan igual que los avisos de la bodega. La lectura del
-    certificado contesta lo que mandó el empleado (dentro de las 24 h): no lleva plantilla."""
+    """Mensajes al personal (infra/042 y 047): llegó el micro de su recorrido, lo que se leyó de su
+    certificado para que lo confirme, lo que entendió Gestión del trabajo hecho (con botones) y el
+    aviso de los lunes de Mantenimiento (con plantilla). Se manejan igual que los avisos de la
+    bodega. Los que contestan lo que mandó el empleado (dentro de las 24 h) no llevan plantilla."""
     if not hasattr(bot, "tomar_avisos_personal"):
         return 0
 
@@ -494,9 +532,17 @@ def enviar_avisos_personal(bot, salida) -> int:
     def plantilla(aviso: dict) -> tuple[str | None, list | None]:
         if aviso["tipo"] == "micro":
             return LLEGADA_MICRO.nombre, [aviso["recorrido"]]
+        if aviso["tipo"] == "semanal":
+            return aviso.get("plantilla") or MANTENIMIENTO_SEMANAL.nombre, aviso.get("parametros")
         return None, None
 
-    return _enviar_cola(bot.tomar_avisos_personal, bot.marcar_aviso_personal, salida, texto, plantilla)
+    def enviar(aviso: dict) -> tuple[str, str | None]:
+        opciones = [str(o) for o in aviso.get("opciones") or [] if str(o).strip()]
+        if opciones:
+            return enviar_con_opciones(salida, aviso["telefono"], aviso["texto"], opciones[:10])[1], None
+        return enviar_aviso(salida, aviso["telefono"], texto(aviso), *plantilla(aviso))
+
+    return _enviar_cola(bot.tomar_avisos_personal, bot.marcar_aviso_personal, salida, texto, plantilla, enviar)
 
 
 def enviar_aviso(salida, telefono: str, texto: str, nombre: str | None, parametros) -> tuple[str, str | None]:
@@ -518,7 +564,7 @@ def enviar_aviso(salida, telefono: str, texto: str, nombre: str | None, parametr
         return salida.enviar_texto(telefono, texto), nota
 
 
-def _enviar_cola(tomar, marcar, salida, texto_de, plantilla_de) -> int:
+def _enviar_cola(tomar, marcar, salida, texto_de, plantilla_de, enviar_de=None) -> int:
     try:
         avisos = tomar()
     except psycopg.Error as exc:  # base sin la migración todavía: no frena las respuestas
@@ -528,7 +574,10 @@ def _enviar_cola(tomar, marcar, salida, texto_de, plantilla_de) -> int:
     for aviso in avisos:
         nota = None
         try:
-            wamid, nota = enviar_aviso(salida, aviso["telefono"], texto_de(aviso), *plantilla_de(aviso))
+            if enviar_de is not None:
+                wamid, nota = enviar_de(aviso)
+            else:
+                wamid, nota = enviar_aviso(salida, aviso["telefono"], texto_de(aviso), *plantilla_de(aviso))
             error = None
             enviados += 1
         except (ErrorChattigo, transporte.ErrorTransporte, RuntimeError, ValueError, OSError) as exc:

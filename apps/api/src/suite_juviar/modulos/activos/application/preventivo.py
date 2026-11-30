@@ -275,7 +275,9 @@ class GestionarPreventivo:
             filas.append({**asdict(h), "descripcion": activo.descripcion if activo else "",
                           "tipo": tipo.nombre if tipo else "", "costo_repuestos": h.costo_repuestos,
                           "fuera_del_plan": h.tarea_id is None, "cumplimiento": h.cumplimiento,
-                          "con_problemas": h.con_problemas})
+                          "con_problemas": h.con_problemas,
+                          # Cargado por el personal de Mantenimiento desde WhatsApp (infra/047).
+                          "por_whatsapp": h.cargado_por.startswith("WhatsApp")})
         return sorted(filas, key=lambda f: (f["fecha"], f["cargado_en"] or datetime.min.replace(tzinfo=UTC)),
                       reverse=True)
 

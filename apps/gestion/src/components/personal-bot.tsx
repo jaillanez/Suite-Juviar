@@ -5,7 +5,7 @@ import { api } from "@/lib/api";
 import { Confirmacion, ErrorVisible, Tabla, Vacio, Ventana } from "./compartidos";
 
 type Tipo = "personal" | "mando_medio";
-type Registro = Record<string, unknown> & { telefono: string; legajo: string; nombre: string; empresa: string; tipo: Tipo; activo: boolean; alta_por: string; alta_en: string; actualizado_por: string; actualizado_en: string; recorrido_id: number | null; recorrido: string | null };
+type Registro = Record<string, unknown> & { telefono: string; legajo: string; nombre: string; empresa: string; tipo: Tipo; activo: boolean; alta_por: string; alta_en: string; actualizado_por: string; actualizado_en: string; recorrido_id: number | null; recorrido: string | null; mantenimiento?: boolean; bodega?: string | null };
 type Recorrido = { id: number; sede: string; nombre: string };
 const SEDES: Record<string, string> = { chimbas: "Chimbas", "media-agua": "Media Agua", lavalle: "Lavalle" };
 const nombreRecorrido = (r: { sede: string; nombre: string }) => `${r.nombre} (${SEDES[r.sede] ?? r.sede})`;
@@ -58,6 +58,8 @@ function Detalle({ registro, cerrar, listo }: { registro: Registro; cerrar: () =
   const [tipo, setTipo] = useState<Tipo>(registro.tipo); const [error, setError] = useState("");
   const [eventos, setEventos] = useState<Evento[]>([]); const [confirmarBaja, setConfirmarBaja] = useState(false);
   const [recorridos, setRecorridos] = useState<Recorrido[]>([]); const [recorrido, setRecorrido] = useState(registro.recorrido_id ? String(registro.recorrido_id) : "");
+  const [mantenimiento, setMantenimiento] = useState(!!registro.mantenimiento); const [bodega, setBodega] = useState(registro.bodega ?? "");
+  const mantenimientoSinCambios = mantenimiento === !!registro.mantenimiento && (!mantenimiento || bodega === (registro.bodega ?? ""));
   useEffect(() => { api<Evento[]>(`personal-bot/${registro.telefono}/historial`).then(setEventos).catch(() => setEventos([])); }, [registro.telefono]);
   useEffect(() => { api<Recorrido[]>("personal-bot/recorridos").then(setRecorridos).catch(() => setRecorridos([])); }, []);
 
@@ -88,6 +90,14 @@ function Detalle({ registro, cerrar, listo }: { registro: Registro; cerrar: () =
       </select></label>
       <p className="ayuda">Cuando la guardia avisa que llegó el micro de este recorrido, el bot le manda el aviso por WhatsApp. Los recorridos se cargan en «WhatsApp del personal».</p>
       <div className="acciones"><button className="primario" disabled={recorrido === (registro.recorrido_id ? String(registro.recorrido_id) : "")} onClick={() => void enviar(`personal-bot/${registro.telefono}/recorrido`, { recorrido_id: recorrido ? Number(recorrido) : null })}>Guardar recorrido</button></div>
+      <h3>Mantenimiento</h3>
+      <label className="tilde"><input type="checkbox" checked={mantenimiento} onChange={(e) => setMantenimiento(e.target.checked)} /> Es del personal de Mantenimiento</label>
+      {mantenimiento && <label>Bodega<select value={bodega} onChange={(e) => setBodega(e.target.value)}>
+        <option value="">Todas las bodegas</option>
+        {Object.entries(SEDES).map(([clave, nombre]) => <option key={clave} value={clave}>{nombre}</option>)}
+      </select></label>}
+      <p className="ayuda">Puede contarle al bot el trabajo hecho (con texto, audio o una foto de la etiqueta del equipo): le llega un resumen para confirmar y queda en Preventivo → Hechos. Los lunes recibe lo vencido y lo que vence en la semana en su bodega.</p>
+      <div className="acciones"><button className="primario" disabled={mantenimientoSinCambios} onClick={() => void enviar(`personal-bot/${registro.telefono}/mantenimiento`, { mantenimiento, bodega: mantenimiento ? bodega : "" })}>Guardar Mantenimiento</button></div>
     </>}
     <h3>Historial</h3>
     {eventos.length ? <ul className="historial">{eventos.map((e, i) => <li key={i}><strong>{EVENTOS[e.tipo] ?? e.tipo}</strong> · {e.actor} · {fecha(e.momento)}{e.tipo === "cambio" && e.antes?.tipo && e.despues?.tipo && e.antes.tipo !== e.despues.tipo ? ` · ${TIPOS[e.antes.tipo]} → ${TIPOS[e.despues.tipo]}` : ""}</li>)}</ul> : <Vacio>Sin movimientos.</Vacio>}
@@ -116,6 +126,7 @@ export function PersonalBot() {
       { clave: "legajo", titulo: "Legajo" },
       { clave: "empresa", titulo: "Empresa" },
       { clave: "tipo", titulo: "Tipo", valor: (r) => TIPOS[r.tipo] },
+      { clave: "mantenimiento", titulo: "Mantenimiento", valor: (r) => r.mantenimiento ? (r.bodega ? SEDES[r.bodega] ?? r.bodega : "Todas") : "—" },
       { clave: "recorrido", titulo: "Recorrido del micro", valor: (r) => r.recorrido ? nombreRecorrido({ sede: String(r.recorrido_sede ?? ""), nombre: r.recorrido }) : "—" },
       { clave: "telefono", titulo: "Celular", valor: (r) => celular(r.telefono) },
       { clave: "activo", titulo: "Estado", valor: (r) => r.activo ? "Activo" : "De baja" },

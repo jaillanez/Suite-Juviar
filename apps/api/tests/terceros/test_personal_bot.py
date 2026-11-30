@@ -59,3 +59,20 @@ def test_asignar_recorrido_del_micro_deja_quien(escrito):
     assert cliente.post("/api/v1/personal-bot/5492644567890/recorrido", json={"recorrido_id": 3},
                         headers={"X-Perfil-Simulado": "RRHH"}).status_code == 403
     assert len(escrito) == 2
+
+
+def test_marcar_personal_de_mantenimiento_con_su_bodega(escrito):
+    cliente = TestClient(app)
+    r = cliente.post("/api/v1/personal-bot/5492644567890/mantenimiento", headers=ADMIN,
+                     json={"mantenimiento": True, "bodega": "chimbas"})
+    assert r.status_code == 200
+    sql, parametros = escrito[0]
+    assert "marcar_mantenimiento_personal" in sql
+    assert parametros == {"telefono": "5492644567890", "mantenimiento": True, "bodega": "chimbas", "actor": "admin"}
+    # Al desmarcar, la bodega no se guarda.
+    cliente.post("/api/v1/personal-bot/5492644567890/mantenimiento", headers=ADMIN,
+                 json={"mantenimiento": False, "bodega": "chimbas"})
+    assert escrito[1][1]["bodega"] is None and escrito[1][1]["mantenimiento"] is False
+    assert cliente.post("/api/v1/personal-bot/5492644567890/mantenimiento", headers=ADMIN,
+                        json={"mantenimiento": True, "bodega": "mendoza"}).status_code == 422
+    assert len(escrito) == 2
