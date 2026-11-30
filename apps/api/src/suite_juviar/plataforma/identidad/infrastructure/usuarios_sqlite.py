@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
 
+from ...empresas import normalizar_empresa, normalizar_empresas
 from ..domain.usuarios import SesionGuardada, Usuario
 
 
@@ -62,7 +63,7 @@ class UsuariosSQLite:
     def _armar(fila: sqlite3.Row) -> Usuario:
         return Usuario(
             id=fila["id"], email=fila["email"], nombre=fila["nombre"], perfil=fila["perfil"],
-            empresas=tuple(fila["empresa"].split(",")), activo=bool(fila["activo"]),
+            empresas=normalizar_empresas(fila["empresa"].split(",")), activo=bool(fila["activo"]),
             debe_cambiar_clave=bool(fila["debe_cambiar_clave"]),
             creado_en=datetime.fromisoformat(fila["creado_en"]),
         )
@@ -128,7 +129,7 @@ class UsuariosSQLite:
             ).fetchone()
         if fila is None:
             return None
-        return SesionGuardada(fila["usuario_id"], fila["empresa"], datetime.fromisoformat(fila["vence"]))
+        return SesionGuardada(fila["usuario_id"], normalizar_empresa(fila["empresa"]), datetime.fromisoformat(fila["vence"]))
 
     def cambiar_empresa_sesion(self, token: str, empresa: str) -> None:
         with self._bloqueo:

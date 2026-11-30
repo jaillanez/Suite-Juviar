@@ -16,7 +16,7 @@ from suite_juviar.modulos.legajo.infrastructure.simulados import (
 def servicio():
     fuente = FuenteLegajosSimulada([
         PersonaLegajo("1", "Ana Pérez", "ENAV", "Bodega", "Operaria"),
-        PersonaLegajo("2", "Juan Díaz", "Jubiar", "Finca", "Operario"),
+        PersonaLegajo("2", "Juan Díaz", "Juviar", "Finca", "Operario"),
     ])
     return GestionarLegajo(fuente, AdjuntosCifradosMemoria(b"0" * 32))
 
@@ -24,10 +24,10 @@ def servicio():
 def test_formatos_por_empresa_y_marca_visible():
     s = servicio()
     assert s.ficha("1")["formato"] == "FICHA_ENAV"
-    assert s.ficha("2")["formato"] == "FICHA_JUBIAR"
+    assert s.ficha("2")["formato"] == "FICHA_JUVIAR"
     cliente = TestClient(crear_app(s), headers={"X-Perfil-Simulado": "RRHH"})
     assert "DATOS SIMULADOS — SIN VALIDEZ" in cliente.get("/personas/1/formato").text
-    assert "Ficha de personal Jubiar" in cliente.get("/personas/2/formato").text
+    assert "Ficha de personal Juviar" in cliente.get("/personas/2/formato").text
 
 
 def test_busqueda_por_todos_los_filtros_y_ficha_no_filtra_salud():

@@ -21,7 +21,7 @@ Abrir `http://localhost:8000` para la pantalla del depósito y
 Higiene y Seguridad. Legajos cargados para probar: **1042** Quiroga
 (bodega), **1077** Olivares (clarificación), **1103** Funes (autoelevador en
 pañol: muestra cómo el puesto se suma al sector),
-**1210** Aciar (pañol, Jubiar), **1444** Villegas (cosechero temporario, sector
+**1210** Aciar (pañol, Juviar), **1444** Villegas (cosechero temporario, sector
 sin matriz definida) y
 **0988** Páez, que está dado de baja para ver el rechazo.
 
@@ -150,7 +150,7 @@ import-linter.
   la empresa ya declaró.
 Ver `ESTADO_Y_PEDIDO_MINIMO.md`: son cinco puntos y ninguno más.
 - Credenciales y parámetros de la VPN al servidor de Santa Fe.
-- Confirmar las razones sociales de las unidades (ENAV / ANAP / Jubiar), que
+- Confirmar las razones sociales de las unidades (ENAV / ANAP / Juviar), que
   define si el legajo es único global o único por empresa.
 - Elegir el método de firma electrónica del trabajador con el asesor legal:
   trazo en tablet, PIN o biometría. Hoy están habilitados los dos primeros.

@@ -1,4 +1,4 @@
-# Base Común del Sistema Unificado — ENAV S.A. y Jubiar
+# Base Común del Sistema Unificado — ENAV S.A. y Juviar
 
 **Versión:** 0.4
 **Uso:** este documento se copia sin modificar en todos los proyectos de trabajo. Si algo cambia acá, se actualiza en todos.
@@ -54,7 +54,7 @@ Ningún módulo crea, edita ni guarda su propia lista de personal. Todos leen de
 | DNI | Nexus | Nexus |
 | Puesto de trabajo | Nexus | Nexus |
 | Sector / unidad | Nexus | Nexus |
-| Empresa (ENAV / Jubiar) | Nexus | Nexus |
+| Empresa (ENAV / Juviar) | Nexus | Nexus |
 
 Consecuencia práctica: cuando el sistema genere la constancia de entrega de EPP, los campos de **Nombre, DNI y Puesto** de la cabecera del RD 062/11 se traen automáticamente de Nexus. No se tipean a mano.
 
@@ -85,7 +85,7 @@ Esto significa que el módulo de descarga de camiones no es solo logística: en 
 
 ### 3.4 Punto a confirmar antes de programar
 
-En la documentación aparecen indistintamente **ENAV** y **ANAP** como unidad periférica junto a Jubiar. Hay que confirmar la razón social correcta de cada unidad y si el sistema maneja dos CUIT separados (ENAV S.A. figura con CUIT 30-69313567-9). Esto define si el legajo es único global o único por empresa.
+En la documentación aparecen indistintamente **ENAV** y **ANAP** como unidad periférica junto a Juviar. Hay que confirmar la razón social correcta de cada unidad y si el sistema maneja dos CUIT separados (ENAV S.A. figura con CUIT 30-69313567-9). Esto define si el legajo es único global o único por empresa.
 
 ---
 
@@ -94,7 +94,7 @@ En la documentación aparecen indistintamente **ENAV** y **ANAP** como unidad pe
 ### 4.1 Situación actual
 
 - **Servidor central de Nexus:** Santa Fe. Es el núcleo de datos.
-- **Unidades periféricas:** Jubiar y la segunda unidad (ver §3.4).
+- **Unidades periféricas:** Juviar y la segunda unidad (ver §3.4).
 - **Servidor local:** Chimbas. Hoy las administrativas guardan ahí PDFs escaneados de facturas y currículums, de forma manual.
 - **Conectividad:** túneles VPN entre sedes.
 - **Time ↔ Nexus:** existe sincronización de legajos, pero la auditoría de desvíos de turnos rotativos todavía se hace en Excel.
@@ -245,7 +245,7 @@ Los permisos de base se prueban conectando o ejecutando bajo el rol restringido 
 - [ ] **Qué es la declaración jurada.** El término se usa para cosas muy distintas: DDJJ de existencias y cosecha ante el INV, DDJJ de salud o domicilio del empleado, DDJJ de carga del transportista. Cada una tiene otro firmante, otro destinatario y otro plazo legal. Sin esto no se puede ubicar el módulo.
 - [ ] **Quién consulta el bot y qué puede ver.** Productores, transportistas o ambos. Define autenticación y canal.
 - [ ] **Verificación documental del productor tercero** (Ley 9133). Qué se exige y qué queda registrado.
-- [ ] Confirmar razones sociales y CUIT de cada unidad (ENAV / ANAP / Jubiar).
+- [ ] Confirmar razones sociales y CUIT de cada unidad (ENAV / ANAP / Juviar).
 - [ ] Elegir método de firma electrónica del trabajador (tablet / PIN / biometría).
 
 ### 7.2 Insumos a conseguir

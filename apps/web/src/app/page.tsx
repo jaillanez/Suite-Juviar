@@ -18,7 +18,7 @@ export default function Home() {
 
       <section className="hero" id="inicio">
         <div>
-          <p className="eyebrow">OPERACIÓN UNIFICADA · ENAV / JUBIAR</p>
+          <p className="eyebrow">OPERACIÓN UNIFICADA · ENAV / JUVIAR</p>
           <h1>Una base confiable para cada operación crítica.</h1>
           <p className="lead">
             Personal, turnos, EPP, cosecha y recepción sobre una arquitectura modular,

@@ -1,7 +1,7 @@
 # Instrucciones de construcción para el agente
 
-**Destinatario:** el agente que escribe el código de la suite ENAV / Jubiar.
-**Se lee junto a:** `00_Base_Comun_Sistema_Unificado_ENAV_Jubiar_v04.md`,
+**Destinatario:** el agente que escribe el código de la suite ENAV / Juviar.
+**Se lee junto a:** `00_Base_Comun_Sistema_Unificado_ENAV_Juviar_v04.md`,
 `README_rrhh_epp.md`, `PLAN_DE_IMPLEMENTACION.md`.
 
 Se trabaja **un paso por vez**. No se arranca el siguiente hasta que el anterior
@@ -211,7 +211,7 @@ proveedor conviene menos que otro más caro.
 Rutas nuevas: `modulos/legajo` y `modulos/salud`. Necesita la lectura de Nexus ya
 resuelta en la Ola 0.
 
-- Ficha por persona con los adjuntos escaneados. ENAV y Jubiar usan formatos de
+- Ficha por persona con los adjuntos escaneados. ENAV y Juviar usan formatos de
   ficha distintos: el sistema guarda los mismos datos y emite el formato que
   corresponde a la empresa del legajo.
 - Certificado médico con **diagnóstico**, que hoy no está en ningún sistema.

@@ -110,7 +110,7 @@ def test_solo_el_superadministrador_gestiona_usuarios(entorno):
     admin = TestClient(app)
     entrar(admin, "admin@enav.com")
     creado = admin.post("/api/v1/usuarios", json={
-        "email": "compras@enav.com", "nombre": "Compras", "perfil": "COMPRAS", "empresas": ["JUBIAR"],
+        "email": "compras@enav.com", "nombre": "Compras", "perfil": "COMPRAS", "empresas": ["JUVIAR"],
         "clave_inicial": CLAVE,
     })
     assert creado.status_code == 200 and creado.json()["debe_cambiar_clave"] is True
@@ -176,9 +176,9 @@ def test_un_usuario_puede_tener_las_dos_empresas_y_cambiar_entre_ellas(entorno):
     entrar(admin, "admin@enav.com")
     creado = admin.post("/api/v1/usuarios", json={
         "email": "ambas@enav.com", "nombre": "Ambas", "perfil": "RRHH",
-        "empresas": ["jubiar", "ENAV"], "clave_inicial": CLAVE,
+        "empresas": ["juviar", "ENAV"], "clave_inicial": CLAVE,
     })
-    assert creado.status_code == 200 and creado.json()["empresas"] == ["ENAV", "JUBIAR"]
+    assert creado.status_code == 200 and creado.json()["empresas"] == ["ENAV", "JUVIAR"]
     sin_empresa = admin.post("/api/v1/usuarios", json={
         "email": "nada@enav.com", "nombre": "Nada", "perfil": "RRHH", "empresas": [],
         "clave_inicial": CLAVE,
@@ -189,16 +189,16 @@ def test_un_usuario_puede_tener_las_dos_empresas_y_cambiar_entre_ellas(entorno):
     persona = TestClient(app)
     yo = entrar(persona, "solo@enav.com").json()
     assert yo["empresa_sesion"] == "ENAV"
-    assert persona.put("/api/v1/ingreso/empresa", json={"empresa": "JUBIAR"}).status_code == 400
-    cambios = {"nombre": "Solo", "perfil": "RRHH", "empresas": ["ENAV", "JUBIAR"], "activo": True}
+    assert persona.put("/api/v1/ingreso/empresa", json={"empresa": "JUVIAR"}).status_code == 400
+    cambios = {"nombre": "Solo", "perfil": "RRHH", "empresas": ["ENAV", "JUVIAR"], "activo": True}
     assert admin.put(f"/api/v1/usuarios/{solo_enav.id}", json=cambios).status_code == 200
-    cambio = persona.put("/api/v1/ingreso/empresa", json={"empresa": "JUBIAR"})
-    assert cambio.status_code == 200 and cambio.json()["empresa_sesion"] == "JUBIAR"
+    cambio = persona.put("/api/v1/ingreso/empresa", json={"empresa": "JUVIAR"})
+    assert cambio.status_code == 200 and cambio.json()["empresa_sesion"] == "JUVIAR"
 
 
 def test_si_le_quitan_la_empresa_la_sesion_pasa_a_una_que_le_queda(entorno):
     servicio, _ = entorno
-    usuario = servicio.crear_usuario("test", "dos@enav.com", "Dos", "RRHH", ["ENAV", "JUBIAR"], CLAVE)
-    token, _ = servicio.ingresar("dos@enav.com", CLAVE, "JUBIAR")
+    usuario = servicio.crear_usuario("test", "dos@enav.com", "Dos", "RRHH", ["ENAV", "JUVIAR"], CLAVE)
+    token, _ = servicio.ingresar("dos@enav.com", CLAVE, "JUVIAR")
     servicio.repositorio.actualizar(replace(usuario, empresas=("ENAV",)))
     assert servicio.resolver(token)[1].empresa == "ENAV"

@@ -45,7 +45,7 @@ la cuenta existe y está activa, le llega un correo con un enlace a
 registros del servidor.
 
 - El correo sale desde la casilla de RRHH cargada en Parámetros (la de ENAV; si no está,
-  la de JUBIAR), la misma que usan los avisos de mosto.
+  la de JUVIAR), la misma que usan los avisos de mosto.
 - El enlace sirve una sola vez y vence a los 30 minutos; pedir otro anula el anterior.
   Del código sólo se guarda el SHA-256, en la base de usuarios (`SJ_USUARIOS_SQLITE_PATH`).
 - Límite: 3 pedidos por hora por correo y 10 por hora por equipo, contados en la base.

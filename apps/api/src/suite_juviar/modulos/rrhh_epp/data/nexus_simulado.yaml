@@ -60,7 +60,7 @@ legajos:
     puesto: "Personal de Pañol"
     sector_codigo: "PAN"
     sector: "Pañol"
-    empresa: "JUBIAR"
+    empresa: "JUVIAR"
     tipo_vinculo: "PERMANENTE"
     activo: true
 
@@ -72,7 +72,7 @@ legajos:
     puesto: "Cosechero"
     sector_codigo: "VIN"
     sector: "Viña"
-    empresa: "JUBIAR"
+    empresa: "JUVIAR"
     tipo_vinculo: "TEMPORARIO"
     activo: true
 
@@ -84,7 +84,7 @@ legajos:
     puesto: "Capataz de Viña"
     sector_codigo: "VIN"
     sector: "Viña"
-    empresa: "JUBIAR"
+    empresa: "JUVIAR"
     tipo_vinculo: "PERMANENTE"
     activo: true
 
@@ -386,7 +386,7 @@ legajos:
     puesto: "Cosechero"
     sector_codigo: "VIN"
     sector: "Viña"
-    empresa: "JUBIAR"
+    empresa: "JUVIAR"
     tipo_vinculo: "TEMPORARIO"
     activo: true
 
@@ -398,7 +398,7 @@ legajos:
     puesto: "Cosechero"
     sector_codigo: "VIN"
     sector: "Viña"
-    empresa: "JUBIAR"
+    empresa: "JUVIAR"
     tipo_vinculo: "TEMPORARIO"
     activo: true
 
@@ -410,7 +410,7 @@ legajos:
     puesto: "Cosechero"
     sector_codigo: "VIN"
     sector: "Viña"
-    empresa: "JUBIAR"
+    empresa: "JUVIAR"
     tipo_vinculo: "TEMPORARIO"
     activo: true
 
@@ -422,7 +422,7 @@ legajos:
     puesto: "Cosechero"
     sector_codigo: "VIN"
     sector: "Viña"
-    empresa: "JUBIAR"
+    empresa: "JUVIAR"
     tipo_vinculo: "TEMPORARIO"
     activo: true
 
@@ -434,7 +434,7 @@ legajos:
     puesto: "Tractorista"
     sector_codigo: "VIN"
     sector: "Viña"
-    empresa: "JUBIAR"
+    empresa: "JUVIAR"
     tipo_vinculo: "PERMANENTE"
     activo: true
 
@@ -446,7 +446,7 @@ legajos:
     puesto: "Operario Forestal"
     sector_codigo: "VIN"
     sector: "Viña"
-    empresa: "JUBIAR"
+    empresa: "JUVIAR"
     tipo_vinculo: "PERMANENTE"
     activo: true
 
@@ -458,7 +458,7 @@ legajos:
     puesto: "Capataz de Viña"
     sector_codigo: "VIN"
     sector: "Viña"
-    empresa: "JUBIAR"
+    empresa: "JUVIAR"
     tipo_vinculo: "PERMANENTE"
     activo: true
 
@@ -470,7 +470,7 @@ legajos:
     puesto: "Operario de Bodega"
     sector_codigo: "BOD"
     sector: "Bodega"
-    empresa: "JUBIAR"
+    empresa: "JUVIAR"
     tipo_vinculo: "PERMANENTE"
     activo: true
 
@@ -482,7 +482,7 @@ legajos:
     puesto: "Analista de Recursos Humanos"
     sector_codigo: "ADM"
     sector: "Administración"
-    empresa: "JUBIAR"
+    empresa: "JUVIAR"
     tipo_vinculo: "PERMANENTE"
     activo: true
 
@@ -494,7 +494,7 @@ legajos:
     puesto: "Operador de Autoelevador"
     sector_codigo: "BOD"
     sector: "Bodega"
-    empresa: "JUBIAR"
+    empresa: "JUVIAR"
     tipo_vinculo: "PERMANENTE"
     activo: true
 
@@ -506,7 +506,7 @@ legajos:
     puesto: "Operario de Prensa"
     sector_codigo: "PRE"
     sector: "Prensa"
-    empresa: "JUBIAR"
+    empresa: "JUVIAR"
     tipo_vinculo: "TEMPORARIO"
     activo: true
 
@@ -518,7 +518,7 @@ legajos:
     puesto: "Operario de Envasado"
     sector_codigo: "ENV"
     sector: "Envasado"
-    empresa: "JUBIAR"
+    empresa: "JUVIAR"
     tipo_vinculo: "PERMANENTE"
     activo: true
 
@@ -530,6 +530,6 @@ legajos:
     puesto: "Electricista"
     sector_codigo: "ELE"
     sector: "Electricistas"
-    empresa: "JUBIAR"
+    empresa: "JUVIAR"
     tipo_vinculo: "PERMANENTE"
     activo: true

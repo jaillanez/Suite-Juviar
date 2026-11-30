@@ -24,7 +24,10 @@ from datetime import date, datetime, timedelta, timezone
 from enum import IntEnum, StrEnum
 from urllib.parse import urlsplit, urlunsplit
 
-EMPRESAS = ("ENAV", "JUBIAR")
+from suite_juviar.plataforma.empresas import EMPRESAS as EMPRESAS_DEL_GRUPO
+from suite_juviar.plataforma.empresas import normalizar_claves, normalizar_empresa
+
+EMPRESAS = EMPRESAS_DEL_GRUPO
 CUIT_REPRESENTANTE = "20172238832"
 AMBIENTES = {"homologacion": "Homologación (pruebas de ARCA)", "produccion": "Producción"}
 # Hora de Argentina (sin horario de verano) para fechar constancias y nombres de PDF.
@@ -215,6 +218,7 @@ class Factura:
     cotizacion: float = 1.0
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "empresa", normalizar_empresa(self.empresa))
         if not isinstance(self.moneda, str) or not _MONEDA.match(self.moneda):
             raise ValueError("La moneda tiene que ser un código de ARCA de tres letras o números (PES, DOL, 060…).")
         if self.moneda == PESOS:
@@ -225,7 +229,7 @@ class Factura:
         else:
             object.__setattr__(self, "cotizacion", float(self.cotizacion))
         if self.empresa not in EMPRESAS:
-            raise ValueError("Elegí a qué empresa se le facturó: ENAV o JUBIAR.")
+            raise ValueError("Elegí a qué empresa se le facturó: ENAV o JUVIAR.")
         if not cuit_valido(self.cuit_emisor):
             raise ValueError("El CUIT del proveedor no es válido: tienen que ser 11 números y el último tiene que cerrar.")
         if len(self.razon_social) > 120:
@@ -265,6 +269,8 @@ class Factura:
             if campo.default is MISSING:
                 raise ValueError(f"A la factura guardada le falta «{campo.name}».")
             object.__setattr__(self, campo.name, campo.default)
+        # Las guardadas antes de corregir el nombre traen el código viejo de la empresa.
+        object.__setattr__(self, "empresa", normalizar_empresa(self.empresa))
 
     def resultado(self, control: Control) -> Resultado | None:
         return next((r for r in self.resultados if r.control == control), None)
@@ -301,13 +307,14 @@ class Parametros:
     actualizado_en: datetime | None = None
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "cuit_empresas", normalizar_claves(self.cuit_empresas))
         if not self.controles_activos <= {int(c) for c in Control}:
             raise ValueError("Hay un control que no existe.")
         if self.ambiente not in AMBIENTES:
             raise ValueError("El ambiente tiene que ser homologación o producción.")
         validar_cuit(self.cuit_representante, "El CUIT del representante")
         if set(self.cuit_empresas) != set(EMPRESAS):
-            raise ValueError("Cargá el CUIT de ENAV y de JUBIAR (o dejalos vacíos).")
+            raise ValueError("Cargá el CUIT de ENAV y de JUVIAR (o dejalos vacíos).")
         for empresa, cuit in self.cuit_empresas.items():
             if cuit:
                 validar_cuit(cuit, f"El CUIT de {empresa}")
@@ -317,6 +324,23 @@ class Parametros:
             raise ValueError("Cargá entre 1 y 6 enlaces para el control impositivo.")
         object.__setattr__(self, "enlaces_impositivo",
                            type(self.enlaces_impositivo)(validar_url(e, "control impositivo") for e in self.enlaces_impositivo))
+
+
+    # Se guardan con pickle. Los guardados antes de corregir el nombre traen el CUIT de la
+    # segunda empresa con el código viejo; los que traen menos campos toman el valor por defecto.
+    def __getstate__(self) -> list[object]:
+        return [getattr(self, f.name) for f in fields(self)]
+
+    def __setstate__(self, estado: list[object] | tuple[object, ...]) -> None:
+        campos = fields(self)
+        if len(estado) > len(campos):
+            raise ValueError("Los parámetros guardados tienen más datos de los que se conocen.")
+        for campo, valor in zip(campos, estado, strict=False):
+            object.__setattr__(self, campo.name, valor)
+        for campo in campos[len(estado):]:
+            valor = campo.default_factory() if campo.default is MISSING else campo.default  # type: ignore[misc]
+            object.__setattr__(self, campo.name, valor)
+        object.__setattr__(self, "cuit_empresas", normalizar_claves(self.cuit_empresas))
 
 
 @dataclass(frozen=True, slots=True)

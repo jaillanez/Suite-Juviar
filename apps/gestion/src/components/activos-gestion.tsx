@@ -28,7 +28,7 @@ type Ficha = Equipo & { historial: Movimiento[]; detalle_reparaciones: Reparacio
 const ESTADOS = { EN_PLANTA: "En planta", EN_TALLER: "En taller externo", DE_BAJA: "De baja" };
 const MOVIMIENTOS: Record<string, string> = { ALTA: "Alta", TRASLADO: "Traslado", SALIDA_TALLER: "Salida a taller", REGRESO_TALLER: "Regreso de taller", BAJA: "Baja" };
 const BODEGAS: Record<string, string> = { chimbas: "Chimbas", "media-agua": "Media Agua", lavalle: "Lavalle" };
-const EMPRESAS: Record<string, string> = { ENAV: "ENAV", JUBIAR: "Juviar" };
+const EMPRESAS: Record<string, string> = { ENAV: "ENAV", JUVIAR: "Juviar" };
 const ubicacion = (e: Equipo) => e.estado === "EN_TALLER" ? "En taller externo" : `${e.sector} · ${e.bodega_nombre}`;
 const fecha = (v: string | null) => v ? new Date(v).toLocaleString("es-AR", { dateStyle: "short", timeStyle: "short" }) : "—";
 const pesos = (v: number) => v.toLocaleString("es-AR", { style: "currency", currency: "ARS" });

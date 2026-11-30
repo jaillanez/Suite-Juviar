@@ -15,7 +15,7 @@ class GestionarLegajo:
         persona = self.legajos.obtener(legajo)
         if persona is None:
             return None
-        formato = "FICHA_ENAV" if persona.empresa.upper() == "ENAV" else "FICHA_JUBIAR"
+        formato = "FICHA_ENAV" if persona.empresa.upper() == "ENAV" else "FICHA_JUVIAR"
         return {
             "legajo": persona.legajo,
             "nombre_completo": persona.nombre_completo,

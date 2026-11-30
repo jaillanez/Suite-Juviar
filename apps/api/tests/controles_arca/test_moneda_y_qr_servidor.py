@@ -186,13 +186,13 @@ def test_qr_del_servidor_con_receptor_ajeno_pide_la_empresa():
     assert r["estado"] == "elegir_empresa" and r["qr"] == url and r["datos"]["nro_doc_receptor"] == AJENO
     assert not s.repo.facturas and not conector.llamadas
     # El celular sigue con el QR que le devolvió el servidor, como si lo hubiera leído él.
-    elegida = c.post("/controles-arca/celular/qr", json={"qr": r["qr"], "foto_base64": foto, "empresa": "JUBIAR"})
-    assert elegida.json()["factura"]["empresa"] == "JUBIAR"
+    elegida = c.post("/controles-arca/celular/qr", json={"qr": r["qr"], "foto_base64": foto, "empresa": "JUVIAR"})
+    assert elegida.json()["factura"]["empresa"] == "JUVIAR"
     # O manda la empresa en la misma lectura.
     s2, _ = con_lector_qr()
     r = cliente("ADMINISTRACION", s2).post("/controles-arca/celular/leer",
-                                           json={"foto_base64": foto, "empresa": "JUBIAR"}).json()
-    assert r["estado"] == "listo" and r["factura"]["empresa"] == "JUBIAR"
+                                           json={"foto_base64": foto, "empresa": "JUVIAR"}).json()
+    assert r["estado"] == "listo" and r["factura"]["empresa"] == "JUVIAR"
 
 
 def test_sin_qr_en_el_servidor_sigue_la_lectura_del_texto():

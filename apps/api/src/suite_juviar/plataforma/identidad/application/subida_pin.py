@@ -16,6 +16,8 @@ from datetime import UTC, datetime, timedelta, timezone
 from threading import Lock
 from typing import Protocol
 
+from ...empresas import EMPRESAS as ORDEN_EMPRESAS
+from ...empresas import normalizar_empresa
 from ..domain.subida_pin import (
     DURACION_BLOQUEO,
     DURACION_SESION_SUBIDA,
@@ -78,12 +80,12 @@ class ServicioSubidaPin:
     # --- administración ------------------------------------------------------
     @staticmethod
     def _empresas(empresas: list[str] | tuple[str, ...]) -> tuple[str, ...]:
-        elegidas = {e.strip().upper() for e in empresas if e.strip()}
+        elegidas = {normalizar_empresa(e.strip().upper()) for e in empresas if e.strip()}
         if not elegidas:
             raise DatosDeSubidaInvalidos("Elegí al menos una empresa.")
         if not elegidas <= EMPRESAS:
             raise DatosDeSubidaInvalidos("Empresa inexistente.")
-        return tuple(e for e in ("ENAV", "JUBIAR") if e in elegidas)
+        return tuple(e for e in ORDEN_EMPRESAS if e in elegidas)
 
     @staticmethod
     def _pin(pin: str | None) -> str:

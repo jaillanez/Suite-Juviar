@@ -501,7 +501,7 @@ export function ControlarFactura({ volver, subida }: { volver: () => void; subid
   }
 
   const camara = <input ref={entrada} type="file" accept="image/*" capture="environment" hidden onChange={e => void elegida(e.target.files?.[0])} />;
-  const empresas = catalogo?.empresas ?? ["ENAV", "JUBIAR"];
+  const empresas = catalogo?.empresas ?? ["ENAV", "JUVIAR"];
 
   if (ajena) return <Pantalla titulo={ajena.comprobante} volver={inicio}>
     <p className="cel-aviso" role="status">Esta factura ya estaba cargada en Gestión por otra persona: no hace falta cargarla de nuevo.</p>
@@ -540,7 +540,7 @@ export function ControlarFactura({ volver, subida }: { volver: () => void; subid
   </Pantalla>;
 
   if (elegir && foto) return <Pantalla titulo="¿A quién se le facturó?" volver={otra}>
-    <p className="cel-texto">El QR dice que se le facturó al CUIT {elegir.nro_doc_receptor || "(sin dato)"}, que no es el de ENAV ni el de JUBIAR cargados en Parámetros. Elegí la empresa.</p>
+    <p className="cel-texto">El QR dice que se le facturó al CUIT {elegir.nro_doc_receptor || "(sin dato)"}, que no es el de ENAV ni el de JUVIAR cargados en Parámetros. Elegí la empresa.</p>
     {error && <p className="cel-error" role="alert">{error}</p>}
     <div className="cel-lista">{empresas.map(e => <button key={e} className="cel-opcion" onClick={() => void conQr({ ...foto, qr: qrServidor || foto.qr }, e)}><strong>{e}</strong></button>)}</div>
   </Pantalla>;

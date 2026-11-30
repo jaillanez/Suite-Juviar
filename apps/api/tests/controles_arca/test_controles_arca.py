@@ -120,7 +120,7 @@ def servicio(conector=None, reloj=None, ruta=None, descargas=None):
 
 
 def parametros(s, **cambios):
-    datos = {**s.vista_parametros(), "cuit_empresas": {"ENAV": ENAV, "JUBIAR": ""}, **cambios}
+    datos = {**s.vista_parametros(), "cuit_empresas": {"ENAV": ENAV, "JUVIAR": ""}, **cambios}
     s.guardar_parametros(datos, "admin")
 
 
@@ -182,7 +182,7 @@ def test_validaciones_de_la_factura():
     alta(s)
     with pytest.raises(ValueError, match="ya está cargada"):
         alta(s)
-    assert alta(s, empresa="JUBIAR").empresa == "JUBIAR"
+    assert alta(s, empresa="JUVIAR").empresa == "JUVIAR"
 
 
 # --- Flujo con fakes ---------------------------------------------------------
@@ -470,7 +470,7 @@ def test_la_api_nunca_devuelve_la_clave_privada():
     for r in respuestas:
         assert "PRIVATE KEY" not in r.text and "clave_cifrada" not in r.text
     assert admin.get("/controles-arca/catalogo").json()["faltantes"] == [
-        "Falta cargar en Parámetros el CUIT de ENAV.", "Falta cargar en Parámetros el CUIT de JUBIAR."]
+        "Falta cargar en Parámetros el CUIT de ENAV.", "Falta cargar en Parámetros el CUIT de JUVIAR."]
 
 
 def test_el_cifrado_viejo_solo_se_usa_con_el_servidor_que_lo_necesita():
@@ -481,7 +481,7 @@ def test_el_cifrado_viejo_solo_se_usa_con_el_servidor_que_lo_necesita():
 def test_parametros_validan_cuits_y_urls():
     s = servicio()
     with pytest.raises(ValueError, match="ENAV"):
-        parametros(s, cuit_empresas={"ENAV": "30546689970", "JUBIAR": ""})
+        parametros(s, cuit_empresas={"ENAV": "30546689970", "JUVIAR": ""})
     with pytest.raises(ValueError, match="sitio de ARCA"):
         parametros(s, url_apocrifas="https://ejemplo.com/lista.zip")
     with pytest.raises(ValueError, match="sitio de ARCA"):

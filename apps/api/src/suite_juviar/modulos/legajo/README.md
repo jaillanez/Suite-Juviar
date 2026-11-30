@@ -1,7 +1,7 @@
 # Legajo digital
 
 No crea personas: consulta un puerto de legajos. Conserva adjuntos completos cifrados y
-emite el formato correspondiente a ENAV o Jubiar desde los mismos datos.
+emite el formato correspondiente a ENAV o Juviar desde los mismos datos.
 
 | Componente | Estado |
 |---|---|

@@ -37,7 +37,7 @@ class Padron:
 PADRON = Padron([
     Persona("100", "Pérez Ana", "ENAV", "Bodega", "Operaria"),
     Persona("200", "Gómez Luis", "ENAV", "Bodega", "Operario"),
-    Persona("300", "Díaz Carla", "JUBIAR", "Administración", "Auxiliar"),
+    Persona("300", "Díaz Carla", "JUVIAR", "Administración", "Auxiliar"),
 ])
 
 

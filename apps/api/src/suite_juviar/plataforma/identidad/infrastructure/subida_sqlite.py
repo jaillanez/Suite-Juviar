@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
 
+from ...empresas import normalizar_empresas
 from ..domain.subida_pin import PersonaSubida, SesionSubida
 
 
@@ -68,7 +69,7 @@ class SubidaPinSQLite:
     @staticmethod
     def _armar(fila: sqlite3.Row) -> PersonaSubida:
         return PersonaSubida(
-            id=fila["id"], nombre=fila["nombre"], empresas=tuple(fila["empresa"].split(",")),
+            id=fila["id"], nombre=fila["nombre"], empresas=normalizar_empresas(fila["empresa"].split(",")),
             activo=bool(fila["activo"]), creado_por=fila["creado_por"],
             creado_en=datetime.fromisoformat(fila["creado_en"]),
             fallos_seguidos=fila["fallos_seguidos"], fallos_acumulados=fila["fallos_acumulados"],

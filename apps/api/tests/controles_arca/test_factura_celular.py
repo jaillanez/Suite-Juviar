@@ -130,18 +130,18 @@ CAE N°: 71234567890123  Fecha de Vto. de CAE: 20/11/2026
 
 
 def test_extraccion_con_reglas_del_texto_de_la_foto():
-    datos = extraer_datos(TEXTO_FACTURA, {"ENAV": ENAV, "JUBIAR": ""}, date(2026, 11, 18))
+    datos = extraer_datos(TEXTO_FACTURA, {"ENAV": ENAV, "JUVIAR": ""}, date(2026, 11, 18))
     assert datos == {"empresa": "ENAV", "cuit_emisor": PROVEEDOR, "tipo_comprobante": 1, "punto_venta": 3,
                      "numero": 1234, "fecha": date(2026, 11, 10), "importe_total": 12100.5,
                      "autorizacion": "CAE", "codigo_autorizacion": CAE}
     # Otra forma común: «0003-00001234», «FACTURA B», total sin «importe».
     otro = "FACTURA B 0003-00001234 CUIT 30693135679 12/11/2026 TOTAL $ 999,90"
-    datos = extraer_datos(otro, {"ENAV": ENAV, "JUBIAR": ""}, date(2026, 11, 18))
+    datos = extraer_datos(otro, {"ENAV": ENAV, "JUVIAR": ""}, date(2026, 11, 18))
     assert (datos["tipo_comprobante"], datos["punto_venta"], datos["numero"], datos["importe_total"]) == (6, 3, 1234, 999.9)
     assert datos["empresa"] is None and datos["autorizacion"] is None
     # Nada legible: todo vacío para cargar a mano. Una fecha futura no se propone.
-    assert set(extraer_datos("", {"ENAV": "", "JUBIAR": ""}, date(2026, 11, 18)).values()) == {None}
-    assert extraer_datos("Fecha 25/12/2026", {"ENAV": "", "JUBIAR": ""}, date(2026, 11, 18))["fecha"] is None
+    assert set(extraer_datos("", {"ENAV": "", "JUVIAR": ""}, date(2026, 11, 18)).values()) == {None}
+    assert extraer_datos("Fecha 25/12/2026", {"ENAV": "", "JUVIAR": ""}, date(2026, 11, 18))["fecha"] is None
 
 
 class Lector:
@@ -196,11 +196,11 @@ def test_si_el_receptor_del_qr_no_es_del_grupo_elige_el_usuario():
     r = c.post("/controles-arca/celular/qr", json={"qr": qr, "foto_base64": FOTO}).json()
     assert r["estado"] == "elegir_empresa" and r["datos"]["numero"] == 1234 and r["datos"]["nro_doc_receptor"] == AJENO
     assert not s.repo.facturas and not conector.llamadas
-    r = c.post("/controles-arca/celular/qr", json={"qr": qr, "foto_base64": FOTO, "empresa": "JUBIAR"}).json()
-    assert r["estado"] == "listo" and r["factura"]["empresa"] == "JUBIAR"
+    r = c.post("/controles-arca/celular/qr", json={"qr": qr, "foto_base64": FOTO, "empresa": "JUVIAR"}).json()
+    assert r["estado"] == "listo" and r["factura"]["empresa"] == "JUVIAR"
     # Si el receptor sí es del grupo, manda el QR aunque el usuario haya elegido otra.
     r = c.post("/controles-arca/celular/qr", json={"qr": url_qr(datos_qr(nroCmp=5)), "foto_base64": FOTO,
-                                                   "empresa": "JUBIAR"}).json()
+                                                   "empresa": "JUVIAR"}).json()
     assert r["factura"]["empresa"] == "ENAV"
 
 

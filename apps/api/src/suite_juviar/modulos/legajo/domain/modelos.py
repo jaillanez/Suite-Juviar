@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from suite_juviar.plataforma.empresas import normalizar_empresa
+
 MARCA_SIMULADA = "DATOS SIMULADOS — SIN VALIDEZ"
 
 
@@ -13,6 +15,9 @@ class PersonaLegajo:
     empresa: str
     sector: str
     puesto: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "empresa", normalizar_empresa(self.empresa))
 
 
 @dataclass(frozen=True, slots=True)

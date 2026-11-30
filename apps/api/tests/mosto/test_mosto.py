@@ -196,11 +196,11 @@ def test_el_mail_sale_desde_la_casilla_de_rrhh_y_sin_casilla_no_se_envia():
     assert canal.enviar("jefe@juviar.com.ar", demora) == "sin_configurar"
     assert enviados == []
 
-    correo.guardar("JUBIAR", "rrhh@jubiar.com", "abcd efgh ijkl mnop", "admin")
+    correo.guardar("JUVIAR", "rrhh@juviar.com", "abcd efgh ijkl mnop", "admin")
     assert canal.enviar("jefe@juviar.com.ar", demora) == "enviado"
     correo.guardar("ENAV", "rrhh@enav.com", "clave enav", "admin")
     canal.enviar("jefe@juviar.com.ar", demora)
-    assert [e[:3] for e in enviados] == [("rrhh@jubiar.com", "abcdefghijklmnop", "jefe@juviar.com.ar"),
+    assert [e[:3] for e in enviados] == [("rrhh@juviar.com", "abcdefghijklmnop", "jefe@juviar.com.ar"),
                                          ("rrhh@enav.com", "claveenav", "jefe@juviar.com.ar")]
     assert "AB123CD" in enviados[0][3] and demora.texto == enviados[0][4]
     # La contraseña nunca sale por la vista de Parámetros.

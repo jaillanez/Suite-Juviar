@@ -241,7 +241,7 @@ export function ParametrosControlesArca() {
       setDatos(await api<Parametros>("controles-arca/parametros", { method: "PUT", body: JSON.stringify({
         controles_activos: CONTROLES.map((_, i) => i + 1).filter(n => f.get(`control_${n}`)), excluir_controlador_fiscal: Boolean(f.get("excluir_cf")),
         ambiente: f.get("ambiente"), cuit_representante: String(f.get("cuit_representante") ?? "").replace(/\D/g, ""),
-        cuit_empresas: { ENAV: String(f.get("cuit_ENAV") ?? "").replace(/\D/g, ""), JUBIAR: String(f.get("cuit_JUBIAR") ?? "").replace(/\D/g, "") },
+        cuit_empresas: { ENAV: String(f.get("cuit_ENAV") ?? "").replace(/\D/g, ""), JUVIAR: String(f.get("cuit_JUVIAR") ?? "").replace(/\D/g, "") },
         url_apocrifas: f.get("url_apocrifas"), url_rg18: f.get("url_rg18"),
         enlaces_impositivo: String(f.get("enlaces") ?? "").split("\n").map(e => e.trim()).filter(Boolean),
       }) }));
@@ -263,7 +263,7 @@ export function ParametrosControlesArca() {
         <label>Ambiente de ARCA<select name="ambiente" defaultValue={datos.ambiente}><option value="homologacion">Homologación (pruebas)</option><option value="produccion">Producción</option></select></label>
         <label>CUIT del representante (dueño del certificado)<input name="cuit_representante" required inputMode="numeric" maxLength={13} defaultValue={datos.cuit_representante} /></label>
         <label>CUIT de ENAV<input name="cuit_ENAV" inputMode="numeric" maxLength={13} defaultValue={datos.cuit_empresas.ENAV} placeholder="Sin cargar" /></label>
-        <label>CUIT de JUBIAR<input name="cuit_JUBIAR" inputMode="numeric" maxLength={13} defaultValue={datos.cuit_empresas.JUBIAR} placeholder="Sin cargar" /></label>
+        <label>CUIT de JUVIAR<input name="cuit_JUVIAR" inputMode="numeric" maxLength={13} defaultValue={datos.cuit_empresas.JUVIAR} placeholder="Sin cargar" /></label>
         <label>Listado de facturas apócrifas<input name="url_apocrifas" type="url" required maxLength={300} defaultValue={datos.url_apocrifas} /></label>
         <label>Listado de agentes de retención (RG 18)<input name="url_rg18" type="url" required maxLength={300} defaultValue={datos.url_rg18} /></label>
         <label>Enlaces del control impositivo (uno por renglón)<textarea name="enlaces" rows={3} defaultValue={datos.enlaces_impositivo.join("\n")} /></label>
@@ -331,7 +331,7 @@ export function PersonasSubidaPin() {
   }
   function alta(f: FormData, formulario: HTMLFormElement) {
     void hacer(async () => {
-      const empresas = ["ENAV", "JUBIAR"].filter(e => f.get(`empresa_${e}`));
+      const empresas = ["ENAV", "JUVIAR"].filter(e => f.get(`empresa_${e}`));
       if (!empresas.length) throw new Error("Elegí al menos una empresa.");
       const pin = String(f.get("pin") ?? "").trim();
       const r = await api<{ persona: PersonaSubida; pin: string; codigo: string }>("controles-arca/subida-pin/personas", {
@@ -362,7 +362,7 @@ export function PersonasSubidaPin() {
       <label>Nombre y apellido<input name="nombre" required maxLength={80} /></label>
       <span className="casillas-en-linea">Empresas que puede elegir
         <label className="casilla"><input type="checkbox" name="empresa_ENAV" defaultChecked /> ENAV</label>
-        <label className="casilla"><input type="checkbox" name="empresa_JUBIAR" /> JUBIAR</label>
+        <label className="casilla"><input type="checkbox" name="empresa_JUVIAR" /> JUVIAR</label>
       </span>
       <label>PIN (opcional: vacío lo elige el sistema)<input name="pin" inputMode="numeric" pattern="[0-9]{3}" maxLength={3} autoComplete="off" /></label>
       <div className="acciones"><button className="primario" disabled={ocupado}>Dar de alta</button></div>

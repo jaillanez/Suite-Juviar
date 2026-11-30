@@ -114,7 +114,7 @@ uno; después no se separa.
 - Ficha por persona sobre el puerto de legajos que ya existe (adaptador simulado
   de `rrhh_epp`, sin duplicarlo).
 - Adjuntos escaneados, cifrados como los CV, con el original intacto.
-- ENAV y Jubiar usan formatos de ficha distintos: se guardan los mismos datos y
+- ENAV y Juviar usan formatos de ficha distintos: se guardan los mismos datos y
   se emite el formato que corresponde a la empresa del legajo.
 
 ### `modulos/salud`

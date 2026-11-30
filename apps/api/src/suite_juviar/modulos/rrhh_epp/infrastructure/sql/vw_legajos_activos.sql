@@ -24,7 +24,9 @@ SELECT
     CAST(p.descripcion     AS NVARCHAR(80)) AS puesto,
     CAST(s.codigo          AS VARCHAR(20))  AS sector_codigo,
     CAST(s.descripcion     AS NVARCHAR(80)) AS sector,
-    CAST(emp.sigla         AS VARCHAR(20))  AS empresa,        -- ENAV | JUBIAR
+    -- ENAV | JUVIAR. Si en Nexus la sigla quedó escrita con B, sale con V.
+    CAST(CASE UPPER(emp.sigla) WHEN 'JUBIAR' THEN 'JUVIAR' ELSE emp.sigla END
+                           AS VARCHAR(20))  AS empresa,
     CAST(e.tipo_vinculo    AS VARCHAR(20))  AS tipo_vinculo,   -- PERMANENTE | TEMPORARIO
     CAST(CASE WHEN e.fecha_egreso IS NULL THEN 1 ELSE 0 END AS BIT) AS activo
 FROM dbo.empleados       e

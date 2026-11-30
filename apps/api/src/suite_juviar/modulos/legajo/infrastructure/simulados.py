@@ -5,6 +5,8 @@ import os
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from suite_juviar.plataforma.empresas import normalizar_empresa
+
 from ..domain.modelos import Adjunto, PersonaLegajo
 
 
@@ -63,6 +65,7 @@ class FuenteLegajosDesdePuerto:
 def _filtrar(personas, apellido, legajo, sector, empresa):
     def contiene(valor: str, filtro: str | None) -> bool:
         return not filtro or filtro.casefold() in valor.casefold()
+    empresa = normalizar_empresa(empresa)
     return sorted([
         p for p in personas
         if contiene(p.nombre_completo, apellido) and contiene(p.legajo, legajo)

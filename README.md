@@ -1,8 +1,8 @@
 # suite-juviar
 
-Sistema unificado ENAV S.A. — Jubiar. Monolito modular con Domain-Driven Design.
+Sistema unificado ENAV S.A. — Juviar. Monolito modular con Domain-Driven Design.
 
-- Base Común vigente: [`Docs/00_Base_Comun_Sistema_Unificado_ENAV_Jubiar_v04.md`](Docs/00_Base_Comun_Sistema_Unificado_ENAV_Jubiar_v04.md)
+- Base Común vigente: [`Docs/00_Base_Comun_Sistema_Unificado_ENAV_Juviar_v04.md`](Docs/00_Base_Comun_Sistema_Unificado_ENAV_Juviar_v04.md)
 - Plan de implementación: [`Docs/PLAN_DE_IMPLEMENTACION.md`](Docs/PLAN_DE_IMPLEMENTACION.md)
 - Instrucciones base: [`Docs/INSTRUCCIONES_AGENTE.md`](Docs/INSTRUCCIONES_AGENTE.md)
 - Instrucciones Olas 3–5: [`Docs/INSTRUCCIONES_AGENTE_OLAS_3_4_5.md`](Docs/INSTRUCCIONES_AGENTE_OLAS_3_4_5.md)

@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS consulta.telefono_personal (
     telefono text PRIMARY KEY CHECK (telefono ~ '^[0-9]{8,20}$'),
     legajo text NOT NULL CHECK (legajo ~ '^[0-9A-Za-z-]{1,20}$'),
     nombre text NOT NULL CHECK (length(btrim(nombre)) BETWEEN 2 AND 120),
-    empresa text NOT NULL CHECK (empresa IN ('ENAV', 'JUBIAR')),
+    empresa text NOT NULL CHECK (empresa IN ('ENAV', 'JUVIAR')),
     tipo text NOT NULL CHECK (tipo IN ('personal', 'mando_medio')),
     activo boolean NOT NULL DEFAULT true,
     alta_por text NOT NULL,

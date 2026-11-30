@@ -13,10 +13,18 @@ from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
 
+from ...empresas import normalizar_empresa
+
 
 class Empresa(StrEnum):
     ENAV = "ENAV"
-    JUBIAR = "JUBIAR"
+    JUVIAR = "JUVIAR"
+
+    @classmethod
+    def _missing_(cls, valor: object) -> Empresa | None:
+        # Lo que quedó guardado (o llega de Nexus) con el código viejo.
+        codigo = normalizar_empresa(valor)
+        return cls(codigo) if codigo != valor and codigo in cls._value2member_map_ else None
     # PENDIENTE §3.4: confirmar razón social y CUIT de la segunda unidad
     # (aparece como ENAV y como ANAP en la documentación relevada).
 

@@ -5,7 +5,7 @@ export type Perfil = (typeof PERFILES)[number];
 export interface ContextoMovil {
   legajo: string;
   nombre_completo: string;
-  empresa: "ENAV" | "JUBIAR";
+  empresa: "ENAV" | "JUVIAR";
   perfil: Perfil;
 }
 

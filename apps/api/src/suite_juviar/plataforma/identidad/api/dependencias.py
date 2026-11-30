@@ -8,6 +8,7 @@ from typing import Annotated
 
 from fastapi import Cookie, Depends, Header, HTTPException, status
 
+from ...empresas import normalizar_empresa
 from ..application.ingreso import ServicioIngreso
 from ..application.recuperacion import ServicioRecuperacion
 from ..application.subida_pin import ServicioSubidaPin
@@ -188,7 +189,7 @@ def resolver_sesion(
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Falta una sesión válida.")
     return Sesion(
         actor=actor or legajo_declarado or f"{perfil_resuelto.lower()}-prueba",
-        empresa=empresa.upper(),
+        empresa=normalizar_empresa(empresa.upper()),
         permisos=PERMISOS_POR_PERFIL[perfil_resuelto],
         identidad_simulada=True,
     )

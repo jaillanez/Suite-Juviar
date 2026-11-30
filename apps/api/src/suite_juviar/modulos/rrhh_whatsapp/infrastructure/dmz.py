@@ -10,6 +10,8 @@ from typing import Any
 import psycopg
 from psycopg.rows import dict_row
 
+from suite_juviar.plataforma.empresas import normalizar_empresa
+
 from ..domain.modelos import Confirmacion, CVEntrante, MensajeEntrante
 
 
@@ -116,7 +118,7 @@ class PuertaDMZ:
                      FROM consulta.telefono_personal p
                      LEFT JOIN fila.recorrido_micro r ON r.id = p.recorrido_id
                     WHERE p.activo ORDER BY p.nombre""").fetchall()
-        return [dict(f) for f in filas]
+        return [{**f, "empresa": normalizar_empresa(f["empresa"])} for f in filas]
 
     def asignar_recorrido(self, telefono: str, recorrido_id: int | None, actor: str) -> dict[str, Any]:
         # La función de la base sólo cambia el recorrido y lo deja en el historial del celular.
