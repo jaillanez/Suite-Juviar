@@ -16,6 +16,8 @@ El bot no interpreta: sólo decide a dónde va cada mensaje.
   * Trabajo hecho (palabras como «hice», «cambié», «todo bien», «40 minutos», o un audio): se
     registra para que Gestión lo interprete.
   * Si no está claro, pregunta con botones y retoma el mensaje con la respuesta.
+  * Foto sin texto y, dentro de los 5 minutos, un audio o un texto: van juntos a Gestión como un
+    solo pedido (la foto sirve para leer la etiqueta y, si es una salida a taller, va al remito).
 """
 
 from __future__ import annotations
@@ -42,6 +44,11 @@ AYUDA_TRABAJO = ("Trabajo hecho: contá qué hiciste, con texto o con un audio, 
                  "«BOM-1 revisión semanal, todo bien, 40 minutos». Si no sabés el código, mandá una foto "
                  "de la etiqueta del equipo.")
 PREGUNTA_INTENCION = "¿Qué querés hacer con este mensaje?"
+PREGUNTA_FOTO = ("¿Qué es esta foto? Tocá una opción, o mandá un audio o un texto contando qué es (por ejemplo "
+                 "«la bomba 3 sale al taller Pérez para cambio de sello»).")
+MINUTOS_FOTO = 5  # la foto sin texto espera este tiempo el audio o el texto que la explica
+RECIBIDO_CON_FOTO = ("Recibido, junto con la foto. En un momento te mandamos lo que entendimos para que lo "
+                     "confirmes.")
 RECIBIDO_TRABAJO = "Recibido. En un momento te mandamos lo que entendimos para que lo confirmes."
 RECIBIDO_AUDIO = "Recibimos tu audio. En un momento te mandamos lo que entendimos para que lo confirmes."
 RECIBIDA_RESPUESTA = "Recibido, lo estamos viendo. En un momento te escribimos."
@@ -76,6 +83,7 @@ class Contestacion:
     texto: str
     registro: bool = False
     opciones: list[str] = field(default_factory=list)
+    registro_id: int | None = None  # el mensaje que quedó en la DMZ, para engancharle otro
 
 
 def es_audio(pendiente) -> bool:
@@ -177,12 +185,25 @@ def registrar(bot, salida, pendiente, responde_a: int | None = None) -> Contesta
     if tipo == "texto" and not texto:
         return Contestacion(AYUDA_TRABAJO)
     try:
-        bot.registrar_trabajo(pendiente.telefono, tipo, texto, archivo, archivo_tipo, responde_a)
+        registro_id = bot.registrar_trabajo(pendiente.telefono, tipo, texto, archivo, archivo_tipo, responde_a)
     except ValueError as exc:
         return Contestacion(f"No se pudo registrar: {exc}.")
     if responde_a is not None:
-        return Contestacion(RECIBIDA_RESPUESTA, True)
-    return Contestacion(RECIBIDO_AUDIO if tipo == "audio" else RECIBIDO_TRABAJO, True)
+        return Contestacion(RECIBIDA_RESPUESTA, True, registro_id=registro_id)
+    return Contestacion(RECIBIDO_AUDIO if tipo == "audio" else RECIBIDO_TRABAJO, True, registro_id=registro_id)
+
+
+def _juntar_con_foto(bot, salida, foto, pendiente) -> Contestacion:
+    """La foto sin texto y el audio o texto que la explica van a Gestión como un solo pedido: el
+    mensaje queda enganchado a la foto."""
+    bot.tomar_pregunta_intencion(pendiente.telefono)
+    con_foto = registrar(bot, salida, foto)
+    if con_foto.registro_id is None:  # la foto ya no se pudo bajar: sigue el mensaje solo
+        return registrar(bot, salida, pendiente)
+    respuesta = registrar(bot, salida, pendiente, responde_a=con_foto.registro_id)
+    if respuesta.registro:
+        respuesta.texto = RECIBIDO_CON_FOTO
+    return respuesta
 
 
 def responder_pregunta(bot, salida, pendiente, pregunta: dict) -> Contestacion:
@@ -218,6 +239,11 @@ def atender(bot, salida, pendiente, derivar: Derivar) -> Contestacion | None:
         return _retomar(bot, salida, pendiente, intencion, derivar) or Contestacion(REPETIR_MENSAJE)
     if _CERTIFICADO_O_EPP.search(texto):
         return None
+    explica = es_audio(pendiente) or (not con_archivo and texto and not _SALUDO.match(texto))
+    if intencion is None and explica:
+        foto = bot.foto_esperando(pendiente.telefono, MINUTOS_FOTO)
+        if foto is not None:
+            return _juntar_con_foto(bot, salida, foto, pendiente)
     pregunta = bot.pregunta_mantenimiento(pendiente.telefono)
     if pregunta:
         return responder_pregunta(bot, salida, pendiente, pregunta)
@@ -234,7 +260,8 @@ def atender(bot, salida, pendiente, derivar: Derivar) -> Contestacion | None:
         return Contestacion(*derivar("mantenimiento", pendiente))
     if clase == "dudoso":
         bot.guardar_pregunta_intencion(pendiente.telefono, pendiente.id)
-        return Contestacion(PREGUNTA_INTENCION, False, list(INTENCIONES))
+        foto_sola = getattr(pendiente, "tipo", "") == "image" and not texto
+        return Contestacion(PREGUNTA_FOTO if foto_sola else PREGUNTA_INTENCION, False, list(INTENCIONES))
     return None  # saludo: lo de siempre
 
 
