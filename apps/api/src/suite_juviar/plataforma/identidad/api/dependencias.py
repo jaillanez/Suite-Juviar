@@ -9,6 +9,7 @@ from typing import Annotated
 from fastapi import Cookie, Depends, Header, HTTPException, status
 
 from ...empresas import normalizar_empresa
+from ..application.enlace_clave import ServicioEnlaceClave
 from ..application.ingreso import ServicioIngreso
 from ..application.recuperacion import ServicioRecuperacion
 from ..application.subida_pin import ServicioSubidaPin
@@ -79,6 +80,7 @@ CABECERA_SUBIDA = "X-Ingreso-Subida"
 _ingreso: ServicioIngreso | None = None
 _subida: ServicioSubidaPin | None = None
 _recuperacion: ServicioRecuperacion | None = None
+_enlace_clave: ServicioEnlaceClave | None = None
 # Envío de correos internos (casilla de RRHH de Parámetros). Lo conecta la composición:
 # identidad no conoce el módulo de selección.
 _envio_correo: Callable[[str, str, str], bool] | None = None
@@ -115,6 +117,22 @@ def servicio_recuperacion() -> ServicioRecuperacion:
     if _recuperacion is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "El ingreso no está configurado.")
     return _recuperacion
+
+
+def configurar_enlace_clave(servicio: ServicioEnlaceClave | None) -> None:
+    global _enlace_clave
+    _enlace_clave = servicio
+
+
+def servicio_enlace_clave() -> ServicioEnlaceClave:
+    if _enlace_clave is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "El envío por WhatsApp no está configurado en este servidor.")
+    return _enlace_clave
+
+
+def enlace_clave_configurado() -> ServicioEnlaceClave | None:
+    return _enlace_clave
 
 
 def configurar_envio_correo(enviar: Callable[[str, str, str], bool] | None) -> None:

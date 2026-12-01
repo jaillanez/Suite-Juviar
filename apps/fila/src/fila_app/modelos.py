@@ -80,6 +80,13 @@ class IngresoGuardia(BaseModel):
     clave: str = Field(min_length=1, max_length=200)
 
 
+class ClavePorEnlace(BaseModel):
+    """Página /guardia/clave: el código del enlace de WhatsApp y la clave elegida."""
+
+    token: str = Field(min_length=40, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
+    nueva: str = Field(min_length=6, max_length=200)
+
+
 class CambioClave(BaseModel):
     actual: str = Field(min_length=1, max_length=200)
     nueva: str = Field(min_length=6, max_length=200)

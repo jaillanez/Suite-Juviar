@@ -18,6 +18,7 @@ from typing import Protocol
 
 from ..domain.recuperacion import (
     ASUNTO_CORREO,
+    MENSAJE_ENLACE_VENCIDO,
     PEDIDOS_POR_CORREO,
     PEDIDOS_POR_ORIGEN,
     VENTANA_PEDIDOS,
@@ -115,15 +116,13 @@ class ServicioRecuperacion:
         token = (token or "").strip()
         resumen = _resumen(token)
         if not token or self.enlaces.vigente(resumen, self.reloj()) is None:
-            raise EnlaceDeRecuperacionInvalido(
-                "El enlace ya se usó o venció. Pedí uno nuevo desde «¿Olvidaste tu contraseña?».")
+            raise EnlaceDeRecuperacionInvalido(MENSAJE_ENLACE_VENCIDO)
         # Con una contraseña que no cumple las reglas el enlace sigue sirviendo para reintentar.
         validar_clave(nueva)
         usuario_id = self.enlaces.consumir(resumen, self.reloj())
         usuario = self.usuarios.obtener(usuario_id) if usuario_id else None
         if usuario is None or not usuario.activo:
-            raise EnlaceDeRecuperacionInvalido(
-                "El enlace ya se usó o venció. Pedí uno nuevo desde «¿Olvidaste tu contraseña?».")
+            raise EnlaceDeRecuperacionInvalido(MENSAJE_ENLACE_VENCIDO)
         self.usuarios.cambiar_clave(usuario.id, cifrar_clave(nueva), debe_cambiar=False)
         self.usuarios.borrar_sesiones_de(usuario.id)
         self.enlaces.anular_enlaces_de(usuario.id)

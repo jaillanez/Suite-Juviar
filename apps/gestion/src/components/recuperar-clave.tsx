@@ -3,10 +3,11 @@
 import Link from "next/link";
 import { FormEvent, useEffect, useState } from "react";
 import { api, ErrorApi } from "@/lib/api";
-import { CLAVE_MINIMA, problemaDeClave, tokenDelEnlace } from "@/lib/recuperacion";
+import { CLAVE_MINIMA, problemaDeClave, tokenDeLaDireccion } from "@/lib/recuperacion";
 
 // «¿Olvidaste tu contraseña?»: /recuperar pide el correo y /restablecer (el enlace del correo)
-// deja elegir la contraseña nueva. Sirven igual en la computadora y en el celular.
+// deja elegir la contraseña nueva. Sirven igual en la computadora y en el celular. /restablecer
+// también recibe el enlace que llega por WhatsApp (vence a las 24 horas).
 
 const RESPUESTA = "Si el correo está registrado, te mandamos un enlace para elegir una contraseña nueva. Revisá tu bandeja de entrada (y la de correo no deseado). El enlace vence en 30 minutos.";
 
@@ -46,18 +47,22 @@ export function RestablecerClave() {
   const [error, setError] = useState("");
   const [vencido, setVencido] = useState(false);
   const [listo, setListo] = useState(false);
+  const [noCoinciden, setNoCoinciden] = useState(false);
 
   useEffect(() => {
-    setToken(tokenDelEnlace(window.location.hash));
+    setToken(tokenDeLaDireccion(window.location.hash, window.location.search));
     // El código no queda a la vista en la barra de direcciones ni en el historial.
-    if (window.location.hash) window.history.replaceState(null, "", window.location.pathname);
+    if (window.location.hash || window.location.search) window.history.replaceState(null, "", window.location.pathname);
   }, []);
 
   async function enviar(e: FormEvent<HTMLFormElement>) {
     e.preventDefault(); setError("");
-    const clave = String(new FormData(e.currentTarget).get("clave") ?? "");
+    const datos = new FormData(e.currentTarget);
+    const clave = String(datos.get("clave") ?? "");
     const problema = problemaDeClave(clave);
     if (problema) { setError(problema); return; }
+    if (clave !== String(datos.get("repetida") ?? "")) { setNoCoinciden(true); setError("Las dos contraseñas no coinciden. Escribilas de nuevo."); return; }
+    setNoCoinciden(false);
     setEnviando(true);
     try { await api("ingreso/restablecer", { method: "POST", body: JSON.stringify({ token, clave }) }); setListo(true); }
     catch (x) {
@@ -75,13 +80,14 @@ export function RestablecerClave() {
       <Link className="cel-boton" href="/" style={{ textAlign: "center", textDecoration: "none" }}>Ir al ingreso</Link>
     </> : !token || vencido ? <>
       <p className="cel-error" role="alert">{error || "El enlace no está completo, ya se usó o venció."}</p>
-      <p className="cel-texto">Pedí uno nuevo: llega al correo y sirve por 30 minutos.</p>
+      <p className="cel-texto">Pedí uno nuevo desde «¿Olvidaste tu contraseña?» (llega al correo) o a quien te dio el acceso.</p>
       <Link className="cel-boton" href="/recuperar" style={{ textAlign: "center", textDecoration: "none" }}>Pedir otro enlace</Link>
     </> : <>
       <p className="cel-texto">Tiene que tener al menos {CLAVE_MINIMA} letras, números o signos, y no empezar ni terminar con espacios.</p>
       <form className="cel-form" onSubmit={enviar}>
         {error && <p className="cel-error" role="alert">{error}</p>}
         <label>Contraseña nueva<span className="cel-clave"><input name="clave" type={ver ? "text" : "password"} minLength={CLAVE_MINIMA} autoComplete="new-password" required autoFocus /><button type="button" aria-pressed={ver} onClick={() => setVer(v => !v)}>{ver ? "Ocultar" : "Ver"}</button></span></label>
+        <label>Repetí la contraseña<input name="repetida" type={ver ? "text" : "password"} minLength={CLAVE_MINIMA} autoComplete="new-password" required aria-invalid={noCoinciden || undefined} /></label>
         <button className="cel-boton" disabled={enviando}>{enviando ? "Guardando…" : "Guardar contraseña"}</button>
       </form>
     </>}

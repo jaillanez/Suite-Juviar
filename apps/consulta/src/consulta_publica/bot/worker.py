@@ -534,6 +534,8 @@ def enviar_avisos_personal(bot, salida) -> int:
             return LLEGADA_MICRO.nombre, [aviso["recorrido"]]
         if aviso["tipo"] == "semanal":
             return aviso.get("plantilla") or MANTENIMIENTO_SEMANAL.nombre, aviso.get("parametros")
+        if aviso["tipo"] == "clave":  # enlace para elegir la clave (infra/048)
+            return aviso.get("plantilla"), aviso.get("parametros")
         return None, None
 
     def enviar(aviso: dict) -> tuple[str, str | None]:
@@ -542,7 +544,22 @@ def enviar_avisos_personal(bot, salida) -> int:
             return enviar_con_opciones(salida, aviso["telefono"], aviso["texto"], opciones[:10])[1], None
         return enviar_aviso(salida, aviso["telefono"], texto(aviso), *plantilla(aviso))
 
-    return _enviar_cola(bot.tomar_avisos_personal, bot.marcar_aviso_personal, salida, texto, plantilla, enviar)
+    return _enviar_cola(bot.tomar_avisos_personal, bot.marcar_aviso_personal, salida, texto, plantilla, enviar,
+                        ocultar=_codigos_del_aviso)
+
+
+def _codigos_del_aviso(aviso: dict) -> list[str]:
+    """Lo que no puede ir a los registros ni a la cola: el código del enlace para elegir la clave."""
+    if aviso.get("tipo") != "clave":
+        return []
+    parametros = aviso.get("parametros") or []
+    return [str(parametros[-1])] if parametros and len(str(parametros[-1])) >= 20 else []
+
+
+def _sin_codigos(texto: str, codigos: list[str]) -> str:
+    for codigo in codigos:
+        texto = texto.replace(codigo, "[código]")
+    return texto
 
 
 def enviar_aviso(salida, telefono: str, texto: str, nombre: str | None, parametros) -> tuple[str, str | None]:
@@ -554,6 +571,9 @@ def enviar_aviso(salida, telefono: str, texto: str, nombre: str | None, parametr
         return salida.enviar_texto(telefono, texto), None
     plantilla, valores = armada
     try:
+        if plantilla.boton:  # el último parámetro es el final del enlace del botón
+            return salida.enviar_plantilla(telefono, plantilla.nombre, plantilla.idioma, valores[:-1],
+                                           boton_url=valores[-1]), None
         return salida.enviar_plantilla(telefono, plantilla.nombre, plantilla.idioma, valores), None
     except ErrorChattigo as exc:
         # Cualquier rechazo de la plantilla (no aprobada, parámetros, códigos que Meta cambie):
@@ -564,7 +584,7 @@ def enviar_aviso(salida, telefono: str, texto: str, nombre: str | None, parametr
         return salida.enviar_texto(telefono, texto), nota
 
 
-def _enviar_cola(tomar, marcar, salida, texto_de, plantilla_de, enviar_de=None) -> int:
+def _enviar_cola(tomar, marcar, salida, texto_de, plantilla_de, enviar_de=None, ocultar=None) -> int:
     try:
         avisos = tomar()
     except psycopg.Error as exc:  # base sin la migración todavía: no frena las respuestas
@@ -581,8 +601,9 @@ def _enviar_cola(tomar, marcar, salida, texto_de, plantilla_de, enviar_de=None) 
             error = None
             enviados += 1
         except (ErrorChattigo, transporte.ErrorTransporte, RuntimeError, ValueError, OSError) as exc:
-            wamid, error = None, str(exc)
-            log.warning("aviso %s no salió: %s", aviso["id"], exc)
+            # El error de Meta puede repetir lo que se mandó: el código del enlace no va al registro.
+            wamid, error = None, _sin_codigos(str(exc), ocultar(aviso) if ocultar else [])
+            log.warning("aviso %s no salió: %s", aviso["id"], error)
         # Si ya salió y no se puede anotar, se insiste: si no, se reenviaría al vencer la reserva.
         # Una falla sin anotar no hace falta reintentarla: igual espera la reserva.
         intentos = 3 if error is None else 1

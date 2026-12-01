@@ -118,7 +118,8 @@ def test_usuarios_y_sesiones_guardados_con_el_codigo_viejo(tmp_path):
     ruta = tmp_path / "usuarios.sqlite3"
     repo = UsuariosSQLite(ruta)
     cn = sqlite3.connect(ruta)
-    cn.execute("INSERT INTO usuario VALUES (?,?,?,?,?,?,?,?,?)",
+    cn.execute("INSERT INTO usuario (id, email, nombre, perfil, empresa, clave, activo, debe_cambiar_clave, creado_en) "
+               "VALUES (?,?,?,?,?,?,?,?,?)",
                ("u1", "ana@juviar.com.ar", "Ana", "SUPERADMIN", f"ENAV,{VIEJO}", cifrar_clave("clave-larga-123"),
                 1, 0, datetime.now(UTC).isoformat()))
     cn.commit()
@@ -186,9 +187,11 @@ def preparar_bases(tmp_path: Path) -> dict[str, Path]:
     usuarios = tmp_path / "usuarios.sqlite3"
     UsuariosSQLite(usuarios)
     cn = sqlite3.connect(usuarios)
-    cn.execute("INSERT INTO usuario VALUES (?,?,?,?,?,?,?,?,?)",
+    cn.execute("INSERT INTO usuario (id, email, nombre, perfil, empresa, clave, activo, debe_cambiar_clave, creado_en) "
+               "VALUES (?,?,?,?,?,?,?,?,?)",
                ("u1", "ana@juviar.com.ar", "Ana", "SUPERADMIN", f"ENAV,{VIEJO}", "x", 1, 0, "2026-11-01T00:00:00"))
-    cn.execute("INSERT INTO usuario VALUES (?,?,?,?,?,?,?,?,?)",
+    cn.execute("INSERT INTO usuario (id, email, nombre, perfil, empresa, clave, activo, debe_cambiar_clave, creado_en) "
+               "VALUES (?,?,?,?,?,?,?,?,?)",
                ("u2", "beto@juviar.com.ar", "Beto", "RRHH", VIEJO, "x", 1, 0, "2026-11-01T00:00:00"))
     cn.execute("INSERT INTO sesion VALUES ('t1', 'u2', ?, '2026-12-01T00:00:00')", (VIEJO,))
     cn.execute("INSERT INTO evento_acceso (momento, actor, accion, detalle) VALUES ('m', 'a', 'ALTA', ?)",

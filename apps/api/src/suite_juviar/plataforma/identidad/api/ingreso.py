@@ -3,19 +3,31 @@
 from __future__ import annotations
 
 import os
+import secrets
+import threading
+import time
 from typing import Annotated
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 
+from suite_juviar.plataforma.terceros.telefono import TelefonoInvalido
+from suite_juviar.plataforma.terceros.telefono import normalizar as normalizar_telefono
+
 from ..application.ingreso import DURACION_SESION
-from ..domain.recuperacion import RESPUESTA_PEDIDO, EnlaceDeRecuperacionInvalido
+from ..domain.recuperacion import (
+    RESPUESTA_PEDIDO,
+    EnlaceDeRecuperacionInvalido,
+    EnvioWhatsAppFallido,
+)
 from ..domain.usuarios import DatosDeUsuarioInvalidos, IngresoInvalido, Usuario
 from .dependencias import (
     COOKIE_SESION,
     SesionActual,
+    enlace_clave_configurado,
     exigir_permiso,
     identidad_es_simulada,
+    servicio_enlace_clave,
     servicio_ingreso,
     servicio_recuperacion,
 )
@@ -52,7 +64,10 @@ class UsuarioEntrada(BaseModel):
     nombre: str = Field(min_length=1, max_length=120)
     perfil: str
     empresas: list[str] = Field(min_length=1, max_length=2)
-    clave_inicial: str = Field(min_length=1, max_length=200)
+    # Sin contraseña inicial cuando se manda el enlace por WhatsApp: la persona la elige.
+    clave_inicial: str | None = Field(default=None, max_length=200)
+    celular: str | None = Field(default=None, max_length=40)
+    enviar_whatsapp: bool = False
 
 
 class UsuarioCambios(BaseModel):
@@ -60,10 +75,47 @@ class UsuarioCambios(BaseModel):
     perfil: str
     empresas: list[str] = Field(min_length=1, max_length=2)
     activo: bool
+    celular: str | None = Field(default=None, max_length=40)  # si no viene, no se toca
 
 
 class ClaveTemporalEntrada(BaseModel):
-    clave_temporal: str = Field(min_length=1, max_length=200)
+    clave_temporal: str | None = Field(default=None, max_length=200)
+    enviar_whatsapp: bool = False
+
+
+def _celular(texto: str | None) -> str | None:
+    """Vacío: sin celular. Si no, 549 + área + número, como en el resto de la suite."""
+    if not (texto or "").strip():
+        return None
+    try:
+        return normalizar_telefono(texto)
+    except TelefonoInvalido as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Celular inválido: {exc}.") from exc
+
+
+class _LimitePorOrigen:
+    """Pocos intentos por equipo para canjear enlaces: el código no se puede adivinar, pero
+    tampoco hace falta dejar probar sin freno."""
+
+    def __init__(self, maximo: int, ventana_s: float) -> None:
+        self.maximo, self.ventana_s = maximo, ventana_s
+        self._intentos: dict[str, list[float]] = {}
+        self._bloqueo = threading.Lock()
+
+    def permitir(self, origen: str) -> bool:
+        ahora = time.monotonic()
+        with self._bloqueo:
+            if len(self._intentos) > 5000:
+                self._intentos = {k: v for k, v in self._intentos.items() if v and ahora - v[-1] < self.ventana_s}
+            recientes = [t for t in self._intentos.get(origen, []) if ahora - t < self.ventana_s]
+            if len(recientes) >= self.maximo:
+                self._intentos[origen] = recientes
+                return False
+            self._intentos[origen] = [*recientes, ahora]
+            return True
+
+
+_limite_restablecer = _LimitePorOrigen(20, 15 * 60)
 
 
 def _publico(usuario: Usuario) -> dict[str, object]:
@@ -72,6 +124,7 @@ def _publico(usuario: Usuario) -> dict[str, object]:
         "perfil": usuario.perfil, "empresas": list(usuario.empresas), "activo": usuario.activo,
         "debe_cambiar_clave": usuario.debe_cambiar_clave,
         "creado_en": usuario.creado_en.isoformat(),
+        "celular": usuario.celular,
     }
 
 
@@ -148,6 +201,9 @@ def recuperar(entrada: RecuperarEntrada, request: Request):
 @router.post("/restablecer")
 def restablecer(entrada: RestablecerEntrada, request: Request):
     origen = request.client.host if request.client else ""
+    if not _limite_restablecer.permitir(origen):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
+                            "Demasiados intentos desde este equipo. Esperá 15 minutos y probá de nuevo.")
     try:
         servicio_recuperacion().restablecer(entrada.token, entrada.clave, origen=origen)
     except EnlaceDeRecuperacionInvalido as exc:
@@ -178,19 +234,41 @@ usuarios = APIRouter(
 
 @usuarios.get("")
 def listar_usuarios():
-    return [_publico(u) for u in servicio_ingreso().repositorio.listar()]
+    enlace = enlace_clave_configurado()
+    estados = enlace.estados() if enlace else {}
+    return [{**_publico(u), "envio_clave": estados.get(u.id)} for u in servicio_ingreso().repositorio.listar()]
+
+
+def _clave_que_nadie_conoce() -> str:
+    """Con el enlace por WhatsApp no hay contraseña provisoria: queda una al azar que no se
+    muestra ni se guarda en claro, y la persona elige la suya con el enlace."""
+    return secrets.token_urlsafe(24)
 
 
 @usuarios.post("")
 def crear_usuario(entrada: UsuarioEntrada, sesion: SesionActual):
+    celular = _celular(entrada.celular)
+    enlace = None
+    if entrada.enviar_whatsapp:
+        if not celular:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Para mandar el enlace por WhatsApp cargá el celular.")
+        enlace = servicio_enlace_clave()  # si no está configurado, no se crea nada
+    elif not entrada.clave_inicial:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Escribí la contraseña inicial.")
     try:
         usuario = servicio_ingreso().crear_usuario(
             sesion.actor, entrada.email, entrada.nombre, entrada.perfil, entrada.empresas,
-            entrada.clave_inicial,
+            entrada.clave_inicial if enlace is None else _clave_que_nadie_conoce(), celular=celular,
         )
     except DatosDeUsuarioInvalidos as exc:
         raise _datos_invalidos(exc) from exc
-    return _publico(usuario)
+    respuesta = _publico(usuario)
+    if enlace is not None:
+        try:
+            respuesta["whatsapp"] = {"ok": True, "destino": enlace.enviar(sesion.actor, usuario)}
+        except EnvioWhatsAppFallido as exc:
+            respuesta["whatsapp"] = {"ok": False, "mensaje": str(exc)}
+    return respuesta
 
 
 @usuarios.put("/{usuario_id}")
@@ -199,6 +277,7 @@ def modificar_usuario(usuario_id: str, entrada: UsuarioCambios, sesion: SesionAc
         usuario = servicio_ingreso().modificar_usuario(
             sesion.actor, usuario_id, nombre=entrada.nombre, perfil=entrada.perfil,
             empresas=entrada.empresas, activo=entrada.activo,
+            **({"celular": _celular(entrada.celular)} if "celular" in entrada.model_fields_set else {}),
         )
     except LookupError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
@@ -209,6 +288,20 @@ def modificar_usuario(usuario_id: str, entrada: UsuarioCambios, sesion: SesionAc
 
 @usuarios.post("/{usuario_id}/clave")
 def restablecer_clave(usuario_id: str, entrada: ClaveTemporalEntrada, sesion: SesionActual):
+    """Contraseña provisoria escrita por quien administra, o enlace por WhatsApp para que la
+    persona elija la suya (primero se deja el WhatsApp; si eso falla, no cambia nada)."""
+    if entrada.enviar_whatsapp:
+        usuario = servicio_ingreso().repositorio.obtener(usuario_id)
+        if usuario is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Usuario inexistente.")
+        try:
+            destino = servicio_enlace_clave().enviar(sesion.actor, usuario)
+        except EnvioWhatsAppFallido as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        servicio_ingreso().restablecer_clave(sesion.actor, usuario_id, _clave_que_nadie_conoce())
+        return {"ok": True, "whatsapp": {"ok": True, "destino": destino}}
+    if not entrada.clave_temporal:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Escribí la contraseña provisoria.")
     try:
         servicio_ingreso().restablecer_clave(sesion.actor, usuario_id, entrada.clave_temporal)
     except LookupError as exc:

@@ -20,6 +20,7 @@ from suite_juviar.plataforma.errores import registrar_manejadores
 from suite_juviar.plataforma.identidad.api import router as identidad_router
 from suite_juviar.plataforma.identidad.api.dependencias import (
     PERMISOS_POR_PERFIL,
+    configurar_enlace_clave,
     configurar_ingreso,
     configurar_recuperacion,
     configurar_subida,
@@ -31,6 +32,7 @@ from suite_juviar.plataforma.identidad.api.dependencias import (
 from suite_juviar.plataforma.identidad.api.ingreso import router as ingreso_router
 from suite_juviar.plataforma.identidad.api.ingreso import usuarios as usuarios_router
 from suite_juviar.plataforma.identidad.api.subida import router as subida_router
+from suite_juviar.plataforma.identidad.application.enlace_clave import ServicioEnlaceClave
 from suite_juviar.plataforma.identidad.application.ingreso import ServicioIngreso
 from suite_juviar.plataforma.identidad.application.recuperacion import ServicioRecuperacion
 from suite_juviar.plataforma.identidad.application.subida_pin import ServicioSubidaPin
@@ -42,6 +44,7 @@ from suite_juviar.plataforma.terceros.api.contactos import router as contactos_r
 from suite_juviar.plataforma.terceros.api.conversaciones_bot import (
     router as conversaciones_bot_router,
 )
+from suite_juviar.plataforma.terceros.api.envio_clave import encolar_enlace_clave, estado_envios
 from suite_juviar.plataforma.terceros.api.guardias import router as guardias_router
 from suite_juviar.plataforma.terceros.api.ofertas_uva import router as ofertas_uva_router
 from suite_juviar.plataforma.terceros.api.personal_bot import router as personal_bot_router
@@ -74,9 +77,15 @@ if not identidad_es_simulada():
     configurar_ingreso(ServicioIngreso(usuarios_sqlite, frozenset(PERMISOS_POR_PERFIL)))
     # «¿Olvidaste tu contraseña?»: el correo sale desde la casilla de RRHH de Parámetros
     # (lo conecta composicion/olas_3_4_5.py) con un enlace a la dirección pública de Gestión.
+    enlaces_clave = RecuperacionSQLite(ruta_usuarios)
+    url_publica_gestion = os.getenv("SJ_URL_PUBLICA_GESTION", "").strip() or "https://juviar-enav.com.ar"
     configurar_recuperacion(ServicioRecuperacion(
-        usuarios_sqlite, RecuperacionSQLite(ruta_usuarios), enviar_correo_interno,
-        os.getenv("SJ_URL_PUBLICA_GESTION", "").strip() or "https://juviar-enav.com.ar",
+        usuarios_sqlite, enlaces_clave, enviar_correo_interno, url_publica_gestion,
+    ))
+    # Enlace por WhatsApp para elegir la contraseña (alta o restablecer): Gestión lo deja en la
+    # cola del bot en la DMZ (infra/048) y el bot lo manda.
+    configurar_enlace_clave(ServicioEnlaceClave(
+        usuarios_sqlite, enlaces_clave, encolar_enlace_clave, url_publica_gestion, estado=estado_envios,
     ))
 app.include_router(ingreso_router, prefix="/api/v1")
 # Link personal + PIN para quien sólo sube facturas desde el celular (pantalla /subir).

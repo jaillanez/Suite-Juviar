@@ -21,6 +21,8 @@ class Usuario:
     activo: bool
     debe_cambiar_clave: bool
     creado_en: datetime
+    # Celular (549 + área + número) para mandarle por WhatsApp el enlace para elegir la clave.
+    celular: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

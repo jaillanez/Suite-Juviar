@@ -8,6 +8,9 @@ revisión. Si Meta todavía no aprobó una, el worker manda el texto de siempre.
 Reglas de Meta que cumplen los textos: las variables son ``{{1}}``, ``{{2}}``… en orden, ninguna
 al principio ni al final del cuerpo, y cada una con su ejemplo. Los parámetros no pueden tener
 saltos de línea ni más de cuatro espacios seguidos (``parametros_limpios``).
+
+Algunas llevan un botón con un enlace (``BotonUrl``): la dirección queda fija en Meta y sólo
+cambia el final (``{{1}}`` del botón), que viaja como último parámetro del aviso.
 """
 
 from __future__ import annotations
@@ -21,6 +24,13 @@ MAXIMO_PARAMETRO = 200
 
 
 @dataclass(frozen=True)
+class BotonUrl:
+    texto: str  # lo que dice el botón (hasta 25 letras)
+    url: str  # dirección fija con ``{{1}}`` al final: ahí va el último parámetro del aviso
+    ejemplo: str  # un final de ejemplo, para la revisión de Meta
+
+
+@dataclass(frozen=True)
 class Plantilla:
     nombre: str
     cuerpo: str
@@ -28,6 +38,7 @@ class Plantilla:
     descripcion: str  # para quién y cuándo sale (sólo para nosotros; Meta no lo ve)
     categoria: str = CATEGORIA
     idioma: str = IDIOMA
+    boton: BotonUrl | None = None
 
     @property
     def variables(self) -> int:
@@ -37,15 +48,26 @@ class Plantilla:
         """El mensaje como lo ve la persona (para las pruebas y para revisar los textos)."""
         return re.sub(r"\{\{(\d+)\}\}", lambda m: parametros[int(m.group(1)) - 1], self.cuerpo)
 
+    @property
+    def parametros_esperados(self) -> int:
+        """Los del cuerpo y, si tiene botón con enlace, uno más (el final del enlace)."""
+        return self.variables + (1 if self.boton else 0)
+
     def para_registrar(self) -> dict:
         """Cuerpo de ``POST /{cuenta}/message_templates``."""
+        componentes: list[dict] = [
+            {"type": "BODY", "text": self.cuerpo, "example": {"body_text": [list(self.ejemplos)]}}
+        ]
+        if self.boton:
+            componentes.append({"type": "BUTTONS", "buttons": [{
+                "type": "URL", "text": self.boton.texto, "url": self.boton.url,
+                "example": [self.boton.url.replace("{{1}}", self.boton.ejemplo)],
+            }]})
         return {
             "name": self.nombre,
             "language": self.idioma,
             "category": self.categoria,
-            "components": [
-                {"type": "BODY", "text": self.cuerpo, "example": {"body_text": [list(self.ejemplos)]}}
-            ],
+            "components": componentes,
         }
 
 
@@ -89,9 +111,33 @@ MANTENIMIENTO_SEMANAL = Plantilla(
                  "lo que vence en la semana en su bodega (infra/047). Se prende en Parámetros de preventivo."),
 )
 
+# Enlace para elegir la clave (infra/048). No lleva la clave: lleva un código de un solo uso que
+# vence a las 24 horas. {{1}}: a qué le dieron acceso; {{2}}: con qué usuario entra.
+_CUERPO_ENLACE_CLAVE = ("Hola. Te dieron acceso a {{1}} con el usuario {{2}}. Tocá el botón para elegir tu "
+                        "clave. El enlace vence en 24 horas y sirve una sola vez.")
+_EJEMPLO_CODIGO = "Xk3v9QwErTy7uIoPaSdFgHjKlZxCvBnM1234567890a"
+
+ENLACE_CLAVE_GESTION = Plantilla(
+    nombre="enlace_clave_gestion",
+    cuerpo=_CUERPO_ENLACE_CLAVE,
+    ejemplos=("Gestión de Suite Juviar", "ana.perez@enav.com.ar"),
+    descripcion=("A un usuario de Gestión con celular cargado, cuando RRHH o Sistemas lo da de alta o le "
+                 "restablece la contraseña y elige mandarle el enlace por WhatsApp (infra/048)."),
+    boton=BotonUrl("Elegir mi clave", "https://juviar-enav.com.ar/restablecer/?t={{1}}", _EJEMPLO_CODIGO),
+)
+
+ENLACE_CLAVE_GUARDIA = Plantilla(
+    nombre="enlace_clave_guardia",
+    cuerpo=_CUERPO_ENLACE_CLAVE,
+    ejemplos=("la consola de guardia de Chimbas", "porton.chimbas"),
+    descripcion=("Al celular de una tablet de guardia, cuando la bodega la da de alta o le pide clave nueva "
+                 "y elige mandar el enlace por WhatsApp (infra/048)."),
+    boton=BotonUrl("Elegir mi clave", "https://bot.juviar-enav.com.ar/guardia/clave?t={{1}}", _EJEMPLO_CODIGO),
+)
+
 CATALOGO: dict[str, Plantilla] = {
     p.nombre: p for p in (TURNOS_ASIGNADOS, OFERTA_POSTERGADA, MOSTO_VIRGEN_DEMORADO, LLEGADA_MICRO,
-                          MANTENIMIENTO_SEMANAL)
+                          MANTENIMIENTO_SEMANAL, ENLACE_CLAVE_GESTION, ENLACE_CLAVE_GUARDIA)
 }
 
 
@@ -107,6 +153,6 @@ def armar(nombre: str | None, parametros) -> tuple[Plantilla, list[str]] | None:
     if plantilla is None or not isinstance(parametros, list | tuple):
         return None
     limpios = parametros_limpios(parametros)
-    if len(limpios) != plantilla.variables or not all(limpios):
+    if len(limpios) != plantilla.parametros_esperados or not all(limpios):
         return None
     return plantilla, limpios

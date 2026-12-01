@@ -8,6 +8,8 @@ la base DMZ y cuatro roles distintos: público, guardia, turnos y worker.
 - `/r/<sede>`: alta del chofer mediante el QR del portón.
 - `/t/<ticket>`: estado de un solo viaje mediante un token aleatorio.
 - `/guardia/<sede>`: tablet del guardia, con cola offline en IndexedDB.
+- `/guardia/clave`: elegir la clave de una tablet con el enlace que llega por WhatsApp
+  (ver [CLAVES_POR_WHATSAPP.md](CLAVES_POR_WHATSAPP.md)).
 - `/pantalla/<sede>#<token>`: pantalla de espera sin nombres de productores.
 - `/turnos`: entrada móvil desde el enlace temporal de WhatsApp.
 
