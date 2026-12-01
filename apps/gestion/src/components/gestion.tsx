@@ -162,7 +162,15 @@ function Produccion({ area, perfil }: { area: "recepcion" | "fila" | "bot"; perf
     fila: ["Fila de camiones", "Llamados, confirmaciones y pantalla de espera del portón."],
     bot: ["Conversaciones del bot", "Lo que la gente le escribe al bot de WhatsApp y lo que el bot le responde."],
   } as const;
-  return <><Encabezado titulo={textos[area][0]} descripcion={textos[area][1]} />{area === "fila" && <TableroFila puedeOperarOrganica={perfil === "BASCULA" || perfil === "SUPERADMIN"} />}<ProduccionGestion area={area} /></>;
+  return <><Encabezado titulo={textos[area][0]} descripcion={textos[area][1]} />{area === "fila" ? <FilaCamiones perfil={perfil} /> : <ProduccionGestion area={area} />}</>;
+}
+
+function FilaCamiones({ perfil }: { perfil?: Perfil }) {
+  const [vista, setVista] = useState<"tablero" | "consola">("tablero");
+  return <>
+    <Pestanas opciones={[["tablero", "Fila por bodega"], ["consola", "Consola del portón"]] as const} activa={vista} cambiar={setVista} />
+    {vista === "tablero" ? <TableroFila puedeOperarOrganica={perfil === "BASCULA" || perfil === "SUPERADMIN"} /> : <ProduccionGestion area="fila" />}
+  </>;
 }
 
 function Configuracion({ sesion, guardar }: { sesion: { empresa: Empresa; perfil: Perfil }; guardar: (empresa: Empresa, perfil: Perfil) => void }) {
@@ -175,15 +183,17 @@ function ConfiguracionReal({ sesion, actualizar }: { sesion: SesionGestion; actu
   const [empresa, setEmpresa] = useState(sesion.empresa);
   const [error, setError] = useState("");
   const [aviso, setAviso] = useState("");
+  const [vista, setVista] = useState<"datos" | "clave">("datos");
   async function aplicar() {
     setError(""); setAviso("");
     try { actualizar(await api<Yo>("ingreso/empresa", { method: "PUT", body: JSON.stringify({ empresa }) })); setAviso("Empresa cambiada."); }
     catch (x) { setError(x instanceof Error ? x.message : "No pudimos cambiar la empresa."); }
   }
   return <><Encabezado titulo="Mi cuenta" descripcion="Tus datos de acceso y la empresa con la que estás trabajando." />{error && <ErrorVisible mensaje={error} />}{aviso && <div className="aviso-exito" role="status">{aviso}</div>}
-    <section className="tarjeta"><h2>{sesion.nombre}</h2><p>{sesion.email} · {perfiles[sesion.perfil].nombre}</p><p className="ayuda">El perfil lo asigna el administrador del sistema.</p></section>
-    {(sesion.empresas?.length ?? 0) > 1 ? <section className="tarjeta configuracion"><label>Empresa en la que trabajás<select value={empresa} onChange={(e) => setEmpresa(e.target.value as Empresa)}>{sesion.empresas?.map((e) => <option key={e}>{e}</option>)}</select></label><button className="primario" onClick={aplicar}>Aplicar cambios</button></section> : <section className="tarjeta"><p>Empresa: <strong>{sesion.empresa}</strong></p></section>}
-    <FormularioClave titulo="Cambiar contraseña" listo={(yo) => { actualizar(yo); setAviso("Contraseña cambiada."); }} /></>;
+    <Pestanas opciones={[["datos", "Mis datos"], ["clave", "Cambiar contraseña"]] as const} activa={vista} cambiar={setVista} />
+    {vista === "datos" && <><section className="tarjeta"><h2>{sesion.nombre}</h2><p>{sesion.email} · {perfiles[sesion.perfil].nombre}</p><p className="ayuda">El perfil lo asigna el administrador del sistema.</p></section>
+    {(sesion.empresas?.length ?? 0) > 1 ? <section className="tarjeta configuracion"><label>Empresa en la que trabajás<select value={empresa} onChange={(e) => setEmpresa(e.target.value as Empresa)}>{sesion.empresas?.map((e) => <option key={e}>{e}</option>)}</select></label><button className="primario" onClick={aplicar}>Aplicar cambios</button></section> : <section className="tarjeta"><p>Empresa: <strong>{sesion.empresa}</strong></p></section>}</>}
+    {vista === "clave" && <FormularioClave titulo="Cambiar contraseña" listo={(yo) => { actualizar(yo); setAviso("Contraseña cambiada."); }} />}</>;
 }
 
 function Usuarios() {

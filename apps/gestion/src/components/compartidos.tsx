@@ -53,8 +53,9 @@ export function Ventana({ titulo, cerrar, children, tamano = "ancha" }: { titulo
 }
 
 /** Pestañas de una pantalla: cada una muestra sólo su parte. */
-export function Pestanas<T extends string>({ opciones, activa, cambiar }: { opciones: ReadonlyArray<readonly [T, string]>; activa: T; cambiar: (id: T) => void }) {
-  return <div className="pestanas" role="tablist">{opciones.map(([id, nombre]) => <button key={id} role="tab" aria-selected={activa === id} className={activa === id ? "activo" : ""} onClick={() => cambiar(id)}>{nombre}</button>)}</div>;
+/** Pestañas de una pantalla. `chica` es para sub-pestañas dentro de otra pestaña. */
+export function Pestanas<T extends string>({ opciones, activa, cambiar, chica = false }: { opciones: ReadonlyArray<readonly [T, string]>; activa: T; cambiar: (id: T) => void; chica?: boolean }) {
+  return <div className={chica ? "pestanas pestanas-chicas" : "pestanas"} role="tablist">{opciones.map(([id, nombre]) => <button key={id} role="tab" aria-selected={activa === id} className={activa === id ? "activo" : ""} onClick={() => cambiar(id)}>{nombre}</button>)}</div>;
 }
 
 /** Ventana con un formulario: los errores se muestran adentro y la ventana sigue abierta. */

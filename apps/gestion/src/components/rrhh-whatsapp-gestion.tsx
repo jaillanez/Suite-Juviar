@@ -236,9 +236,11 @@ export function PendientesSalud({ catalogo, cargado }: { catalogo: Diagnostico[]
 
 /** Lo que llega por WhatsApp para RRHH y los recorridos del micro del personal. */
 export function RrhhWhatsappGestion() {
-  const [vista, setVista] = useState<"bandeja" | "recorridos">("bandeja");
+  const [vista, setVista] = useState<"bandeja" | "recorridos" | "personal">("bandeja");
   return <>
-    <Pestanas opciones={[["bandeja", "Bandeja"], ["recorridos", "Recorridos del micro"]] as const} activa={vista} cambiar={setVista} />
-    {vista === "bandeja" ? <Bandeja /> : <><Recorridos /><PersonalRecorridos /></>}
+    <Pestanas opciones={[["bandeja", "Bandeja"], ["recorridos", "Recorridos del micro"], ["personal", "Personal y su recorrido"]] as const} activa={vista} cambiar={setVista} />
+    {vista === "bandeja" && <Bandeja />}
+    {vista === "recorridos" && <Recorridos />}
+    {vista === "personal" && <PersonalRecorridos />}
   </>;
 }
