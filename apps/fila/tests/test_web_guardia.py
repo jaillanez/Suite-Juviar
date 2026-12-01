@@ -40,4 +40,4 @@ def test_los_errores_se_muestran_con_un_motivo_claro_y_no_como_objeto():
     html = guardia("chimbas")
     assert "function motivo(" in html
     assert "textContent=(await" not in html and "avisar((await" not in html and "avisar(d.detail)" not in html
-    assert "no un mail" in html
+    assert "Usuario o clave incorrectos." in html and "guardia1" not in html
