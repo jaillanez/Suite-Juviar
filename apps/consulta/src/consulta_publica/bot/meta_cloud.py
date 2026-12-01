@@ -182,7 +182,7 @@ class ClienteMeta:
 
     def plantillas(self, nombre: str | None = None) -> list[dict]:
         """Plantillas de la cuenta (con su estado de aprobación); con nombre, sólo esa."""
-        consulta = "fields=name,language,status,category,rejected_reason&limit=100"
+        consulta = "fields=id,name,language,status,category,rejected_reason&limit=100"
         if nombre:
             # Los nombres de plantilla de Meta son minúsculas, números y guion bajo.
             if not re.fullmatch(r"[a-z0-9_]{1,512}", nombre):
@@ -193,6 +193,16 @@ class ClienteMeta:
         except ValueError as exc:
             raise ErrorMeta("la lista de plantillas devolvió una respuesta inválida") from exc
         return [p for p in datos.get("data") or [] if not nombre or p.get("name") == nombre]
+
+    def editar_plantilla(self, plantilla_id: str, cuerpo: dict) -> dict:
+        """Cambia el texto de una plantilla rechazada (o aprobada) y la vuelve a mandar a revisión."""
+        if not re.fullmatch(r"[0-9]{1,30}", plantilla_id or ""):
+            raise ValueError("id de plantilla inválido")
+        cambios = {k: cuerpo[k] for k in ("components", "category") if k in cuerpo}
+        try:
+            return self._pedir("POST", f"/{plantilla_id}", cambios).json() or {}
+        except ValueError as exc:
+            raise ErrorMeta("la plantilla devolvió una respuesta inválida") from exc
 
     def crear_plantilla(self, cuerpo: dict) -> dict:
         """Manda una plantilla a revisión de Meta."""

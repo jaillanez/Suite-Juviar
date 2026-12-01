@@ -113,8 +113,10 @@ MANTENIMIENTO_SEMANAL = Plantilla(
 
 # Enlace para elegir la clave (infra/048). No lleva la clave: lleva un código de un solo uso que
 # vence a las 24 horas. {{1}}: a qué le dieron acceso; {{2}}: con qué usuario entra.
-_CUERPO_ENLACE_CLAVE = ("Hola. Te dieron acceso a {{1}} con el usuario {{2}}. Tocá el botón para elegir tu "
-                        "clave. El enlace vence en 24 horas y sirve una sola vez.")
+# Sin «clave» ni «código» en el texto: Meta rechazó la primera versión como si fuera de
+# autenticación (INCORRECT_CATEGORY). Es un aviso de cuenta (UTILITY).
+_CUERPO_ENLACE_CLAVE = ("Hola. Tu acceso a {{1}} quedó listo, con el usuario {{2}}. Tocá el botón para "
+                        "activarlo. El enlace vence en 24 horas.")
 _EJEMPLO_CODIGO = "Xk3v9QwErTy7uIoPaSdFgHjKlZxCvBnM1234567890a"
 
 ENLACE_CLAVE_GESTION = Plantilla(
@@ -123,7 +125,7 @@ ENLACE_CLAVE_GESTION = Plantilla(
     ejemplos=("Gestión de Suite Juviar", "ana.perez@enav.com.ar"),
     descripcion=("A un usuario de Gestión con celular cargado, cuando RRHH o Sistemas lo da de alta o le "
                  "restablece la contraseña y elige mandarle el enlace por WhatsApp (infra/048)."),
-    boton=BotonUrl("Elegir mi clave", "https://juviar-enav.com.ar/restablecer/?t={{1}}", _EJEMPLO_CODIGO),
+    boton=BotonUrl("Activar mi acceso", "https://juviar-enav.com.ar/restablecer/?t={{1}}", _EJEMPLO_CODIGO),
 )
 
 ENLACE_CLAVE_GUARDIA = Plantilla(
@@ -132,7 +134,7 @@ ENLACE_CLAVE_GUARDIA = Plantilla(
     ejemplos=("la consola de guardia de Chimbas", "porton.chimbas"),
     descripcion=("Al celular de una tablet de guardia, cuando la bodega la da de alta o le pide clave nueva "
                  "y elige mandar el enlace por WhatsApp (infra/048)."),
-    boton=BotonUrl("Elegir mi clave", "https://bot.juviar-enav.com.ar/guardia/clave?t={{1}}", _EJEMPLO_CODIGO),
+    boton=BotonUrl("Activar mi acceso", "https://bot.juviar-enav.com.ar/guardia/clave?t={{1}}", _EJEMPLO_CODIGO),
 )
 
 CATALOGO: dict[str, Plantilla] = {

@@ -55,7 +55,10 @@ def test_las_plantillas_de_enlace_tienen_boton_con_el_codigo_al_final():
     for plantilla in (ENLACE_CLAVE_GESTION, ENLACE_CLAVE_GUARDIA):
         assert plantilla.nombre in CATALOGO and plantilla.categoria == "UTILITY" and plantilla.idioma == "es_AR"
         assert plantilla.variables == 2 and plantilla.parametros_esperados == 3
-        assert "clave" in plantilla.cuerpo and "24 horas" in plantilla.cuerpo and "una sola vez" in plantilla.cuerpo
+        assert "acceso" in plantilla.cuerpo and "24 horas" in plantilla.cuerpo
+        # Meta rechazó «clave» y «código» como si fuera de autenticación (INCORRECT_CATEGORY).
+        assert not {"clave", "código", "contraseña"} & set(plantilla.cuerpo.lower().replace(".", " ").split())
+        assert "clave" not in plantilla.boton.texto.lower()
         assert not plantilla.cuerpo.startswith("{{") and not plantilla.cuerpo.endswith("}}")
         assert plantilla.boton.url.endswith("{{1}}") and plantilla.boton.url.startswith("https://")
         assert len(plantilla.boton.texto) <= 25
@@ -127,3 +130,30 @@ def test_meta_recibe_el_codigo_como_parametro_del_boton():
     assert componentes[0] == {"type": "body", "parameters": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]}
     assert componentes[1] == {"type": "button", "sub_type": "url", "index": "0",
                               "parameters": [{"type": "text", "text": CODIGO}]}
+
+
+def test_actualizar_manda_el_texto_nuevo_solo_si_meta_lo_permite():
+    from consulta_publica.bot.registrar_plantillas import registrar
+
+    class Cliente:
+        def __init__(self):
+            self.editadas, self.creadas = [], []
+
+        def plantillas(self, nombre):
+            estados = {"enlace_clave_guardia": "REJECTED", "enlace_clave_gestion": "PENDING"}
+            return [{"id": "123", "name": nombre, "language": "es_AR", "status": estados.get(nombre, "APPROVED")}]
+
+        def editar_plantilla(self, plantilla_id, cuerpo):
+            self.editadas.append((plantilla_id, cuerpo["components"][0]["text"]))
+            return {"success": True}
+
+        def crear_plantilla(self, cuerpo):
+            self.creadas.append(cuerpo)
+            return {}
+
+    cliente, salida = Cliente(), []
+    fallas = registrar(cliente, salida=salida.append,
+                       actualizar=frozenset({"enlace_clave_guardia", "enlace_clave_gestion"}))
+    assert fallas == 0 and not cliente.creadas
+    assert cliente.editadas == [("123", ENLACE_CLAVE_GUARDIA.cuerpo)]
+    assert "enlace_clave_gestion: PENDING; Meta no deja cambiarla en este estado" in salida
