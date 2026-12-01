@@ -91,6 +91,14 @@ def _token_valido(recibido: str | None, variable: str) -> bool:
 
 
 def autenticar_guardia(x_guardia_token: str | None = Header(default=None)) -> Sesion:
+    """Sesión de la consola. Con la clave provisoria sin cambiar no sirve para nada más."""
+    sesion = autenticar_guardia_para_cambio(x_guardia_token)
+    if sesion.debe_cambiar_clave:
+        raise HTTPException(403, "Primero elegí tu clave nueva.")
+    return sesion
+
+
+def autenticar_guardia_para_cambio(x_guardia_token: str | None = Header(default=None)) -> Sesion:
     if _token_valido(x_guardia_token, "FILA_GUARDIA_TOKEN"):
         return Sesion("tablet-transicion", "*", datetime.now(UTC) + timedelta(hours=12))
     if not x_guardia_token:
@@ -113,6 +121,7 @@ GuardiaRepoDep = Annotated[RepositorioFila, Depends(repo_guardia)]
 PublicoRepoDep = Annotated[RepositorioPublico, Depends(repo_publico)]
 TurnosRepoDep = Annotated[RepositorioFila, Depends(repo_turnos)]
 Guardia = Annotated[Sesion, Depends(autenticar_guardia)]
+GuardiaCambiandoClave = Annotated[Sesion, Depends(autenticar_guardia_para_cambio)]
 
 
 # Las páginas meten la sede y el ticket dentro del HTML y del JavaScript: sólo se aceptan
@@ -227,7 +236,7 @@ def ingreso_guardia(datos: IngresoGuardia, request: Request, repositorio: Guardi
 
 
 @app.post("/api/guardia/cambiar-clave", status_code=204)
-def cambiar_clave(datos: CambioClave, sesion: Guardia, repositorio: GuardiaRepoDep):
+def cambiar_clave(datos: CambioClave, sesion: GuardiaCambiandoClave, repositorio: GuardiaRepoDep):
     if sesion.sede == "*":
         raise HTTPException(409, "la clave compartida no se puede cambiar aquí")
     try:

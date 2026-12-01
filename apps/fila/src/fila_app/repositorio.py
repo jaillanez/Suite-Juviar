@@ -116,7 +116,7 @@ class RepositorioFila:
             return None
         with self.conexion() as cn:
             fila = cn.execute(
-                """SELECT s.usuario,s.sede,s.vence
+                """SELECT s.usuario,s.sede,s.vence,g.debe_cambiar_clave
                    FROM fila.sesion_guardia s JOIN fila.guardia g USING(usuario)
                    WHERE s.token_hash=%s AND s.cerrada_en IS NULL
                      AND s.vence>now() AND g.activo""",
