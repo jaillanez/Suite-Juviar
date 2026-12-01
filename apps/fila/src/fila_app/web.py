@@ -43,11 +43,17 @@ margin:0 auto;max-height:90vh;overflow:auto}.caja h2{margin:0 0 8px}.caja .list 
 """
 
 
+# Motivo legible de un error de la API: el servidor a veces responde con una lista de campos
+# (validación) y mostrarla tal cual sale «[object Object]».
+MOTIVO_JS = ("function motivo(d,porDefecto){if(d&&typeof d.detail==='string'&&d.detail)return d.detail;"
+             "return porDefecto||'No se pudo completar. Revisá los datos y probá de nuevo.'}")
+
+
 def pagina(titulo: str, cuerpo: str, script: str = "", clase: str = "") -> str:
     return f"""<!doctype html><html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#12633d">
 <link rel="manifest" href="/fila-manifest.json"><title>{titulo}</title><style>{BASE_CSS}</style></head>
-<body class="{clase}">{cuerpo}<script>{script}</script></body></html>"""
+<body class="{clase}">{cuerpo}<script>{MOTIVO_JS}{script}</script></body></html>"""
 
 
 def lista_variedades(id_lista: str, variedades: Iterable[str]) -> str:
@@ -79,7 +85,7 @@ $('#alta').addEventListener('submit',async e=>{{e.preventDefault();$('#error').t
  telefono:$('#telefono').value||null,variedad:$('#variedad').value.trim()||null,
  id_cliente:crypto.randomUUID()}};
  const r=await fetch('/api/publico/viajes',{{method:'POST',headers:{{'content-type':'application/json'}},body:JSON.stringify(body)}});
- const d=await r.json();if(!r.ok){{$('#error').textContent=d.detail||'No pudimos registrar. Avisale al guardia.';return}}
+ const d=await r.json();if(!r.ok){{$('#error').textContent=motivo(d,'No pudimos registrar. Avisale al guardia.');return}}
  location.href='/t/'+d.ticket;}});
 """
     return pagina("Llegada al portón", cuerpo, script)
@@ -152,7 +158,7 @@ const sede='{sede}';let token=sessionStorage.getItem('guardia-token')||'';
 let H={{'content-type':'application/json','x-guardia-token':token}};
 const id=()=>crypto.randomUUID(),ahora=()=>new Date().toISOString();let datos={{pendientes:[],espera:[],llamados:[]}};
 function mostrarApp(){{ingreso.classList.add('oculto');aplicacion.classList.remove('oculto');cargar();copiarProductores()}}
-formIngreso.onsubmit=async e=>{{e.preventDefault();errorIngreso.textContent='';const actual=clave.value;const r=await fetch('/api/guardia/ingreso',{{method:'POST',headers:{{'content-type':'application/json'}},body:JSON.stringify({{usuario:usuario.value,clave:actual}})}});if(!r.ok){{errorIngreso.textContent=(await r.json()).detail;return}}const d=await r.json();if(d.sede!==sede){{errorIngreso.textContent='Este usuario corresponde a '+d.sede;return}}token=d.token;H={{'content-type':'application/json','x-guardia-token':token}};if(d.debe_cambiar_clave){{const f=await pedir('Elegí tu clave nueva','Es la primera vez que entrás. Elegí una clave que sólo sepas vos, de al menos 6 letras o números.',[['nueva','Clave nueva','type="password" minlength="6" autocomplete="new-password"']]);if(!f)return;const nueva=f.nueva;const c=await fetch('/api/guardia/cambiar-clave',{{method:'POST',headers:H,body:JSON.stringify({{actual,nueva}})}});if(!c.ok){{errorIngreso.textContent=(await c.json()).detail;return}}}}sessionStorage.setItem('guardia-token',token);mostrarApp()}};
+formIngreso.onsubmit=async e=>{{e.preventDefault();errorIngreso.textContent='';const actual=clave.value;const r=await fetch('/api/guardia/ingreso',{{method:'POST',headers:{{'content-type':'application/json'}},body:JSON.stringify({{usuario:usuario.value.trim().toLowerCase(),clave:actual}})}});if(!r.ok){{errorIngreso.textContent=motivo(await r.json(),'Usuario o clave incorrectos. El usuario es el que figura en Gestión → Contactos → Tablets de guardia (por ejemplo guardia1), no un mail.');return}}const d=await r.json();if(d.sede!==sede){{errorIngreso.textContent='Este usuario corresponde a '+d.sede;return}}token=d.token;H={{'content-type':'application/json','x-guardia-token':token}};if(d.debe_cambiar_clave){{const f=await pedir('Elegí tu clave nueva','Es la primera vez que entrás. Elegí una clave que sólo sepas vos, de al menos 6 letras o números.',[['nueva','Clave nueva','type="password" minlength="6" autocomplete="new-password"']]);if(!f)return;const nueva=f.nueva;const c=await fetch('/api/guardia/cambiar-clave',{{method:'POST',headers:H,body:JSON.stringify({{actual,nueva}})}});if(!c.ok){{errorIngreso.textContent=motivo(await c.json());return}}}}sessionStorage.setItem('guardia-token',token);mostrarApp()}};
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}})[c]);
 function filaHtml(x,acciones=''){{const uva=x.variedad_declarada?`<span class="tag uva" title="Variedad declarada">${{esc(x.variedad_declarada)}}</span>`:'';
  const org=x.recibida_como==='organica'?'<span class="tag org">Entra como orgánica</span>':x.recibida_como==='convencional'?'<span class="tag conv">Entra como convencional</span>':x.organico&&x.grupo!==1?'<span class="tag org">Orgánica</span>':'';
@@ -171,10 +177,10 @@ function pintarOrganica(){{const o=datos.organica||{{}};organica.classList.toggl
  else t+=`<p class="muted">La abre y la cierra ${{quien}}.</p>`;organica.innerHTML=t}}
 async function cambiarSesion(abrir){{const r=await elegir(abrir?'¿Abrir la sesión orgánica?':'¿Cerrar la sesión orgánica?',[['si',abrir?'Sí, abrir: sólo entra orgánica':'Sí, cerrar: vuelve a entrar convencional']]);if(r!=='si')return;
  if(!navigator.onLine){{await avisar('Sin conexión: la sesión se cambia cuando vuelva la señal.');return}}
- const x=await fetch('/api/guardia/'+sede+'/organica/'+(abrir?'abrir':'cerrar'),{{method:'POST',headers:H}});if(!x.ok){{await avisar((await x.json()).detail);return}}await cargar()}}
+ const x=await fetch('/api/guardia/'+sede+'/organica/'+(abrir?'abrir':'cerrar'),{{method:'POST',headers:H}});if(!x.ok){{await avisar(motivo(await x.json()));return}}await cargar()}}
 let fotoViaje=null;function foto(viaje){{if(!navigator.onLine){{avisar('Sin conexión: la foto se puede sacar cuando vuelva la señal.');return}}fotoViaje=viaje;camaraPatente.value='';camaraPatente.click()}}
 async function achicar(archivo){{const img=await createImageBitmap(archivo);const k=Math.min(1,1280/Math.max(img.width,img.height));const c=document.createElement('canvas');c.width=Math.round(img.width*k);c.height=Math.round(img.height*k);c.getContext('2d').drawImage(img,0,0,c.width,c.height);return new Promise(ok=>c.toBlob(ok,'image/jpeg',0.7))}}
-camaraPatente.onchange=async()=>{{const a=camaraPatente.files[0],viaje=fotoViaje;fotoViaje=null;if(!a||!viaje)return;try{{const b=await achicar(a);const r=await fetch('/api/guardia/viajes/'+viaje+'/foto',{{method:'POST',headers:{{'x-guardia-token':token,'content-type':'image/jpeg'}},body:b}});if(!r.ok){{await avisar((await r.json()).detail);return}}await cargar()}}catch{{await avisar('No se pudo enviar la foto. Probá de nuevo.')}}}};
+camaraPatente.onchange=async()=>{{const a=camaraPatente.files[0],viaje=fotoViaje;fotoViaje=null;if(!a||!viaje)return;try{{const b=await achicar(a);const r=await fetch('/api/guardia/viajes/'+viaje+'/foto',{{method:'POST',headers:{{'x-guardia-token':token,'content-type':'image/jpeg'}},body:b}});if(!r.ok){{await avisar(motivo(await r.json()));return}}await cargar()}}catch{{await avisar('No se pudo enviar la foto. Probá de nuevo.')}}}};
 function pintar(){{pintarOrganica();pendientes.innerHTML=datos.pendientes.map(x=>filaHtml(x,`<button onclick="confirmar(${{x.id}})">Confirmar</button><button class="danger" onclick="cerrar(${{x.id}},'rechazar')">Rechazar</button>`)).join('')||'<p class="muted">Ninguno.</p>';
  fila.innerHTML=datos.espera.map((x,i)=>filaHtml(x,`<span class="tag">${{['','Orgánico','Con turno','Espontáneo'][x.grupo]}}</span><button class="secondary" onclick="llamar(${{x.id}},${{i}})">Llamar</button><button class="danger" onclick="cerrar(${{x.id}},'cancelar')">Sacar de la fila</button>`)).join('')||'<p class="muted">Fila vacía.</p>';
  pintarRemitos();seccionMicro.classList.toggle('oculto',!(datos.recorridos||[]).length);
@@ -186,14 +192,14 @@ function pintarRemitos(){{const xs=datos.remitos||[];seccionRemitos.classList.to
 <div class="acciones"><button onclick="dejarSalir('${{esc(r.id)}}',${{Number(r.numero)}})">Dejar salir</button></div></article>`).join('')}}
 async function dejarSalir(remito,numero){{const r=await elegir('¿Sale ahora lo del remito N.º '+numero+'?',[['si','Sí, revisé lo que lleva y sale']]);if(r!=='si')return;
  if(!navigator.onLine){{await avisar('Sin conexión: la salida se marca cuando vuelva la señal.');return}}
- const x=await fetch('/api/guardia/'+sede+'/remitos/'+remito+'/salida',{{method:'POST',headers:H}});if(!x.ok){{await avisar((await x.json()).detail);return}}await cargar()}}
+ const x=await fetch('/api/guardia/'+sede+'/remitos/'+remito+'/salida',{{method:'POST',headers:H}});if(!x.ok){{await avisar(motivo(await x.json()));return}}await cargar()}}
 llegoMicro.onclick=async()=>{{const xs=datos.recorridos||[];if(!xs.length)return;
  const r=await elegir('¿De qué recorrido llegó el micro?',xs.map(x=>[String(x.id),x.nombre+' ('+x.personas+(x.personas===1?' persona':' personas')+')']));if(!r)return;
  if(!navigator.onLine){{await avisar('Sin conexión: el aviso del micro se manda cuando vuelva la señal.');return}}
- const x=await fetch('/api/guardia/'+sede+'/micro/'+r+'/llego',{{method:'POST',headers:H}});const d=await x.json();if(!x.ok){{await avisar(d.detail);return}}
+ const x=await fetch('/api/guardia/'+sede+'/micro/'+r+'/llego',{{method:'POST',headers:H}});const d=await x.json();if(!x.ok){{await avisar(motivo(d));return}}
  await avisar('Listo: se avisó a '+d.destinatarios+(d.destinatarios===1?' persona':' personas')+' del recorrido '+d.recorrido+'.');await cargar()}};
 async function cargar(){{try{{const r=await fetch('/api/guardia/{sede}',{{headers:H}});if(!r.ok)throw 0;datos=await r.json();pintar();offline.classList.add('oculto')}}catch{{offline.classList.remove('oculto')}}}}
-async function enviar(url,body){{if(!navigator.onLine){{await cola(url,body);return}}try{{const r=await fetch(url,{{method:'POST',headers:H,body:JSON.stringify(body)}});if(!r.ok){{await avisar((await r.json()).detail);return}}await cargar()}}catch{{await cola(url,body)}}}}
+async function enviar(url,body){{if(!navigator.onLine){{await cola(url,body);return}}try{{const r=await fetch(url,{{method:'POST',headers:H,body:JSON.stringify(body)}});if(!r.ok){{await avisar(motivo(await r.json()));return}}await cargar()}}catch{{await cola(url,body)}}}}
 async function confirmar(viaje){{const x=datos.pendientes.find(v=>v.id===viaje);const p=await elegirProductor(x?.variedad_declarada);if(!p)return;const organica=await esOrganica();if(organica===null)return;await enviar('/api/guardia/viajes/'+viaje+'/confirmar',{{id_cliente:id(),clientecuit:p.clientecuit,clientecodigo:p.codigos?.[0]||null,declara_organica:organica,productor_revision_manual:!!p.manual,variedad:p.variedad,momento_cliente:ahora()}})}}
 altaDirecta.onclick=async()=>{{const f=await pedir('Camión sin celular','Escribí la patente del camión.',[['patente','Patente','autocapitalize="characters" autocomplete="off" minlength="5"']]);if(!f)return;const patente=f.patente.trim().toUpperCase();const p=await elegirProductor();if(!p)return;const organica=await esOrganica();if(organica===null)return;
  await enviar('/api/guardia/viajes/directo',{{id_cliente:id(),sede,patente,productor:p.razonsocial,telefono:null,clientecuit:p.clientecuit,clientecodigo:p.codigos?.[0]||null,declara_organica:organica,momento_cliente:ahora(),productor_revision_manual:!!p.manual,variedad:p.variedad}})}};

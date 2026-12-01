@@ -32,3 +32,12 @@ def test_sesion_organica_y_foto_de_patente():
     assert "Abrir sesión orgánica" in script and "Cerrar sesión orgánica" in script
     assert "se recibe como convencional" in script
     assert "Foto patente" in script and "/foto'" in script
+
+
+def test_los_errores_se_muestran_con_un_motivo_claro_y_no_como_objeto():
+    from fila_app.web import guardia
+
+    html = guardia("chimbas")
+    assert "function motivo(" in html
+    assert "textContent=(await" not in html and "avisar((await" not in html and "avisar(d.detail)" not in html
+    assert "no un mail" in html
