@@ -11,6 +11,10 @@ Cómo funciona:
    cuando hay opciones. Con todo completo se le manda el resumen con «Confirmar», «Corregir» y
    «Cancelar». Sólo lo confirmado se registra, con su nombre como quien lo hizo.
 5. Si parece un aviso de falla, se le pregunta; si dice que sí, va a la bandeja del Encargado.
+6. Si es una salida a taller («Bomba 3 sale a taller Pérez para cambio de sello»), se reconoce el
+   equipo, la bodega de la que sale, el taller y el motivo; se pregunta lo que falta y se le manda
+   el resumen para confirmar. Con «Confirmar» se arma el remito (o queda en la bandeja del
+   Encargado, según Parámetros). Nada sale sin la firma del Encargado.
 
 Los mensajes al empleado se guardan primero acá y después se escriben en la DMZ con una clave
 propia: si la DMZ no responde se vuelven a intentar, y nunca salen dos veces.
@@ -20,11 +24,10 @@ from __future__ import annotations
 
 import logging
 import re
-import unicodedata
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from threading import RLock
-from typing import Any
+from typing import Any, Protocol
 
 from ..domain.modelos import BODEGAS, Activo, EstadoActivo, RepuestoCambiado, normalizar_codigo
 from ..domain.preventivo import (
@@ -35,13 +38,16 @@ from ..domain.preventivo import (
     PasoResultado,
 )
 from ..domain.puertos import PuertaTrabajos, RepositorioTrabajos, TrabajoEntrante
+from . import salidas
 from .preventivo import GestionarPreventivo
+from .salidas import codigos_en_texto, normalizar
 from .servicios import ZONA_LOCAL, fecha_local
 
 _registro = logging.getLogger(__name__)
 
 CONFIRMAR, CORREGIR, CANCELAR = "Confirmar", "Corregir", "Cancelar"
-ES_TRABAJO, ES_FALLA = "Es un trabajo hecho", "Es una falla"
+ES_TRABAJO, ES_FALLA, ES_SALIDA = "Es un trabajo hecho", "Es una falla", "Es una salida a taller"
+SIN_CODIGO = "No tiene código"
 OTRO_TRABAJO = "Otro trabajo"
 MAXIMO_OPCIONES = 10  # lo que entra en una lista de WhatsApp
 MAXIMO_EQUIPOS_IA = 400  # equipos que se le pasan a la IA para que elija
@@ -55,7 +61,6 @@ PEDIR_EQUIPO = ("¿En qué equipo trabajaste? Mandá el código de la etiqueta (
                 "o una foto de la etiqueta.")
 ERROR_GENERAL = "No pudimos leer tu mensaje. Mandalo de nuevo, por favor."
 
-_CODIGO = re.compile(r"\b([A-Za-z]{2,5})[\s\-_.]?0*(\d{1,6})\b")
 _TODO_BIEN = re.compile(r"\b(todo (bien|ok|en orden|correcto)|sin novedad(es)?|sin problemas?|nada raro)\b",
                         re.IGNORECASE)
 _MINUTOS = re.compile(r"\b(\d{1,4})\s*(?:min|mins|minutos)\b", re.IGNORECASE)
@@ -74,13 +79,19 @@ LeerEtiqueta = Callable[[bytes], list[str]]
 AvisarFalla = Callable[[str, str, str, str, datetime], None]
 
 
+class RemitosDeSalida(Protocol):
+    """Lo que hace falta de los remitos para la salida a taller (GestionarRemitos)."""
+
+    def validar_items(self, items: list[dict[str, Any]]) -> None: ...
+
+    def items_de_datos(self, datos: dict[str, Any]) -> list[dict[str, Any]]: ...
+
+    def recibir_salida(self, mensaje_id: str, telefono: str, nombre: str, texto: str, recibido_en: datetime,
+                       datos: dict[str, Any], foto: bytes | None = None, foto_tipo: str = "") -> Any: ...
+
+
 def _ahora() -> datetime:
     return datetime.now(UTC)
-
-
-def normalizar(texto: str) -> str:
-    sin_tildes = unicodedata.normalize("NFKD", (texto or "").casefold())
-    return " ".join("".join(c for c in sin_tildes if not unicodedata.combining(c)).split())
 
 
 def _texto(valor: Any, maximo: int) -> str:
@@ -103,11 +114,6 @@ def _numero(valor: Any, minimo: float, maximo: float) -> float | None:
     except (TypeError, ValueError):
         return None
     return numero if minimo <= numero <= maximo else None  # NaN no pasa la comparación
-
-
-def codigos_en_texto(texto: str) -> list[str]:
-    """Códigos de equipo escritos en el texto («bom 1», «BOM-0001»), como los guarda la suite."""
-    return list(dict.fromkeys(f"{m.group(1).upper()}-{int(m.group(2)):04d}" for m in _CODIGO.finditer(texto or "")))
 
 
 def limpiar_interpretacion(cruda: dict[str, Any] | None) -> dict[str, Any]:
@@ -134,7 +140,7 @@ def limpiar_interpretacion(cruda: dict[str, Any] | None) -> dict[str, Any]:
     minutos = _numero(cruda.get("minutos"), 1, 10_000)
     codigo = _texto(cruda.get("codigo"), 20)
     return {
-        "intencion": intencion if intencion in {"registro", "falla", "otro"} else "registro",
+        "intencion": intencion if intencion in {"registro", "falla", "salida", "otro"} else "registro",
         "codigo": normalizar_codigo(codigo) if codigo else "",
         "equipo_texto": _texto(cruda.get("equipo_texto"), 120),
         "tarea_id": _texto(cruda.get("tarea_id"), 64),
@@ -145,6 +151,8 @@ def limpiar_interpretacion(cruda: dict[str, Any] | None) -> dict[str, Any]:
         "minutos": int(minutos) if minutos else None,
         "horas": _numero(cruda.get("horas"), 0, 1e7 - 1),
         "observaciones": _texto(cruda.get("observaciones"), 1000),
+        "destino": _texto(cruda.get("destino"), 120),
+        "motivo": _texto(cruda.get("motivo"), 300),
     }
 
 
@@ -191,6 +199,7 @@ class TrabajosPorWhatsapp:
     def __init__(self, preventivo: GestionarPreventivo, repo: RepositorioTrabajos, puerta: PuertaTrabajos, *,
                  interpretar: Interpretar | None = None, transcribir: Transcribir | None = None,
                  leer_etiqueta: LeerEtiqueta | None = None, avisar_falla: AvisarFalla | None = None,
+                 remitos: RemitosDeSalida | None = None,
                  nombre_ia: str = "DEEPSEEK", nombre_transcripcion: str = "TRANSCRIPCION",
                  reloj: Callable[[], datetime] = _ahora) -> None:
         self.preventivo = preventivo
@@ -200,6 +209,7 @@ class TrabajosPorWhatsapp:
         self._transcribir = transcribir
         self._leer_etiqueta = leer_etiqueta
         self._avisar_falla = avisar_falla
+        self._remitos = remitos
         self._nombre_ia = nombre_ia
         self._nombre_transcripcion = nombre_transcripcion
         self._reloj = reloj
@@ -332,11 +342,25 @@ class TrabajosPorWhatsapp:
             "opciones": [], "mapa": {}, "estado": "esperando", "hecho_id": None, "salientes": [],
             "mensajes_ids": [entrante.id], "resumen": "", "actualizado_en": self._reloj(),
         }
+        self._guardar_foto(conversacion, entrante)
         if entrante.tipo == "foto" and not texto and not codigos:
+            self._soltar_foto(conversacion)
             self._preguntar(conversacion, "dato_equipo",
                             "No pudimos leer el código en la foto. " + PEDIR_EQUIPO)
             return
         self._interpretar_y_seguir(conversacion, entrante)
+
+    @staticmethod
+    def _guardar_foto(conversacion: dict[str, Any], entrante: TrabajoEntrante) -> None:
+        """La foto queda sólo mientras se conversa: si es una salida a taller va al remito; si no,
+        se descarta (ver _soltar_foto)."""
+        if entrante.tipo == "foto" and entrante.archivo:
+            conversacion["foto"], conversacion["foto_tipo"] = entrante.archivo, entrante.archivo_tipo
+
+    @staticmethod
+    def _soltar_foto(conversacion: dict[str, Any]) -> None:
+        conversacion.pop("foto", None)
+        conversacion.pop("foto_tipo", None)
 
     def _responder_suelto(self, entrante: TrabajoEntrante, texto: str) -> None:
         """Mensaje que no abre una conversación (por ejemplo, el audio que no se pudo escuchar)."""
@@ -408,9 +432,16 @@ class TrabajosPorWhatsapp:
         borrador = limpiar_interpretacion(cruda) if cruda is not None else interpretar_local(texto, catalogo)
         anterior = conversacion.get("borrador") or {}
         # Lo que ya eligió con los botones se mantiene si la corrección no dice otra cosa.
-        for clave in ("codigo_elegido", "tarea_elegida", "intencion_confirmada", "horas_dato"):
+        for clave in ("codigo_elegido", "tarea_elegida", "intencion_confirmada", "intencion_elegida", "horas_dato",
+                      "salida_codigos", "sin_codigo", "bodega_elegida", "destino_dato"):
             if anterior.get(clave):
                 borrador[clave] = anterior[clave]
+        if borrador.get("intencion_elegida"):
+            borrador["intencion"] = borrador["intencion_elegida"]
+        elif self._remitos is not None and (salidas.es_salida(texto) or borrador["intencion"] == "salida"):
+            borrador["intencion"] = "salida"
+        elif borrador["intencion"] == "salida":
+            borrador["intencion"] = "falla"  # sin remitos, la salida va a la bandeja como antes
         validos = {a.codigo for a in self._equipos()}
         candidatos = [c for c in conversacion.get("codigos_foto", []) + codigos_en_texto(texto) if c in validos]
         if borrador.get("codigo_elegido") in validos:
@@ -426,6 +457,14 @@ class TrabajosPorWhatsapp:
         """Pregunta lo que falta o manda el resumen para confirmar."""
         b = conversacion["borrador"]
         texto = "\n".join(conversacion["textos"])
+        if b.get("intencion") == "salida":
+            if not b.get("intencion_confirmada") and _HECHO.search(texto):
+                self._preguntar(conversacion, "intencion", "¿Es una salida a taller o un trabajo hecho?",
+                                {ES_SALIDA: "salida", ES_TRABAJO: "registro"})
+                return
+            self._seguir_salida(conversacion)
+            return
+        self._soltar_foto(conversacion)  # la foto de la etiqueta ya se leyó: no se guarda
         if b.get("intencion") == "falla" and not b.get("intencion_confirmada"):
             self._preguntar(conversacion, "intencion", "Parece un aviso de falla, no un trabajo hecho. ¿Qué es?",
                             {ES_TRABAJO: "registro", ES_FALLA: "falla"})
@@ -511,6 +550,129 @@ class TrabajosPorWhatsapp:
             texto += f"\nObservaciones: {b['observaciones']}"
         return texto
 
+    # --- Salida a taller ---------------------------------------------------------
+    def _menciones(self, texto: str) -> list[list[Activo]]:
+        return salidas.menciones_de_equipos(texto, self.activos.repo.tipos, self.activos.repo.activos)
+
+    def _seguir_salida(self, conversacion: dict[str, Any]) -> None:
+        """Qué sale, de qué bodega, a dónde y para qué: pregunta lo que falta o manda el resumen."""
+        assert self._remitos is not None
+        b = conversacion["borrador"]
+        textos = [t.removeprefix("Corrección: ") for t in conversacion["textos"]]
+        vigentes = {a.codigo: a for a in self._equipos()}
+        # 1) Qué sale: lo que nombra el último mensaje que nombra algo (la corrección manda); si no,
+        # la etiqueta de la foto o lo que reconoció la IA.
+        menciones = next((m for t in reversed(textos) if (m := self._menciones(t))), [])
+        if not menciones:
+            menciones = [[vigentes[c]] for c in dict.fromkeys(conversacion.get("codigos_foto", [])) if c in vigentes]
+        if not menciones and b.get("codigo") in vigentes:
+            menciones = [[vigentes[b["codigo"]]]]
+        codigos = [c for c in b.get("salida_codigos", []) if c in vigentes]
+        for mencion in menciones:
+            candidatos = [a.codigo for a in mencion]
+            if set(candidatos) & set(codigos):
+                continue
+            if len(mencion) == 1:
+                codigos.append(mencion[0].codigo)
+                continue
+            self._preguntar(conversacion, "equipo_salida", "¿Qué equipo sale?",
+                            {self._nombre_equipo(a): a.codigo for a in mencion[:MAXIMO_OPCIONES]})
+            return
+        herramienta = ""
+        if not codigos:
+            objeto = next((o for t in reversed(textos) if (o := salidas.objeto_de(t))), "")
+            buscado = objeto or b.get("equipo_texto") or ""
+            encontrados = self.buscar_equipos(buscado, conversacion.get("bodega")) if buscado else []
+            if not b.get("sin_codigo") and 0 < len(encontrados) < MAXIMO_OPCIONES:
+                opciones = {self._nombre_equipo(a): a.codigo for a in encontrados}
+                opciones[SIN_CODIGO] = SIN_CODIGO
+                self._preguntar(conversacion, "equipo_salida",
+                                "¿Qué equipo sale? Si es una herramienta sin etiqueta, tocá «No tiene código».",
+                                opciones)
+                return
+            herramienta = (objeto or b.get("equipo_texto") or (textos[0] if textos else ""))[:200] or "Ver la foto"
+        # 2) De qué bodega sale: la del sector del equipo.
+        bodegas = sorted({self._bodega(vigentes[c]) for c in codigos} - {""})
+        nombrada = next((x for t in reversed(textos) if (x := salidas.bodega_en_texto(t))), "")
+        bodega = b.get("bodega_elegida") if b.get("bodega_elegida") in BODEGAS else ""
+        if not bodega and len(bodegas) == 1:
+            bodega = bodegas[0]
+        elif not bodega and bodegas:
+            bodega = nombrada if nombrada in bodegas else ""
+        elif not bodega:
+            propia = conversacion.get("bodega")
+            bodega = nombrada or (propia if propia in BODEGAS else "")
+        if not bodega:
+            self._preguntar(conversacion, "bodega_salida", "¿De qué bodega sale?",
+                            {BODEGAS[x]: x for x in (bodegas or list(BODEGAS))})
+            return
+        # 3) A dónde va.
+        destino = (b.get("destino_dato") or next((d for t in reversed(textos) if (d := salidas.destino_de(t))), "")
+                   or salidas.formatear_destino(b.get("destino") or ""))
+        if not destino:
+            self._preguntar(conversacion, "dato_destino", "¿A qué taller o lugar va?")
+            return
+        # 4) Para qué: lo que sigue a «para…»; si no, lo que dijo.
+        motivo = (next((m for t in reversed(textos) if (m := salidas.motivo_de(t))), "") or b.get("motivo")
+                  or (textos[0] if textos else "") or "Salida a taller")[:300]
+        datos = {"codigos": codigos, "herramienta": herramienta, "bodega": bodega, "destino": destino,
+                 "motivo": motivo}
+        try:
+            self._remitos.validar_items(self._remitos.items_de_datos(datos))
+        except (ValueError, LookupError) as exc:
+            self._terminar_con_error(conversacion, f"No se puede armar la salida: {exc} "
+                                                   "Avisale al Encargado de Mantenimiento.", exc)
+            return
+        b["salida"] = datos
+        resumen = self._resumen_salida(datos)
+        conversacion["resumen"] = resumen
+        self._preguntar(conversacion, "confirmar", f"{resumen}. ¿Confirmás?",
+                        {CONFIRMAR: CONFIRMAR, CORREGIR: CORREGIR, CANCELAR: CANCELAR})
+
+    def _resumen_salida(self, datos: dict[str, Any]) -> str:
+        """«Salida a taller: BOM-0003 · Bomba de remontaje · sale de Chimbas (Fermentación) → Taller
+        Pérez · motivo: cambio de sello»."""
+        equipos = [self.activos.repo.activos[c] for c in datos["codigos"]]
+        partes = [f"{a.codigo} · {a.descripcion}" for a in equipos]
+        if datos.get("herramienta"):
+            partes.append(f"{datos['herramienta']} (sin código)")
+        lugar = BODEGAS.get(datos["bodega"], datos["bodega"])
+        sectores = {self.activos.repo.sectores[a.sector_id].nombre for a in equipos
+                    if a.sector_id in self.activos.repo.sectores}
+        if len(sectores) == 1:
+            lugar += f" ({sectores.pop()})"
+        return (f"Salida a taller: {' + '.join(partes)} · sale de {lugar} → {datos['destino']} · "
+                f"motivo: {datos['motivo']}")
+
+    def _guardar_salida(self, conversacion: dict[str, Any]) -> None:
+        assert self._remitos is not None
+        datos = conversacion["borrador"].get("salida") or {}
+        nombre = " ".join(conversacion["nombre"].split()).title()
+        texto = "\n".join(t.removeprefix("Corrección: ") for t in conversacion["textos"]) or "(audio sin texto)"
+        try:
+            remito = self._remitos.recibir_salida(
+                f"wa-{conversacion['id']}", conversacion["telefono"], nombre, texto, conversacion["recibido_en"],
+                datos, conversacion.get("foto"), conversacion.get("foto_tipo") or "")
+        except (ValueError, LookupError) as exc:
+            self._terminar_con_error(conversacion, f"No se pudo armar el remito: {exc} "
+                                                   "Mandá la salida de nuevo, corregida.", exc)
+            return
+        self._soltar_foto(conversacion)
+        if remito is not None:
+            conversacion.update(estado="remito", remito_numero=remito.numero)
+            self._mandar(conversacion, f"Listo, armamos el remito N.º {remito.numero}. "
+                                       "Falta la firma del Encargado.", None, [])
+        else:
+            conversacion["estado"] = "derivado"
+            self._mandar(conversacion, "Listo, se lo pasamos al Encargado de Mantenimiento para que arme el "
+                                       "remito. Sin su firma no sale.", None, [])
+
+    def _terminar_con_error(self, conversacion: dict[str, Any], texto: str, exc: Exception) -> None:
+        conversacion["estado"] = "error"
+        conversacion["error"] = str(exc)[:300]
+        self._soltar_foto(conversacion)
+        self._mandar(conversacion, texto, None, [])
+
     # --- Respuestas del empleado ------------------------------------------------
     def _responder(self, conversacion: dict[str, Any], texto: str, codigos: list[str],
                    entrante: TrabajoEntrante) -> None:
@@ -520,16 +682,29 @@ class TrabajosPorWhatsapp:
         b = conversacion.setdefault("borrador", {})
         if eleccion == CANCELAR:
             conversacion.update(estado="cancelado", pregunta=None)
+            self._soltar_foto(conversacion)
             self.repo.conversaciones[conversacion["id"]] = conversacion
             return
         if pregunta == "confirmar" and eleccion == CONFIRMAR:
-            self._guardar(conversacion)
+            if b.get("intencion") == "salida":
+                self._guardar_salida(conversacion)
+            else:
+                self._guardar(conversacion)
             return
         if pregunta == "intencion" and eleccion:
             if mapa[eleccion] == "falla":
                 self._derivar_falla(conversacion)
                 return
-            b.update(intencion="registro", intencion_confirmada=True)
+            b.update(intencion=mapa[eleccion], intencion_elegida=mapa[eleccion], intencion_confirmada=True)
+        elif pregunta == "equipo_salida" and eleccion:
+            if mapa[eleccion] == SIN_CODIGO:
+                b["sin_codigo"] = True
+            else:
+                b["salida_codigos"] = [*b.get("salida_codigos", []), mapa[eleccion]]
+        elif pregunta == "bodega_salida" and eleccion:
+            b["bodega_elegida"] = mapa[eleccion]
+        elif pregunta == "dato_destino" and salidas.formatear_destino(texto):
+            b["destino_dato"] = salidas.formatear_destino(texto)
         elif pregunta == "equipo" and eleccion:
             b.update(codigo=mapa[eleccion], codigo_elegido=mapa[eleccion])
         elif pregunta == "tarea" and eleccion:
@@ -547,8 +722,17 @@ class TrabajosPorWhatsapp:
             if texto:
                 conversacion["textos"].append(f"Corrección: {texto}")
             conversacion["codigos_foto"] = codigos + conversacion.get("codigos_foto", [])
+            self._guardar_foto(conversacion, entrante)
             if codigos:
                 b.pop("codigo_elegido", None)
+            # Lo que nombra la corrección reemplaza lo que se había elegido con los botones.
+            if codigos or self._menciones(texto):
+                b.pop("salida_codigos", None)
+                b.pop("sin_codigo", None)
+            if salidas.destino_de(texto):
+                b.pop("destino_dato", None)
+            if salidas.bodega_en_texto(texto):
+                b.pop("bodega_elegida", None)
             self._interpretar_y_seguir(conversacion, entrante)
             return
         self._seguir(conversacion)
@@ -574,6 +758,7 @@ class TrabajosPorWhatsapp:
             self._avisar_falla(f"wa-{conversacion['id']}", conversacion["telefono"], conversacion["nombre"],
                                texto[:1000], conversacion["recibido_en"])
         conversacion["estado"] = "derivado"
+        self._soltar_foto(conversacion)
         self._mandar(conversacion, "Listo, se lo pasamos al Encargado de Mantenimiento como aviso de falla.", None, [])
 
     def _guardar(self, conversacion: dict[str, Any]) -> None:
@@ -622,7 +807,8 @@ class TrabajosPorWhatsapp:
         filas = sorted(self.repo.conversaciones.values(), key=lambda c: c["recibido_en"], reverse=True)[:limite]
         return [{"id": c["id"], "nombre": c["nombre"], "recibido_en": c["recibido_en"], "origen": c["origen"],
                  "texto": "\n".join(c["textos"]), "estado": c["estado"], "pregunta": c.get("pregunta"),
-                 "resumen": c.get("resumen", ""), "hecho_id": c.get("hecho_id"), "error": c.get("error", "")}
+                 "resumen": c.get("resumen", ""), "hecho_id": c.get("hecho_id"), "error": c.get("error", ""),
+                 "remito_numero": c.get("remito_numero")}
                 for c in filas]
 
     def auditoria(self, limite: int = 200) -> list[dict[str, Any]]:

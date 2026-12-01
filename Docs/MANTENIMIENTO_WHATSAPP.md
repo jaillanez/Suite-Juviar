@@ -1,7 +1,8 @@
 # Mantenimiento por WhatsApp
 
 El personal de Mantenimiento cuenta por WhatsApp lo que hizo (con texto, audio o una foto de la
-etiqueta del equipo). Antes de guardarlo, el bot le muestra lo que entendió para que lo confirme.
+etiqueta del equipo) o avisa que algo sale a un taller. Antes de guardarlo (o de armar el
+remito), el bot le muestra lo que entendió para que lo confirme.
 Además, los lunes le llega lo que está vencido y lo que vence en la semana en su bodega.
 
 ## Quiénes
@@ -30,9 +31,17 @@ salida a taller.
    - **¿Qué equipo?** Con botones si hay varios parecidos («la bomba»), o pidiendo el código.
    - **¿Qué tarea?** Las tareas del plan de ese tipo de equipo y «Otro trabajo».
    - **¿Cuánto marca el horómetro?** Sólo en tareas que van por horas de uso.
-4. Si el mensaje parece un **aviso de falla** («la bomba pierde agua»), el bot pregunta si es una
-   falla o un trabajo hecho. Si es falla, va a la bandeja del Encargado (como los avisos de
-   salida a taller). Si no está claro para qué es un mensaje, el bot pregunta con botones:
+4. **Salida a taller**: «Bomba 3 sale a taller Pérez para cambio de sello» (con la foto, si
+   quiere). El bot contesta, por ejemplo: «Salida a taller: BOM-0003 · Bomba de remontaje · sale
+   de Chimbas (Fermentación) → Taller Pérez · motivo: cambio de sello. ¿Confirmás?», con
+   «Confirmar», «Corregir» y «Cancelar». Si falta algo pregunta qué equipo sale, de qué bodega o
+   a qué taller va. Con «Confirmar», según Parámetros → Remitos: en modo directo se arma el
+   borrador del remito («Listo, armamos el remito N.º X. Falta la firma del Encargado.»); en
+   modo revisión queda en «Mensajes de WhatsApp», ya identificado, para que el Encargado toque
+   «Armar remito». Cómo se reconoce el equipo, el destino y el motivo: `REMITOS_MANTENIMIENTO.md`.
+5. Si el mensaje parece un **aviso de falla** («la bomba pierde agua»), el bot pregunta si es una
+   falla o un trabajo hecho. Si es falla, va a la bandeja del Encargado («Mensajes de WhatsApp»
+   de los remitos). Si no está claro para qué es un mensaje, el bot pregunta con botones:
    «Trabajo hecho», «Falla o salida» o «Certificado o EPP».
 
 Lo confirmado aparece en Gestión → Equipos y activos → Preventivo → **Hechos**, con la marca
@@ -73,7 +82,9 @@ En Parámetros se ve si la IA y la transcripción están configuradas.
 
 - El audio se baja de WhatsApp, se pasa a texto y se borra: en la DMZ se borra apenas Gestión lo
   toma y en Gestión nunca se guarda. Queda sólo el texto. Lo mismo con la foto de la etiqueta:
-  se usa para leer el código en el servidor (no sale de la empresa) y se descarta.
+  se usa para leer el código en el servidor (no sale de la empresa) y se descarta. La foto de una
+  **salida a taller** se guarda mientras se conversa y, al confirmar, pasa al remito (o al
+  mensaje de la bandeja); si se cancela, se descarta.
 - A la IA (DeepSeek) va el texto del mensaje y la lista de equipos y tareas del plan; nada de
   datos personales. Al servicio de transcripción va sólo el audio.
 - Cada envío a un servicio externo queda anotado (`ENVIO_MENSAJE_MANTENIMIENTO_A_IA_EXTERNA_DEEPSEEK`,
@@ -86,7 +97,9 @@ En Parámetros se ve si la IA y la transcripción están configuradas.
 
 ## Cómo funciona por dentro
 
-- El bot (DMZ) decide a dónde va cada mensaje y lo deja en `fila.registro_mantenimiento`. Las
+- El bot (DMZ) decide a dónde va cada mensaje y lo deja en `fila.registro_mantenimiento`
+  (trabajo hecho y salida a taller; el aviso de falla sin salida sigue yendo a la bandeja de
+  remitos, `infra/041`). No hace falta ninguna migración nueva. Las
   respuestas («Confirmar», la corrección, el equipo elegido) quedan enganchadas al primer
   mensaje.
 - Gestión revisa cada 15 segundos: transcribe, lee la etiqueta, interpreta y escribe la respuesta

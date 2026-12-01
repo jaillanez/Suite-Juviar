@@ -62,7 +62,8 @@ def test_clasificar_mensajes_de_mantenimiento():
         ("hice el mantenimiento de la bomba 3", "text"): "trabajo",
         ("cambié la junta de la prensa", "text"): "trabajo",
         ("BOM-0003 sale a taller Pérez", "text"): "salida",
-        ("la bomba 2 pierde agua", "text"): "salida",
+        ("Bomba 3 sale a taller Pérez para cambio de sello", "text"): "salida",
+        ("la bomba 2 pierde agua", "text"): "falla",
         ("hola", "text"): "saludo",
         ("la bomba 2 pierde agua, le cambié la junta", "text"): "dudoso",
         ("BOM-0003", "text"): "dudoso",
@@ -200,11 +201,22 @@ def test_foto_de_la_etiqueta_con_texto(monkeypatch):
     assert bot.trabajos[0][:2] == ("foto", "hice la revisión semanal") and bot.trabajos[0][3] == "image/jpeg"
 
 
-def test_salida_a_taller_sigue_al_encargado(monkeypatch):
-    bot = Bot(Pendiente(1, TELEFONO, "BOM-0003 sale a taller Pérez para bobinar", 0))
+def test_salida_a_taller_queda_para_gestion_que_la_hace_confirmar(monkeypatch):
+    bot = Bot(Pendiente(1, TELEFONO, "Bomba 3 sale a taller Pérez para cambio de sello", 0))
     salida = _procesar(monkeypatch, bot, Salida())
-    assert bot.mantenimiento == ["BOM-0003 sale a taller Pérez para bobinar"] and not bot.trabajos
-    assert "N.º 7" in salida.textos[0]
+    assert bot.trabajos == [("texto", "Bomba 3 sale a taller Pérez para cambio de sello", None, None, None)]
+    assert not bot.mantenimiento and salida.textos == [RECIBIDO_TRABAJO]
+
+
+def test_salida_a_taller_con_foto_lleva_la_foto(monkeypatch):
+    class SalidaFoto(Salida):
+        def descargar_media(self, media_id, maximo=3_000_000):
+            return JPG, "image/jpeg"
+
+    bot = Bot(Pendiente(1, TELEFONO, "Bomba 3 sale a taller Pérez para cambio de sello", 0, "image", "MEDIA.1",
+                        None, "image/jpeg"))
+    _procesar(monkeypatch, bot, SalidaFoto())
+    assert bot.trabajos == [("foto", "Bomba 3 sale a taller Pérez para cambio de sello", JPG, "image/jpeg", None)]
 
 
 def test_aviso_de_falla_sin_palabras_de_taller_tambien_va_al_encargado(monkeypatch):
@@ -253,6 +265,13 @@ def test_dudoso_que_era_una_falla_va_al_encargado(monkeypatch):
     bot = Bot(Pendiente(6, TELEFONO, "op:Falla o salida", 0), intencion=original)
     _procesar(monkeypatch, bot, Salida())
     assert bot.mantenimiento == ["BOM-0003"] and not bot.trabajos
+
+
+def test_dudoso_que_era_una_salida_a_taller_se_confirma_con_gestion(monkeypatch):
+    original = Pendiente(5, TELEFONO, "revisé la bomba 3 y sale a taller Pérez", 0)
+    bot = Bot(Pendiente(6, TELEFONO, "op:Falla o salida", 0), intencion=original)
+    _procesar(monkeypatch, bot, Salida())
+    assert bot.trabajos == [("texto", original.texto, None, None, None)] and not bot.mantenimiento
 
 
 def test_foto_dudosa_que_era_un_certificado(monkeypatch):

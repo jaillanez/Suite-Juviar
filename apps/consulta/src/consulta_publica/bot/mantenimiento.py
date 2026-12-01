@@ -8,7 +8,11 @@ equipo, qué tarea). Lo que la persona contesta vuelve a la DMZ enganchado a ese
 El bot no interpreta: sólo decide a dónde va cada mensaje.
   * Certificado o EPP (palabras de RRHH): sigue yendo a RRHH, como siempre.
   * Con una pregunta de Gestión abierta: es la respuesta.
-  * Salida a taller, remito o falla: el mensaje para el Encargado (infra/041), como siempre.
+  * Salida a taller o remito («Bomba 3 sale a taller Pérez para cambio de sello»): también queda
+    para Gestión, que reconoce el equipo, la bodega, el taller y el motivo, se lo muestra a la
+    persona para que lo confirme y recién ahí arma el remito (o lo deja en la bandeja del
+    Encargado, según Parámetros).
+  * Aviso de falla sin salida: el mensaje para el Encargado (infra/041), como siempre.
   * Trabajo hecho (palabras como «hice», «cambié», «todo bien», «40 minutos», o un audio): se
     registra para que Gestión lo interprete.
   * Si no está claro, pregunta con botones y retoma el mensaje con la respuesta.
@@ -107,7 +111,8 @@ def tipo_foto(contenido: bytes) -> str | None:
 
 
 def clasificar(pendiente) -> str:
-    """trabajo, salida (salida a taller, remito o falla: lo de siempre), saludo o dudoso."""
+    """trabajo, salida (a taller o remito: se confirma con Gestión), falla (al Encargado, como
+    siempre), saludo o dudoso."""
     texto = (pendiente.texto or "").strip()
     if es_audio(pendiente):
         return "trabajo"  # si era una falla, Gestión lo detecta y pregunta
@@ -115,7 +120,7 @@ def clasificar(pendiente) -> str:
     if salida and not trabajo:
         return "salida"
     if falla and not trabajo:
-        return "salida"
+        return "falla"
     if trabajo and not (salida or falla):
         return "trabajo"
     if not texto and not getattr(pendiente, "media_id", None):
@@ -223,7 +228,9 @@ def atender(bot, salida, pendiente, derivar: Derivar) -> Contestacion | None:
     clase = clasificar(pendiente)
     if clase == "trabajo":
         return registrar(bot, salida, pendiente)
-    if clase == "salida":  # salida a taller, remito o falla: el mensaje para el Encargado, como siempre
+    if clase == "salida":  # Gestión arma la salida a taller y la persona la confirma antes del remito
+        return registrar(bot, salida, pendiente)
+    if clase == "falla":  # aviso de falla: el mensaje para el Encargado, como siempre
         return Contestacion(*derivar("mantenimiento", pendiente))
     if clase == "dudoso":
         bot.guardar_pregunta_intencion(pendiente.telefono, pendiente.id)
@@ -239,6 +246,8 @@ def _retomar(bot, salida, pendiente, intencion: str, derivar: Derivar) -> Contes
     if intencion == TRABAJO:
         return registrar(bot, salida, original)
     if intencion == FALLA:
+        if _SALIDA.search(original.texto or "") and not es_audio(original):
+            return registrar(bot, salida, original)  # salida a taller: se confirma antes del remito
         return Contestacion(*derivar("mantenimiento", original))
     con_archivo = getattr(original, "tipo", "") in {"image", "document"} and not es_audio(original)
     return Contestacion(*derivar("certificado" if con_archivo else "epp", original))
