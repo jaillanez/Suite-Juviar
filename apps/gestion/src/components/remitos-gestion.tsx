@@ -13,7 +13,8 @@ type Remito = Record<string, unknown> & {
   con_foto: boolean; firma: { modo: "celular" | "papel"; por: string; en: string } | null; salio_en: string | null; salio_por: string;
   anulado_motivo: string; afuera: number; dias_afuera: number | null; demorado: boolean;
 };
-type Mensaje = Record<string, unknown> & { id: string; nombre: string; texto: string; recibido_en: string; con_foto: boolean; remito_id: string | null; remito_numero: number | null; descartado: boolean; pendiente: boolean };
+type Mensaje = Record<string, unknown> & { id: string; nombre: string; texto: string; recibido_en: string; con_foto: boolean; remito_id: string | null; remito_numero: number | null; descartado: boolean; pendiente: boolean; identificado: string };
+type Equipo = { codigo: string; descripcion: string; estado: string };
 type Sector = { id: string; nombre: string; bodega_nombre: string };
 type Parametros = { dias_maximos_fuera: number | null; modo_whatsapp: "revision" | "directo"; actualizado_por: string; actualizado_en: string | null };
 
@@ -23,14 +24,32 @@ const ESTADOS: Record<Remito["estado"], string> = { BORRADOR: "Falta firmar", AU
 const fecha = (v: string | null) => v ? new Date(v).toLocaleString("es-AR", { dateStyle: "short", timeStyle: "short" }) : "—";
 const mensaje = (x: unknown, defecto: string) => x instanceof Error ? x.message : defecto;
 const nuevoItem = (): Item => ({ descripcion: "", codigo: "", cantidad: 1, volvio_en: null, volvio_por: "" });
+/** Lo que falta para poder firmar (el servidor lo vuelve a controlar). */
+const faltantes = (r: Remito) => [!r.bodega && "bodega de la que sale", !r.destino.trim() && "destino", !r.motivo.trim() && "motivo"].filter(Boolean) as string[];
+
+/** Equipos que pueden salir, para elegirlos de una lista en los ítems (código · descripción). */
+function useEquipos() {
+  const [equipos, setEquipos] = useState<Equipo[]>([]);
+  useEffect(() => {
+    api<Equipo[]>("activos/equipos").then(l => setEquipos(l.filter(e => e.estado !== "DE_BAJA"))).catch(() => setEquipos([]));
+  }, []);
+  return equipos;
+}
 
 /** Equipos con código y herramientas cargadas a mano; de todo se controla que vuelva. */
 function EditorItems({ items, cambiar }: { items: Item[]; cambiar: (items: Item[]) => void }) {
+  const equipos = useEquipos();
   const poner = (i: number, cambio: Partial<Item>) => cambiar(items.map((x, j) => j === i ? { ...x, ...cambio } : x));
+  // Al elegir un equipo de la lista, la descripción pasa a ser la del equipo.
+  const ponerCodigo = (i: number, escrito: string) => {
+    const codigo = escrito.trim().toUpperCase(); const equipo = equipos.find(e => e.codigo === codigo);
+    poner(i, equipo ? { codigo, descripcion: equipo.descripcion } : { codigo });
+  };
   return <fieldset className="franjas"><legend>Qué sale</legend>
-    <p className="ayuda">Equipo con etiqueta: poné el código y la descripción se completa sola. Herramienta sin etiqueta: dejá el código vacío y describila.</p>
+    <p className="ayuda">Equipo con etiqueta: escribí el código o elegilo de la lista y la descripción se completa sola. Herramienta sin etiqueta: dejá el código vacío y describila.</p>
+    <datalist id="equipos-remito">{equipos.map(e => <option key={e.codigo} value={e.codigo}>{e.codigo} · {e.descripcion}</option>)}</datalist>
     {items.map((x, i) => <div key={i} className="item-remito">
-      <input aria-label="Código" placeholder="Código, ej. BOM-0001" maxLength={20} value={x.codigo ?? ""} onChange={e => poner(i, { codigo: e.target.value.toUpperCase() })} onBlur={e => poner(i, { codigo: normalizarCodigo(e.target.value) })} />
+      <input aria-label="Código" placeholder="Código o elegí de la lista" maxLength={20} list="equipos-remito" autoComplete="off" value={x.codigo ?? ""} onChange={e => ponerCodigo(i, e.target.value)} onBlur={e => ponerCodigo(i, normalizarCodigo(e.target.value))} />
       <input aria-label="Descripción" placeholder="Descripción, ej. Amoladora Bosch" maxLength={200} value={x.descripcion} onChange={e => poner(i, { descripcion: e.target.value })} />
       <input aria-label="Cantidad" type="number" min={1} max={999} value={x.cantidad} onChange={e => poner(i, { cantidad: Number(e.target.value) || 1 })} />
       <button type="button" aria-label="Quitar" title="Quitar" disabled={items.length === 1} onClick={() => cambiar(items.filter((_, j) => j !== i))}>✕</button>
@@ -82,8 +101,13 @@ function VentanaRemito({ id, sectores, puedeFirmar, cerrar, cambio }: { id: stri
         {remito.con_foto && <button onClick={() => void archivo("/foto")}>Ver foto</button>}
         {remito.estado === "BORRADOR" && <button onClick={() => setAccion("editar")}>Editar</button>}
         {puedeFirmar && (remito.estado === "BORRADOR" || remito.estado === "AUTORIZADO") && <button className="peligro" onClick={() => setAccion("anular")}>Anular</button>}
-        {puedeFirmar && remito.estado === "BORRADOR" && <button className="primario" onClick={() => { setFirma(""); setAccion("firmar"); }}>Firmar y autorizar</button>}
+        {puedeFirmar && remito.estado === "BORRADOR" && <button className="primario" onClick={() => { setFirma(""); setAccion(faltantes(remito).length ? "editar" : "firmar"); }}>Firmar y autorizar</button>}
       </div>
+      {remito.estado === "BORRADOR" && faltantes(remito).length > 0 && <div className="aviso-faltantes" role="alert">
+        <strong>Antes de firmar completá: {faltantes(remito).join(", ")}.</strong>
+        {remito.items.some(x => !x.codigo) && " Si lo que sale es un equipo con etiqueta, elegilo en el ítem sin código."}
+        <div className="acciones"><button onClick={() => setAccion("editar")}>Completar</button></div>
+      </div>}
       {remito.estado === "BORRADOR" && !puedeFirmar && <p className="ayuda">Lo tiene que firmar el Encargado de Mantenimiento; sin su firma la guardia no lo deja salir.</p>}
       <dl className="ficha">
         <div><dt>Motivo</dt><dd>{remito.motivo || "—"}</dd></div>
@@ -152,7 +176,7 @@ function BandejaWhatsapp({ abrirRemito }: { abrirRemito: (id: string) => void })
       <Tabla etiqueta="Mensajes de WhatsApp" filas={mensajes} columnas={[
         { clave: "recibido_en", titulo: "Llegó", valor: m => fecha(m.recibido_en) },
         { clave: "nombre", titulo: "De" },
-        { clave: "texto", titulo: "Texto", valor: m => m.texto || "—" },
+        { clave: "texto", titulo: "Texto", valor: m => <>{m.texto || "—"}{m.identificado && <><br /><small title="Lo confirmó la persona por WhatsApp">Confirmado: {m.identificado}</small></>}</> },
         { clave: "con_foto", titulo: "Foto", valor: m => m.con_foto ? <button onClick={() => void abrirArchivo(`activos/mensajes-whatsapp/${m.id}/foto`)}>Ver foto</button> : "—" },
         { clave: "pendiente", titulo: "Qué se hizo", valor: m => m.remito_id ? <button onClick={() => abrirRemito(m.remito_id!)}>Remito N.º {m.remito_numero}</button>
           : m.descartado ? "Descartado"

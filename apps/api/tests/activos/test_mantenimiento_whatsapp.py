@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from suite_juviar.modulos.activos.api.app import crear_router
+from suite_juviar.modulos.activos.application import salidas
 from suite_juviar.modulos.activos.application.preventivo import GestionarPreventivo
 from suite_juviar.modulos.activos.application.remitos import GestionarRemitos
 from suite_juviar.modulos.activos.application.servicios import GestionarActivos
@@ -132,7 +133,7 @@ def entorno(tmp_path):
 
     trabajos = TrabajosPorWhatsapp(preventivo, TrabajosSQLite(ruta), puerta, interpretar=interpretar,
                                    transcribir=transcribir, leer_etiqueta=lambda contenido: ["BOM-0001"],
-                                   avisar_falla=remitos.recibir_aviso, reloj=reloj)
+                                   avisar_falla=remitos.recibir_aviso, remitos=remitos, reloj=reloj)
     return {"activos": activos, "preventivo": preventivo, "trabajos": trabajos, "puerta": puerta, "ia": ia,
             "audios": audios, "bomba": bomba, "prensa": prensa, "semanal": semanal, "service": service,
             "remitos": remitos, "reloj": reloj, "ruta": ruta}
@@ -146,6 +147,45 @@ def _ia(**datos):
 
 def test_codigos_escritos_de_cualquier_forma():
     assert codigos_en_texto("hice la bom 1 y la BOM-0002, también pre3") == ["BOM-0001", "BOM-0002", "PRE-0003"]
+
+
+def test_destino_motivo_y_objeto_de_una_salida():
+    casos = {
+        "Bomba 3 sale a taller Pérez para cambio de sello": ("Taller Pérez", "cambio de sello", "Bomba 3"),
+        "La bomba 3 va al taller de Gómez a cambiar el sello": ("Taller de Gómez", "cambiar el sello", "Bomba 3"),
+        "Llevo la amoladora Bosch a Casa Pérez para arreglar": ("Casa Pérez", "arreglar", "Amoladora Bosch"),
+        "Amoladora Bosch sale a la metalúrgica gómez porque no anda": ("Metalúrgica Gómez", "no anda",
+                                                                       "Amoladora Bosch"),
+        "motor eléctrico 1 sale mañana a Bobinados San Juan, para rebobinar": ("Bobinados San Juan", "rebobinar",
+                                                                               "Motor eléctrico 1"),
+        "compresor 2 al taller": ("", "", "Compresor 2"),
+        "Se lleva la soldadora": ("", "", ""),
+    }
+    for texto, (destino, motivo, objeto) in casos.items():
+        assert (salidas.destino_de(texto), salidas.motivo_de(texto), salidas.objeto_de(texto)) == (
+            destino, motivo, objeto), texto
+    assert salidas.formatear_destino("al taller de gómez") == "Taller de Gómez"
+
+
+def test_equipos_por_codigo_o_por_tipo_y_numero(entorno):
+    activos = entorno["activos"]
+    lavalle = activos.guardar_sector("Sala de máquinas", "lavalle")
+    for nombre, prefijo in (("Compresores", "COM"), ("Motor eléctrico", "MOT"), ("Motor a explosión", "MEX")):
+        tipo = activos.guardar_tipo(nombre, prefijo)
+        activos.dar_de_alta(tipo.id, nombre, lavalle.id, "op")
+        activos.dar_de_alta(tipo.id, nombre, lavalle.id, "op")
+
+    def codigos(texto):
+        return [[a.codigo for a in m] for m in
+                salidas.menciones_de_equipos(texto, activos.repo.tipos, activos.repo.activos)]
+
+    for texto in ("bomba 2", "la bomba 2", "Bombas 2", "bom 2", "BOM-2", "BOM-0002", "bom2", "la bomba nro 2"):
+        assert codigos(texto) == [["BOM-0002"]], texto
+    assert codigos("compresor 2") == [["COM-0002"]] and codigos("compresores 1") == [["COM-0001"]]
+    assert codigos("motor eléctrico 1") == [["MOT-0001"]] and codigos("motores electricos 2") == [["MOT-0002"]]
+    assert codigos("motor 1") == [["MEX-0001", "MOT-0001"]]  # dos candidatos: se pregunta
+    assert codigos("bomba 9") == [] and codigos("taller 2") == [] and codigos("40 minutos") == []
+    assert codigos("bom 1 y la prensa 1") == [["BOM-0001"], ["PRE-0001"]]
 
 
 def test_la_salida_de_la_ia_se_limpia_con_lista_blanca_y_rangos():
@@ -378,6 +418,163 @@ def test_foto_ilegible_pide_el_codigo(entorno):
     puerta.llega("", tipo="foto", archivo=b"\xff\xd8\xff" + b"0" * 2000, archivo_tipo="image/jpeg")
     t.sincronizar()
     assert puerta.ultimo[3] == "dato" and "No pudimos leer el código" in puerta.ultimo[2]
+
+
+# --- Salida a taller -------------------------------------------------------------------------------
+
+FOTO = b"\xff\xd8\xff" + b"0" * 2000
+EXACTO = "Bomba 3 sale a taller Pérez para cambio de sello"
+RESUMEN = ("Salida a taller: BOM-0003 · Bomba de remontaje · sale de Chimbas (Fermentación) → Taller Pérez · "
+           "motivo: cambio de sello. ¿Confirmás?")
+
+
+def _bomba_de_remontaje(entorno):
+    activos = entorno["activos"]
+    bombas = next(t for t in activos.repo.tipos.values() if t.prefijo == "BOM")
+    fermentacion = activos.guardar_sector("Fermentación", "chimbas")
+    return activos.dar_de_alta(bombas.id, "Bomba de remontaje", fermentacion.id, "op")
+
+
+def test_salida_a_taller_se_confirma_y_queda_identificada_para_el_encargado(entorno):
+    t, puerta, remitos = entorno["trabajos"], entorno["puerta"], entorno["remitos"]
+    assert _bomba_de_remontaje(entorno).codigo == "BOM-0003"
+    primero = puerta.llega(EXACTO, tipo="foto", archivo=FOTO, archivo_tipo="image/jpeg")
+    t.sincronizar()
+    _, _, texto, pregunta, opciones = puerta.ultimo
+    assert texto == RESUMEN and pregunta == "confirmar" and opciones == ["Confirmar", "Corregir", "Cancelar"]
+    assert remitos.mensajes() == [] and remitos.listar() == []  # nada se arma antes de confirmar
+    puerta.llega("Confirmar", responde_a=primero)
+    t.sincronizar()
+    assert "se lo pasamos al Encargado" in puerta.ultimo[2] and puerta.ultimo[3] is None
+    # Modo revisión (el de siempre): queda en «Mensajes de WhatsApp», ya identificado.
+    (mensaje,) = remitos.mensajes()
+    assert mensaje["pendiente"] and mensaje["con_foto"] and mensaje["texto"] == EXACTO
+    assert mensaje["identificado"] == "BOM-0003 · Chimbas → Taller Pérez"
+    armado = remitos.armar_desde_mensaje(mensaje["id"], "encargado")
+    assert [(i.codigo, i.descripcion) for i in armado.items] == [("BOM-0003", "Bomba de remontaje")]
+    assert (armado.bodega, armado.destino, armado.motivo) == ("chimbas", "Taller Pérez", "cambio de sello")
+    assert armado.foto == FOTO and armado.origen == "whatsapp"
+    armado.validar_completo()
+    assert "foto" not in t.repo.conversaciones[primero]  # la foto quedó en el remito, no en la conversación
+
+
+def test_salida_a_taller_en_modo_directo_arma_el_borrador_al_confirmar(entorno):
+    t, puerta, remitos = entorno["trabajos"], entorno["puerta"], entorno["remitos"]
+    _bomba_de_remontaje(entorno)
+    remitos.guardar_parametros(None, "directo", "admin")
+    primero = puerta.llega(EXACTO, tipo="foto", archivo=FOTO, archivo_tipo="image/jpeg")
+    t.sincronizar()
+    assert puerta.ultimo[2] == RESUMEN and remitos.listar() == []
+    puerta.llega("Confirmar", responde_a=primero)
+    t.sincronizar()
+    (remito,) = remitos.listar()
+    assert puerta.ultimo[2] == f"Listo, armamos el remito N.º {remito['numero']}. Falta la firma del Encargado."
+    assert remito["estado"] == "BORRADOR" and remito["bodega"] == "chimbas" and remito["destino"] == "Taller Pérez"
+    assert remito["motivo"] == "cambio de sello" and remito["con_foto"]
+    assert [i["codigo"] for i in remito["items"]] == ["BOM-0003"]
+    assert remitos.mensajes()[0]["remito_numero"] == remito["numero"]
+    assert t.listar()[0]["estado"] == "remito" and t.listar()[0]["remito_numero"] == remito["numero"]
+
+
+def test_salida_cancelada_no_arma_nada(entorno):
+    t, puerta, remitos = entorno["trabajos"], entorno["puerta"], entorno["remitos"]
+    _bomba_de_remontaje(entorno)
+    primero = puerta.llega(EXACTO, tipo="foto", archivo=FOTO, archivo_tipo="image/jpeg")
+    t.sincronizar()
+    puerta.llega("Cancelar", responde_a=primero)
+    t.sincronizar()
+    assert remitos.mensajes() == [] and remitos.listar() == []
+    assert t.listar()[0]["estado"] == "cancelado" and "foto" not in t.repo.conversaciones[primero]
+
+
+def test_salida_con_varios_candidatos_pregunta_el_equipo(entorno):
+    t, puerta, activos = entorno["trabajos"], entorno["puerta"], entorno["activos"]
+    lavalle = activos.guardar_sector("Sala de máquinas", "lavalle")
+    for nombre, prefijo in (("Motor eléctrico", "MOT"), ("Motor a explosión", "MEX")):
+        tipo = activos.guardar_tipo(nombre, prefijo)
+        activos.dar_de_alta(tipo.id, nombre, lavalle.id, "op")
+    primero = puerta.llega("el motor 1 sale al taller de Gómez para rebobinar")
+    t.sincronizar()
+    _, _, texto, pregunta, opciones = puerta.ultimo
+    assert texto == "¿Qué equipo sale?" and pregunta == "elegir"
+    assert opciones == ["MEX-0001 · Motor a explosión", "MOT-0001 · Motor eléctrico"]
+    puerta.llega("MOT-0001 · Motor eléctrico", responde_a=primero)
+    t.sincronizar()
+    assert puerta.ultimo[2] == ("Salida a taller: MOT-0001 · Motor eléctrico · sale de Lavalle (Sala de máquinas) "
+                                "→ Taller de Gómez · motivo: rebobinar. ¿Confirmás?")
+    # El nombre completo del tipo no deja dudas: «motor eléctrico 1» es MOT-0001.
+    otro = puerta.llega("motor eléctrico 1 sale a taller Gómez")
+    t.sincronizar()
+    assert puerta.ultimo[0] == otro and "MOT-0001 · Motor eléctrico" in puerta.ultimo[2]
+
+
+def test_salida_de_equipos_de_dos_bodegas_pregunta_de_cual_sale(entorno):
+    t, puerta, activos = entorno["trabajos"], entorno["puerta"], entorno["activos"]
+    lavalle = activos.guardar_sector("Sala de máquinas", "lavalle")
+    compresores = activos.guardar_tipo("Compresores", "COM")
+    activos.dar_de_alta(compresores.id, "Compresor de aire", lavalle.id, "op")
+    primero = puerta.llega("bom 1 y el compresor 1 salen a taller Gómez")
+    t.sincronizar()
+    _, _, texto, pregunta, opciones = puerta.ultimo
+    assert texto == "¿De qué bodega sale?" and pregunta == "elegir" and opciones == ["Chimbas", "Lavalle"]
+    puerta.llega("Lavalle", responde_a=primero)
+    t.sincronizar()
+    assert puerta.ultimo[2].startswith("Salida a taller: BOM-0001 · Bomba centrífuga + COM-0001 · Compresor de "
+                                       "aire · sale de Lavalle → Taller Gómez")
+
+
+def test_salida_sin_destino_pregunta_a_donde_va(entorno):
+    t, puerta = entorno["trabajos"], entorno["puerta"]
+    primero = puerta.llega("la bom 1 sale al taller")
+    t.sincronizar()
+    assert puerta.ultimo[2] == "¿A qué taller o lugar va?" and puerta.ultimo[3] == "dato"
+    puerta.llega("al taller de Gómez", responde_a=primero)
+    t.sincronizar()
+    assert "→ Taller de Gómez · motivo: la bom 1 sale al taller. ¿Confirmás?" in puerta.ultimo[2]
+
+
+def test_herramienta_sin_codigo_tambien_se_confirma(entorno):
+    t, puerta, remitos = entorno["trabajos"], entorno["puerta"], entorno["remitos"]
+    remitos.guardar_parametros(None, "directo", "admin")
+    primero = puerta.llega("La amoladora Bosch sale a taller Gómez para cambiar carbones")
+    t.sincronizar()
+    assert puerta.ultimo[2] == ("Salida a taller: Amoladora Bosch (sin código) · sale de Chimbas → Taller Gómez · "
+                                "motivo: cambiar carbones. ¿Confirmás?")
+    puerta.llega("Confirmar", responde_a=primero)
+    t.sincronizar()
+    (remito,) = remitos.listar()
+    assert [(i["codigo"], i["descripcion"]) for i in remito["items"]] == [(None, "Amoladora Bosch")]
+
+
+def test_salida_por_descripcion_ofrece_el_equipo_o_sin_codigo(entorno):
+    t, puerta = entorno["trabajos"], entorno["puerta"]
+    primero = puerta.llega("La bomba de trasiego sale a taller Gómez")
+    t.sincronizar()
+    _, _, texto, _, opciones = puerta.ultimo
+    assert texto.startswith("¿Qué equipo sale?")
+    assert opciones == ["BOM-0002 · Bomba de trasiego", "No tiene código"]
+    puerta.llega("BOM-0002 · Bomba de trasiego", responde_a=primero)
+    t.sincronizar()
+    assert puerta.ultimo[2].startswith("Salida a taller: BOM-0002 · Bomba de trasiego · sale de Chimbas (Molienda)")
+
+
+def test_salida_que_tambien_parece_trabajo_hecho_pregunta_que_es(entorno):
+    t, puerta = entorno["trabajos"], entorno["puerta"]
+    primero = puerta.llega("revisé la bom 1 y sale a taller Gómez para cambio de sello")
+    t.sincronizar()
+    assert puerta.ultimo[4] == ["Es una salida a taller", "Es un trabajo hecho"]
+    puerta.llega("Es una salida a taller", responde_a=primero)
+    t.sincronizar()
+    assert puerta.ultimo[2].startswith("Salida a taller: BOM-0001 · Bomba centrífuga")
+
+
+def test_salida_de_un_equipo_que_ya_esta_en_un_remito_avisa(entorno):
+    t, puerta, remitos = entorno["trabajos"], entorno["puerta"], entorno["remitos"]
+    remitos.crear("chimbas", "Taller X", "x", [{"codigo": "BOM-0001"}], "enc")
+    puerta.llega("bom 1 sale a taller Gómez")
+    t.sincronizar()
+    assert "BOM-0001 ya está en el remito N.º 1" in puerta.ultimo[2] and puerta.ultimo[3] is None
+    assert t.listar()[0]["estado"] == "error"
 
 
 # --- Robustez -----------------------------------------------------------------------------------

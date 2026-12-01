@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Callable
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
@@ -23,10 +22,10 @@ from ..domain.remitos import (
     ParametrosRemitos,
     Remito,
 )
+from . import salidas
 from .servicios import GestionarActivos
 
 _registro = logging.getLogger(__name__)
-_CODIGO = re.compile(r"\b([A-Z]{2,5}-\d{1,6})\b")
 _ABIERTOS = {EstadoRemito.BORRADOR, EstadoRemito.AUTORIZADO, EstadoRemito.AFUERA}
 
 
@@ -246,19 +245,67 @@ class GestionarRemitos:
             if mensaje_id not in self.repo.mensajes:
                 self._incorporar(MensajeWhatsapp(mensaje_id, telefono, nombre, texto[:1000], recibido_en))
 
-    def _remito_desde(self, mensaje: MensajeWhatsapp, actor: str) -> Remito:
-        texto = mensaje.texto.strip()
-        items: list[dict[str, Any]] = []
-        for codigo in dict.fromkeys(_CODIGO.findall(texto.upper())):
+    def datos_de_texto(self, texto: str) -> dict[str, Any]:
+        """Lo que se reconoce en el texto: equipos (sin dudas y que pueden salir), bodega, destino y motivo.
+        Un equipo con varios candidatos queda como ítem sin código: el Encargado lo elige al editar."""
+        texto = texto.strip()
+        codigos = []
+        for mencion in salidas.menciones_de_equipos(texto, self.activos.repo.tipos, self.activos.repo.activos):
+            if len(mencion) != 1:
+                continue
             try:
-                self._items([{"codigo": codigo}], None)
+                self._items([{"codigo": mencion[0].codigo}], None)
             except (ValueError, LookupError):
                 continue
-            items.append({"codigo": codigo})
-        if not items:
-            items = [{"descripcion": texto[:200] or "Ver la foto"}]
-        bodega = next((clave for clave, nombre in BODEGAS.items() if nombre.casefold() in texto.casefold()), "")
-        return self.crear(bodega, "", texto[:300], items, actor, "whatsapp", mensaje.foto, mensaje.foto_tipo)
+            codigos.append(mencion[0].codigo)
+        bodegas = {self._bodega_de(c) for c in codigos} - {""}
+        return {
+            "codigos": codigos,
+            "herramienta": "" if codigos else (salidas.objeto_de(texto) or texto[:200] or "Ver la foto"),
+            "bodega": bodegas.pop() if len(bodegas) == 1 else ("" if bodegas else salidas.bodega_en_texto(texto)),
+            "destino": salidas.destino_de(texto),
+            "motivo": salidas.motivo_de(texto) or texto[:300],
+        }
+
+    def _bodega_de(self, codigo: str) -> str:
+        activo = self.activos.repo.activos.get(codigo)
+        sector = self.activos.repo.sectores.get(activo.sector_id) if activo else None
+        return sector.bodega if sector else ""
+
+    @staticmethod
+    def items_de_datos(datos: dict[str, Any]) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = [{"codigo": c} for c in datos.get("codigos") or []]
+        if datos.get("herramienta"):
+            items.append({"descripcion": str(datos["herramienta"])[:200]})
+        return items or [{"descripcion": "Ver la foto"}]
+
+    def validar_items(self, items: list[dict[str, Any]]) -> None:
+        """Que los equipos puedan salir (no están dados de baja, en un taller ni en otro remito)."""
+        self._items(items, None)
+
+    def _remito_desde(self, mensaje: MensajeWhatsapp, actor: str) -> Remito:
+        datos = mensaje.datos or self.datos_de_texto(mensaje.texto)
+        bodega = datos.get("bodega") if datos.get("bodega") in BODEGAS else ""
+        return self.crear(bodega or "", datos.get("destino") or "", datos.get("motivo") or mensaje.texto[:300],
+                          self.items_de_datos(datos), actor, "whatsapp", mensaje.foto, mensaje.foto_tipo)
+
+    def recibir_salida(self, mensaje_id: str, telefono: str, nombre: str, texto: str, recibido_en: datetime,
+                       datos: dict[str, Any], foto: bytes | None = None, foto_tipo: str = "") -> Remito | None:
+        """Salida a taller que la persona de Mantenimiento confirmó por WhatsApp. En modo directo se
+        arma el borrador; en revisión queda en la bandeja, ya identificada, para «Armar remito»."""
+        with self._bloqueo:
+            existente = self.repo.mensajes.get(mensaje_id)
+            if existente is not None:
+                return self.repo.remitos.get(existente.remito_id or "")
+            self.validar_items(self.items_de_datos(datos))
+            mensaje = MensajeWhatsapp(mensaje_id, telefono, nombre, texto[:1000], recibido_en, foto,
+                                      foto_tipo if foto else "", datos=dict(datos))
+            remito = None
+            if self.parametros().modo_whatsapp is ModoWhatsapp.DIRECTO:
+                remito = self._remito_desde(mensaje, f"whatsapp:{nombre}")
+                mensaje = replace(mensaje, remito_id=remito.id)
+            self.repo.mensajes[mensaje.id] = mensaje
+            return remito
 
     def mensajes(self) -> list[dict[str, Any]]:
         return [self._vista_mensaje(m) for m in sorted(self.repo.mensajes.values(), key=lambda m: m.recibido_en,
@@ -268,8 +315,14 @@ class GestionarRemitos:
         remito = self.repo.remitos.get(m.remito_id or "")
         return {"id": m.id, "nombre": m.nombre, "texto": m.texto, "recibido_en": m.recibido_en,
                 "con_foto": m.foto is not None, "remito_id": m.remito_id,
+                "identificado": self._identificado(m.datos) if m.datos else "",
                 "remito_numero": remito.numero if remito else None,
                 "descartado": bool(m.descartado_por), "pendiente": not m.remito_id and not m.descartado_por}
+
+    def _identificado(self, datos: dict[str, Any]) -> str:
+        """«BOM-0003 · Chimbas → Taller Pérez»: lo que la persona ya confirmó por WhatsApp."""
+        que = ", ".join([*(datos.get("codigos") or []), *([datos["herramienta"]] if datos.get("herramienta") else [])])
+        return f"{que} · {BODEGAS.get(datos.get('bodega') or '', 'sin bodega')} → {datos.get('destino') or 'sin destino'}"
 
     def obtener_mensaje(self, mensaje_id: str) -> MensajeWhatsapp:
         try:

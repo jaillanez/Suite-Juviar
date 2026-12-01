@@ -17,8 +17,9 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from typing import Any
 
-from .modelos import BODEGAS
+from .modelos import BODEGAS, estado_guardado, leer_estado_guardado
 
 _TELEFONO = re.compile(r"^\d{8,20}$")
 FIRMA_MAXIMA = 300_000  # bytes de la imagen PNG de la firma
@@ -158,6 +159,12 @@ class MensajeWhatsapp:
     foto_tipo: str = ""
     remito_id: str | None = None
     descartado_por: str = ""
+    # Lo que ya se reconoció y la persona confirmó por WhatsApp (salida a taller): codigos,
+    # herramienta, bodega, destino y motivo. Con esto «Armar remito» sale completo.
+    datos: dict[str, Any] | None = None
+
+    __getstate__ = estado_guardado
+    __setstate__ = leer_estado_guardado
 
     def __post_init__(self) -> None:
         if not _TELEFONO.match(self.telefono):

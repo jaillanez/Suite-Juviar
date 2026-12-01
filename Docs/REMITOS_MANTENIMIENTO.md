@@ -25,19 +25,63 @@ Un remito se puede anular mientras no salió; anulado, la guardia ya no lo deja 
 ## WhatsApp
 
 El personal cargado en «Personal en el bot» manda una foto con un texto (por ejemplo
-«BOM-0003 sale a Taller Pérez»). Si el mensaje habla de salida, taller, mantenimiento o remito,
-el bot lo registra y responde con un número. Una foto sin ninguna palabra ya no entra sola: el bot
-pide que diga si es para Mantenimiento, un certificado médico o un pedido de EPP
-(ver `RRHH_WHATSAPP.md`). En Gestión aparece en
-«Mensajes de WhatsApp». Según Parámetros:
+«Bomba 3 sale a taller Pérez para cambio de sello»). Una foto sin ninguna palabra no entra sola:
+el bot pide que diga si es para Mantenimiento, un certificado médico o un pedido de EPP
+(ver `RRHH_WHATSAPP.md`).
 
-- **Para revisar**: el Encargado arma el remito desde el mensaje o lo descarta.
-- **Directo**: el remito se arma solo como borrador (códigos y bodega que aparezcan en el
-  texto, más la foto) y el Encargado lo completa y firma.
+### Qué se reconoce del texto
 
-En los dos casos nada sale sin la firma. La foto se baja por Chattigo con el mismo esquema que
-Meta (`GET /{version}/{media_id}` y luego el archivo): hay que confirmarlo cuando estén las
-credenciales.
+- **El equipo**: por el código escrito de cualquier forma («BOM-0003», «BOM-3», «bom 3») o por
+  el tipo y el número («bomba 3», «la bomba n.º 3», «compresor 2», «motor eléctrico 1»). El tipo
+  se busca por su nombre en singular o plural, sin importar tildes ni mayúsculas, y el número se
+  convierte en el código con el prefijo del tipo (tipo «Bombas», prefijo BOM → BOM-0003). Sólo
+  cuentan los equipos cargados que no están dados de baja. Si sólo coincide la primera palabra
+  del tipo y hay más de un tipo así («motor 1» con «Motor eléctrico» y «Motor a explosión»), hay
+  varios candidatos: por WhatsApp se pregunta; en Gestión queda como ítem «Sin código» para
+  elegirlo al editar.
+- **La bodega**: la del sector del equipo. Si no hay equipo, la que nombre el texto.
+- **El destino**: «a taller Pérez» → «Taller Pérez»; «al taller de Gómez» → «Taller de Gómez»;
+  «a Metalúrgica Gómez para…» → «Metalúrgica Gómez».
+- **El motivo**: lo que sigue a «para», «por» o «a cambiar…» («cambio de sello»); si no lo dice,
+  el texto entero.
+- Una herramienta sin código («amoladora Bosch») va como ítem sin código, con su nombre.
+
+### Personal de Mantenimiento: se confirma antes de armar el remito
+
+Quien está marcado como Mantenimiento en «Personal en el bot» recibe primero lo que se entendió,
+con los botones «Confirmar», «Corregir» y «Cancelar»:
+
+> Salida a taller: BOM-0003 · Bomba de remontaje · sale de Chimbas (Fermentación) → Taller Pérez
+> · motivo: cambio de sello. ¿Confirmás?
+
+Si falta algo, el bot pregunta: «¿Qué equipo sale?» (con botones si hay varios candidatos, o
+«No tiene código» si es una herramienta), «¿De qué bodega sale?» (si los equipos son de
+bodegas distintas) o «¿A qué taller o lugar va?». Si el equipo no puede salir (ya está en un
+taller o en otro remito abierto) se le avisa y no se arma nada. Con «Confirmar», según
+Parámetros:
+
+- **Para revisar**: queda en «Mensajes de WhatsApp» con lo confirmado a la vista («Confirmado:
+  BOM-0003 · Chimbas → Taller Pérez»). El Encargado toca «Armar remito» y sale completo.
+- **Directo**: se arma el borrador con el equipo, la bodega, el destino, el motivo y la foto, y
+  la persona recibe «Listo, armamos el remito N.º X. Falta la firma del Encargado.»
+
+Detalle del circuito en `MANTENIMIENTO_WHATSAPP.md`.
+
+### El resto del personal y los mensajes viejos
+
+Si el mensaje habla de salida, taller, mantenimiento o remito, el bot lo registra y responde con
+un número; en Gestión aparece en «Mensajes de WhatsApp». Al tocar «Armar remito» (o solo, en
+modo directo) se aplica el mismo reconocimiento de arriba, así el borrador ya sale con el
+equipo, la bodega, el destino y el motivo cuando el texto los dice.
+
+En todos los casos nada sale sin la firma del Encargado.
+
+### Si al remito le falta algo
+
+En la pantalla del remito, si falta la bodega, el destino o el motivo aparece arriba «Antes de
+firmar completá: …» con el botón «Completar», que abre «Editar». «Firmar y autorizar» también
+lleva ahí mientras falte algo. En «Editar», el código de cada ítem se puede elegir de la lista de
+equipos (código · descripción): al elegirlo, la descripción pasa a ser la del equipo.
 
 ## Parámetros
 

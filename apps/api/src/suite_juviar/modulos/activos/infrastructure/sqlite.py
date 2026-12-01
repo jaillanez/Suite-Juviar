@@ -54,8 +54,8 @@ class RemitosSQLite:
 
 
 class TrabajosSQLite:
-    """Conversaciones del trabajo hecho por WhatsApp (sin audios ni fotos) y la auditoría de lo que
-    salió hacia servicios externos (IA y transcripción)."""
+    """Conversaciones del trabajo hecho por WhatsApp (sin audios; la foto de una salida a taller sólo
+    mientras se conversa) y la auditoría de lo que salió hacia servicios externos (IA y transcripción)."""
 
     def __init__(self, ruta: str | Path) -> None:
         base = BaseColeccionesSQLite(ruta)

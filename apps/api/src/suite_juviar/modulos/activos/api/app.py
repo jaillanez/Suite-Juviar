@@ -241,7 +241,7 @@ def crear_router(
         transcribir=(transcripcion.transcribir if transcripcion.disponible() else None)
         if transcribir is _DEL_ENTORNO else transcribir,
         leer_etiqueta=etiqueta.leer if leer_etiqueta is _DEL_ENTORNO else leer_etiqueta,
-        avisar_falla=remitos.recibir_aviso)
+        avisar_falla=remitos.recibir_aviso, remitos=remitos)
     if sincronizar_cada:
         _iniciar_sincronizacion(remitos, sincronizar_cada)
         # El empleado espera la respuesta con el celular en la mano: se revisa más seguido.

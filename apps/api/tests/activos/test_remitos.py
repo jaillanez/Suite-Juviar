@@ -148,7 +148,7 @@ def test_anular_antes_de_salir_avisa_a_la_guardia_y_despues_no_se_puede():
 
 def test_whatsapp_en_revision_queda_en_la_bandeja_y_directo_arma_el_borrador():
     c, puerta, _, _ = cliente()
-    puerta.entrantes = [MensajeEntrante("1", "5492644000001", "Pedro", "Sale BOM-0001 a taller de Chimbas",
+    puerta.entrantes = [MensajeEntrante("1", "5492644000001", "Pedro", "Sale BOM-0001 de Chimbas",
                                         datetime.now(UTC), b"\xff\xd8" + b"0" * 2000, "image/jpeg")]
     mensajes = c.get("/activos/mensajes-whatsapp").json()
     assert mensajes[0]["pendiente"] and mensajes[0]["con_foto"] and puerta.entrantes == []
@@ -164,6 +164,55 @@ def test_whatsapp_en_revision_queda_en_la_bandeja_y_directo_arma_el_borrador():
     c.get("/activos/mensajes-whatsapp")
     directos = [x for x in c.get("/activos/remitos").json() if x["origen"] == "whatsapp"]
     assert len(directos) == 2 and directos[0]["items"][0]["descripcion"] == "Se lleva la soldadora"
+
+
+def _bombas(c, sector):
+    tipo = next(t for t in c.get("/activos/tipos").json() if t["prefijo"] == "BOM")
+    fermentacion = c.post("/activos/sectores", json={"nombre": "Fermentación", "bodega": "chimbas"}).json()
+    c.post("/activos/equipos", json={"tipo_id": tipo["id"], "descripcion": "Bomba de trasiego 2",
+                                     "sector_id": sector["id"]})
+    return c.post("/activos/equipos", json={"tipo_id": tipo["id"], "descripcion": "Bomba de remontaje",
+                                            "sector_id": fermentacion["id"]}).json()
+
+
+def test_armar_remito_reconoce_el_equipo_por_su_tipo_y_numero_el_destino_y_el_motivo():
+    c, puerta, _, sector = cliente()
+    assert _bombas(c, sector)["codigo"] == "BOM-0003"
+    puerta.entrantes = [MensajeEntrante("1", "5492644000001", "Pedro", "Bomba 3 sale a taller Pérez para cambio de sello",
+                                        datetime.now(UTC), b"\xff\xd8" + b"0" * 2000, "image/jpeg")]
+    (mensaje,) = c.get("/activos/mensajes-whatsapp").json()
+    armado = c.post(f"/activos/mensajes-whatsapp/{mensaje['id']}/remito").json()
+    assert [(i["codigo"], i["descripcion"]) for i in armado["items"]] == [("BOM-0003", "Bomba de remontaje")]
+    assert armado["bodega"] == "chimbas" and armado["destino"] == "Taller Pérez"
+    assert armado["motivo"] == "cambio de sello" and armado["con_foto"]
+    # Sale completo: se puede firmar sin tocar nada.
+    firmado = c.post(f"/activos/remitos/{armado['id']}/firma", json={"modo": "papel"}, headers=ENCARGADO)
+    assert firmado.status_code == 200 and firmado.json()["estado"] == "AUTORIZADO"
+
+
+def test_armar_remito_con_formas_de_nombrar_el_equipo():
+    c, puerta, _, sector = cliente()
+    _bombas(c, sector)
+    textos = ["la bomba 3 va al taller de Gómez a cambiar el sello", "bom 3 sale a taller Gómez",
+              "BOM-3 sale a taller Gómez", "Sale la bomba n.º 3 a taller Gómez"]
+    for n, texto in enumerate(textos):
+        puerta.entrantes = [MensajeEntrante(str(n), "5492644000001", "Pedro", texto, datetime.now(UTC))]
+        c.get("/activos/mensajes-whatsapp")
+        armado = c.post(f"/activos/mensajes-whatsapp/{n}/remito").json()
+        assert armado["items"][0]["codigo"] == "BOM-0003", texto
+        assert armado["destino"].startswith("Taller") and armado["bodega"] == "chimbas", texto
+        c.post(f"/activos/remitos/{armado['id']}/anular", json={"motivo": "prueba"}, headers=ENCARGADO)
+
+
+def test_armar_remito_sin_equipo_reconocido_queda_sin_codigo_para_elegirlo_al_editar():
+    c, puerta, _, _ = cliente()
+    puerta.entrantes = [MensajeEntrante("1", "5492644000001", "Pedro", "Amoladora Bosch sale a la metalúrgica gómez",
+                                        datetime.now(UTC))]
+    c.get("/activos/mensajes-whatsapp")
+    armado = c.post("/activos/mensajes-whatsapp/1/remito").json()
+    assert armado["items"] == [{"descripcion": "Amoladora Bosch", "codigo": None, "cantidad": 1, "volvio_en": None,
+                                "volvio_por": ""}]
+    assert armado["bodega"] == "" and armado["destino"] == "Metalúrgica Gómez"
 
 
 def test_validaciones_y_permisos():
