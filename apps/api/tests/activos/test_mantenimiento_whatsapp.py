@@ -1,3 +1,5 @@
+import json
+
 """Trabajo hecho por WhatsApp y aviso de los lunes al personal de Mantenimiento (infra/047), del lado
 de Gestión. La IA, la transcripción y la lectura de la etiqueta son simuladas."""
 
@@ -352,8 +354,10 @@ def test_audio_con_el_servicio_caido_se_reintenta_y_despues_avisa(entorno):
     t, puerta, audios = entorno["trabajos"], entorno["puerta"], entorno["audios"]
     audios["error"] = RuntimeError("caído")
     primero = puerta.llega(tipo="audio", archivo=b"OggS" + b"0" * 500, archivo_tipo="audio/ogg")
-    t.sincronizar()
-    t.sincronizar()
+    from suite_juviar.modulos.activos.application.whatsapp import INTENTOS_AUDIO
+
+    for _ in range(INTENTOS_AUDIO - 1):
+        t.sincronizar()
     assert puerta.confirmados == [] and puerta.escritos == []  # sigue en la DMZ para reintentar
     t.sincronizar()
     assert puerta.confirmados == [primero] and puerta.ultimo[2] == AUDIO_FALLO
@@ -491,3 +495,90 @@ def test_transcripcion_arma_el_pedido_compatible_con_openai(monkeypatch):
         transcripcion.transcribir(b"OggS" + b"0" * 100, "audio/ogg")
     monkeypatch.delenv("SJ_IA_TRANSCRIPCION_API_KEY")
     assert not transcripcion.disponible()
+
+
+def test_la_transcripcion_se_identifica_para_que_groq_no_la_rechace(monkeypatch):
+    """Groq (detrás de Cloudflare) rechaza con 403 a «Python-urllib»: hay que mandar User-Agent propio."""
+    from suite_juviar.modulos.activos.infrastructure import transcripcion
+
+    enviados = []
+
+    class Respuesta:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, _n):
+            return b'{"text": "bomba uno revision semanal todo bien"}'
+
+    def abrir(solicitud, timeout):
+        enviados.append(dict(solicitud.header_items()))
+        return Respuesta()
+
+    monkeypatch.setenv("SJ_IA_TRANSCRIPCION_API_KEY", "clave-de-prueba")
+    monkeypatch.setattr(transcripcion.urllib.request, "urlopen", abrir)
+    assert transcripcion.transcribir(b"OggS" + b"\0" * 100, "audio/ogg") == "bomba uno revision semanal todo bien"
+    assert enviados[0]["User-agent"].startswith("SuiteJuviar")
+
+
+def test_audio_va_primero_a_deepseek_y_si_falla_a_groq(monkeypatch):
+    from suite_juviar.modulos.activos.infrastructure import transcripcion
+
+    pedidos = []
+
+    class Respuesta:
+        def __init__(self, texto):
+            self.texto = texto
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, _n):
+            return json.dumps({"text": self.texto}).encode()
+
+    falla_deepseek = {"si": False}
+
+    def abrir(solicitud, timeout):
+        pedidos.append(solicitud.full_url)
+        if "deepseek" in solicitud.full_url:
+            if falla_deepseek["si"]:
+                raise transcripcion.urllib.error.HTTPError(solicitud.full_url, 503, "ocupado", {}, None)
+            return Respuesta("desde deepseek")
+        return Respuesta("desde groq")
+
+    monkeypatch.setattr(transcripcion.urllib.request, "urlopen", abrir)
+    monkeypatch.setenv("SJ_IA_DEEPSEEK_API_KEY", "clave-ds")
+    monkeypatch.setenv("SJ_IA_TRANSCRIPCION_API_KEY", "clave-groq")
+    monkeypatch.setenv("SJ_IA_TRANSCRIPCION_URL", "https://api.groq.com/openai/v1")
+    audio = b"OggS" + b"\0" * 100
+    assert transcripcion.transcribir(audio, "audio/ogg") == "desde deepseek"
+    assert pedidos == [transcripcion.DEEPSEEK_ASR]
+    falla_deepseek["si"] = True
+    assert transcripcion.transcribir(audio, "audio/ogg") == "desde groq"
+    # Un mp3 no lo acepta DeepSeek: va directo al respaldo.
+    pedidos.clear()
+    assert transcripcion.transcribir(b"ID3" + b"\0" * 100, "audio/mpeg") == "desde groq"
+    assert pedidos == ["https://api.groq.com/openai/v1/audio/transcriptions"]
+    # Sin respaldo y con DeepSeek caído: error para reintentar más tarde.
+    monkeypatch.delenv("SJ_IA_TRANSCRIPCION_API_KEY")
+    with pytest.raises(RuntimeError, match="503"):
+        transcripcion.transcribir(audio, "audio/ogg")
+
+
+def test_audio_rechazado_por_los_dos_no_se_reintenta(monkeypatch):
+    from suite_juviar.modulos.activos.infrastructure import transcripcion
+
+    def abrir(solicitud, timeout):
+        assert timeout <= 45
+        raise transcripcion.urllib.error.HTTPError(solicitud.full_url, 400, "formato", {}, None)
+
+    monkeypatch.setattr(transcripcion.urllib.request, "urlopen", abrir)
+    monkeypatch.setenv("SJ_IA_DEEPSEEK_API_KEY", "clave-ds")
+    monkeypatch.setenv("SJ_IA_TRANSCRIPCION_API_KEY", "clave-groq")
+    with pytest.raises(transcripcion.AudioRechazado):
+        transcripcion.transcribir(b"OggS" + b"\0" * 100, "audio/ogg")

@@ -394,12 +394,13 @@ def test_api_plan_permisos_registro_y_regreso_con_repuestos():
     tipo, sector = _preparar(c)
     codigo = c.post("/activos/equipos", headers=MANTENIMIENTO, json={
         "tipo_id": tipo["id"], "sector_id": sector["id"], "descripcion": "Bomba"}).json()["codigo"]
-    tarea = {"tipo_id": tipo["id"], "nombre": "Revisión", "frecuencia": "dias", "cada": 7, "pasos": ["Sello"]}
+    # Cada 40 días: el próximo siempre cae el mes que viene (AL_DIA), sea cual sea el día de hoy.
+    tarea = {"tipo_id": tipo["id"], "nombre": "Revisión", "frecuencia": "dias", "cada": 40, "pasos": ["Sello"]}
     # El plan lo arma el Encargado; Mantenimiento lo ve y registra lo hecho.
     assert c.post("/activos/preventivo/tareas", json=tarea, headers=MANTENIMIENTO).status_code == 403
     assert c.post("/activos/preventivo/plan-de-ejemplo", headers=MANTENIMIENTO).status_code == 403
     creada = c.post("/activos/preventivo/tareas", json=tarea, headers=ENCARGADO)
-    assert creada.status_code == 201 and creada.json()["frecuencia_texto"] == "Cada 7 días"
+    assert creada.status_code == 201 and creada.json()["frecuencia_texto"] == "Cada 40 días"
     assert c.get("/activos/preventivo/tareas", headers=MANTENIMIENTO).json()[0]["tipo"] == "Bombas"
     assert c.post("/activos/preventivo/plan-de-ejemplo", headers=ENCARGADO).json()["creadas"] >= 1
 
