@@ -46,3 +46,19 @@ def test_el_usuario_de_guardia_no_distingue_mayusculas():
 
     assert IngresoGuardia(usuario=" Guardia1 ", clave="Abc").usuario == "guardia1"
     assert IngresoGuardia(usuario="GUARDIA1", clave="Abc").clave == "Abc"  # la clave queda como se escribió
+
+
+def test_con_la_clave_provisoria_la_sesion_solo_sirve_para_cambiarla(monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+
+    from fila_app import main
+
+    provisoria = Sesion("mgomez", "chimbas", vencimiento(AHORA), debe_cambiar_clave=True)
+    monkeypatch.setattr(main, "autenticar_guardia_para_cambio", lambda token: provisoria)
+    with pytest.raises(HTTPException) as error:
+        main.autenticar_guardia("token")
+    assert error.value.status_code == 403 and "clave nueva" in error.value.detail
+    lista = Sesion("mgomez", "chimbas", vencimiento(AHORA))
+    monkeypatch.setattr(main, "autenticar_guardia_para_cambio", lambda token: lista)
+    assert main.autenticar_guardia("token") is lista
