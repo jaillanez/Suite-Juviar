@@ -58,6 +58,8 @@ class Sesion:
     usuario: str
     sede: str
     vence: datetime
+    # Clave provisoria sin cambiar: la sesión sólo sirve para elegir la clave nueva.
+    debe_cambiar_clave: bool = False
 
     @property
     def actor(self) -> str:

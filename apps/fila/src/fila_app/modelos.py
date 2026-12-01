@@ -67,8 +67,16 @@ class PedidoTurno(BaseModel):
     canal: Literal["whatsapp", "web", "bodega"] = "web"
 
 
+def _usuario_minusculas(valor: Any) -> Any:
+    """El usuario no distingue mayúsculas ni espacios de los costados (la clave sí)."""
+    return valor.strip().lower() if isinstance(valor, str) else valor
+
+
+UsuarioGuardia = Annotated[str, BeforeValidator(_usuario_minusculas), Field(pattern=r"^[a-z0-9._-]{3,30}$")]
+
+
 class IngresoGuardia(BaseModel):
-    usuario: str = Field(pattern=r"^[a-z0-9._-]{3,30}$")
+    usuario: UsuarioGuardia
     clave: str = Field(min_length=1, max_length=200)
 
 
