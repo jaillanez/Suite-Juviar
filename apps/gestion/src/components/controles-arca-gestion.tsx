@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { abrirArchivo, api, descargarArchivo } from "@/lib/api";
 import { hoyLocal } from "@/lib/fechas";
-import { ErrorVisible, FormularioVentana as Formulario, Tabla, Vacio, Ventana } from "./compartidos";
+import { ErrorVisible, FormularioVentana as Formulario, Pestanas, Tabla, Vacio, Ventana } from "./compartidos";
 
 type EstadoControl = "ok" | "alerta" | "pendiente" | "no_aplica" | "sin_configurar" | "error" | "sin_correr";
 type ControlVista = { numero: number; nombre: string; estado: EstadoControl; estado_nombre: string; detalle: string; fuente: string; fecha: string | null; actor: string; nota: string; archivo: string; puede_subir: boolean };
@@ -117,18 +117,22 @@ export function ControlesArcaGestion() {
   const [error, setError] = useState(""); const [soloAlertas, setSoloAlertas] = useState(false);
   const [elegida, setElegida] = useState<Factura | null>(null); const [alta, setAlta] = useState(false);
   const [autorizacion, setAutorizacion] = useState("CAE"); const [moneda, setMoneda] = useState("PES");
+  const [vista, setVista] = useState<"facturas" | "listados">("facturas");
   const leer = useCallback(() => Promise.all([api<Catalogo>("controles-arca/catalogo"), api<Factura[]>(`controles-arca/facturas?solo_alertas=${soloAlertas}`)])
     .then(([c, f]) => { setCatalogo(c); setFacturas(f); setError(""); })
     .catch(x => setError(mensaje(x, "No se pudieron leer las facturas."))), [soloAlertas]);
   useEffect(() => { void leer(); }, [leer]);
   return <>
+    <Pestanas opciones={[["facturas", "Facturas"], ["listados", `Listados de ARCA${catalogo?.faltantes.length ? ` (falta configurar ${catalogo.faltantes.length})` : ""}`]] as const} activa={vista} cambiar={setVista} />
     {error && <ErrorVisible mensaje={error} />}
-    {catalogo && <section className="tarjeta">
+    {vista === "listados" && catalogo && <section className="tarjeta">
+      <h2>Listados y estado de los controles</h2>
       {catalogo.faltantes.length > 0 && <div className="aviso-pendiente"><strong>Para los controles automáticos falta:</strong><ul className="lista-simple">{catalogo.faltantes.map(f => <li key={f}>{f}</li>)}</ul></div>}
       <p className="ayuda">Ambiente de ARCA: {catalogo.ambiente_nombre}. Controles activos: {catalogo.controles.filter(c => c.activo).map(c => c.numero).join(", ") || "ninguno"}.</p>
       <Padrones padrones={catalogo.padrones} cambio={leer} />
     </section>}
-    <section className="tarjeta">
+    {vista === "facturas" && <section className="tarjeta">
+      {catalogo && catalogo.faltantes.length > 0 && <p className="aviso-pendiente">Hay controles automáticos sin configurar: el detalle está en la pestaña «Listados de ARCA».</p>}
       <div className="acciones">
         <label className="casilla"><input type="checkbox" checked={soloAlertas} onChange={e => setSoloAlertas(e.target.checked)} /> Sólo las que tienen alerta</label>
         <button className="primario" disabled={!catalogo} onClick={() => { setAutorizacion("CAE"); setMoneda("PES"); setAlta(true); }}>Cargar factura</button>
@@ -143,7 +147,7 @@ export function ControlesArcaGestion() {
         { clave: "controles", titulo: "Controles", valor: f => <span className="chips-arca">{f.controles.map(c => <Chip key={c.numero} c={c} />)}</span> },
       ]} /> : <Vacio>{soloAlertas ? "No hay facturas con alerta." : "Todavía no se cargó ninguna factura."}</Vacio>)}
       <p className="ayuda">1 control impositivo · 2 inscripción · 3 apócrifas · 4 CAE/CAI/CAEA · 5 agentes de retención. ✓ bien · ! alerta · … pendiente · – no corresponde · ? falta configurar · × no se pudo consultar.</p>
-    </section>
+    </section>}
     {elegida && catalogo && <VentanaFactura key={elegida.id} inicial={elegida} catalogo={catalogo} cerrar={() => setElegida(null)} cambio={() => void leer()} />}
     {alta && catalogo && <Formulario titulo="Cargar factura de proveedor" boton="Cargar" tamano="ancha" cerrar={() => setAlta(false)} enviar={async f => {
       const nueva = await api<Factura>("controles-arca/facturas", { method: "POST", body: JSON.stringify({
@@ -232,6 +236,7 @@ function Certificado({ estado, cambio }: { estado: EstadoCertificado; cambio: (e
 export function ParametrosControlesArca() {
   const [datos, setDatos] = useState<Parametros | null>(null); const [certificado, setCertificado] = useState<EstadoCertificado | null>(null);
   const [error, setError] = useState(""); const [aviso, setAviso] = useState(""); const [ocupado, setOcupado] = useState(false);
+  const [vista, setVista] = useState<"controles" | "certificado" | "pin">("controles");
   const leer = useCallback(() => Promise.all([api<Parametros>("controles-arca/parametros"), api<EstadoCertificado>("controles-arca/certificado")])
     .then(([p, c]) => { setDatos(p); setCertificado(c); }).catch(x => setError(mensaje(x, "No se pudieron leer los parámetros de ARCA."))), []);
   useEffect(() => { void leer(); }, [leer]);
@@ -253,8 +258,9 @@ export function ParametrosControlesArca() {
   return <section className="tarjeta">
     <h2>Controles de ARCA</h2>
     <p className="ayuda">Todo lo que puede cambiar con la normativa: qué controles se hacen, las excepciones y de dónde se bajan los listados.</p>
+    <Pestanas chica opciones={[["controles", "Controles y listados"], ["certificado", `Certificado${certificado?.activo?.vencido ? " (vencido)" : !certificado?.activo && certificado ? " (sin cargar)" : ""}`], ["pin", "Personas que suben facturas con PIN"]] as const} activa={vista} cambiar={setVista} />
     {error && <ErrorVisible mensaje={error} />}
-    {datos && <form key={datos.actualizado_en ?? "inicial"} onSubmit={e => { e.preventDefault(); void guardar(new FormData(e.currentTarget)); }}>
+    {vista === "controles" && datos && <form key={datos.actualizado_en ?? "inicial"} onSubmit={e => { e.preventDefault(); void guardar(new FormData(e.currentTarget)); }}>
       <fieldset className="franjas"><legend>Controles activos</legend>
         {CONTROLES.map((nombre, i) => <label key={nombre} className="casilla"><input type="checkbox" name={`control_${i + 1}`} defaultChecked={datos.controles_activos.includes(i + 1)} /> {i + 1}. {nombre}</label>)}
         <label className="casilla"><input type="checkbox" name="excluir_cf" defaultChecked={datos.excluir_controlador_fiscal} /> Las facturas de controlador fiscal no se controlan (control 4)</label>
@@ -271,8 +277,8 @@ export function ParametrosControlesArca() {
       <div className="acciones"><button className="primario" disabled={ocupado}>Guardar</button>{aviso && <span className="ayuda">{aviso}</span>}</div>
       {datos.actualizado_por && <p className="ayuda">Último cambio: {datos.actualizado_por}, {fecha(datos.actualizado_en)}.</p>}
     </form>}
-    {certificado && <Certificado estado={certificado} cambio={setCertificado} />}
-    <PersonasSubidaPin />
+    {vista === "certificado" && certificado && <Certificado estado={certificado} cambio={setCertificado} />}
+    {vista === "pin" && <PersonasSubidaPin />}
   </section>;
 }
 

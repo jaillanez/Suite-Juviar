@@ -3,7 +3,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { Perfil, perfiles } from "@/lib/acceso";
 import { api } from "@/lib/api";
-import { ErrorVisible, Tabla, Ventana } from "./compartidos";
+import { ErrorVisible, Pestanas, Tabla, Ventana } from "./compartidos";
 
 type Usuario = { id: string; email: string; nombre: string; perfil: Perfil; empresas: string[]; activo: boolean; debe_cambiar_clave: boolean; creado_en: string };
 type Acceso = { momento: string; actor: string; accion: string; detalle: string };
@@ -39,6 +39,7 @@ export function UsuariosGestion() {
   const [editando, setEditando] = useState<Usuario | null>(null);
   const [creando, setCreando] = useState(false);
   const [errorVentana, setErrorVentana] = useState("");
+  const [vista, setVista] = useState<"usuarios" | "accesos">("usuarios");
 
   async function refrescar() {
     setUsuarios(await api<Usuario[]>("usuarios"));
@@ -105,7 +106,8 @@ export function UsuariosGestion() {
       </form>
     </Ventana>}
 
-    <section className="tarjeta">
+    <Pestanas opciones={[["usuarios", "Usuarios"], ["accesos", "Últimos accesos"]] as const} activa={vista} cambiar={setVista} />
+    {vista === "usuarios" && <section className="tarjeta">
       <div className="titulo-fila"><h2>Usuarios</h2><button className="primario" onClick={() => { setCreando(true); setAviso(""); setError(""); setErrorVentana(""); }}>Nuevo usuario</button></div>
       <p className="ayuda">Tocá una persona para modificarla.</p>
       <Tabla etiqueta="Usuarios" filas={usuarios} alElegir={(u) => { setEditando(u); setAviso(""); setError(""); setErrorVentana(""); }} columnas={[
@@ -115,9 +117,9 @@ export function UsuariosGestion() {
         { clave: "empresas", titulo: "Empresas", valor: (u) => u.empresas.join(" y ") },
         { clave: "activo", titulo: "Estado", valor: (u) => !u.activo ? "Sin acceso" : u.debe_cambiar_clave ? "Falta su primer ingreso" : "Activo" },
       ]} />
-    </section>
+    </section>}
 
-    <section className="tarjeta">
+    {vista === "accesos" && <section className="tarjeta">
       <h2>Últimos accesos</h2>
       <Tabla etiqueta="Últimos accesos" porPagina={10} filas={accesos} columnas={[
         { clave: "momento", titulo: "Fecha", valor: (a) => fecha(a.momento) },
@@ -125,6 +127,6 @@ export function UsuariosGestion() {
         { clave: "accion", titulo: "Qué hizo", valor: (a) => acciones[a.accion] ?? a.accion },
         { clave: "detalle", titulo: "Detalle" },
       ]} />
-    </section>
+    </section>}
   </>;
 }

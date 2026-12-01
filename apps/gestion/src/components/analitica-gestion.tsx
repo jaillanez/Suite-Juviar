@@ -3,7 +3,7 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { api, descargarArchivo } from "@/lib/api";
 import { rangoMesActual } from "@/lib/fechas";
-import { ErrorVisible, Tabla, Vacio, Ventana } from "./compartidos";
+import { ErrorVisible, Pestanas, Tabla, Vacio, Ventana } from "./compartidos";
 
 type Metrica = Record<string, unknown> & { item_codigo: string; sector: string; puesto: string; consumo: number; reclamos: Record<string, number>; reclamos_total: number; reclamos_proporcion: number; muestra_entregas: number; muestra_duracion: number; duracion_promedio_dias: number | null; estado_duracion: string };
 type Tablero = { metricas: Metrica[]; fecha_corte: string; desde: string; hasta: string; costo: null; costo_leyenda: string; exportacion: { habilitada: boolean; motivo?: string }; datos_simulados: boolean };
@@ -24,6 +24,7 @@ export function AnaliticaGestion() {
   const [datos, setDatos] = useState<Tablero | null>(null); const [error, setError] = useState("");
   const [sectores, setSectores] = useState<Opcion[]>([]); const [puestos, setPuestos] = useState<Opcion[]>([]); const [catalogo, setCatalogo] = useState<Elemento[]>([]);
   const [detalle, setDetalle] = useState<Fila | null>(null);
+  const [vista, setVista] = useState<"detalle" | "ranking" | "comparar">("detalle");
   const [comparacion, setComparacion] = useState<Comparacion | null>(null); const [errorComparar, setErrorComparar] = useState("");
 
   const consulta = () => { const q = new URLSearchParams({ desde, hasta }); if (sector) q.set("sector", sector); if (puesto) q.set("puesto", puesto); if (tipo) q.set("elemento", tipo); return q; };
@@ -79,8 +80,11 @@ export function AnaliticaGestion() {
         <article><span>Reclamos</span><strong>{reclamos.toLocaleString("es-AR")}</strong><small>{muestra ? `${porcentaje(reclamos / muestra)} de las entregas` : "Sin entregas"}</small></article>
         <article><span>Costo</span><strong>—</strong><small>{datos.costo_leyenda}</small></article>
       </div>
-      {masEntregados.length > 0 && <section className="tarjeta"><h2>Lo más entregado</h2><ol className="ranking-simple">{masEntregados.map(([el, n]) => <li key={el}><span>{el}</span><strong>{n.toLocaleString("es-AR")}</strong></li>)}</ol></section>}
-      <section className="tarjeta">
+    </>}
+
+    <Pestanas opciones={[["detalle", "Detalle por elemento"], ["ranking", "Lo más entregado"], ["comparar", "Comparar dos modelos"]] as const} activa={vista} cambiar={setVista} />
+    {datos && vista === "ranking" && <section className="tarjeta"><h2>Lo más entregado</h2>{masEntregados.length ? <ol className="ranking-simple">{masEntregados.map(([el, n]) => <li key={el}><span>{el}</span><strong>{n.toLocaleString("es-AR")}</strong></li>)}</ol> : <Vacio>Sin entregas para estos filtros.</Vacio>}</section>}
+    {datos && vista === "detalle" && <section className="tarjeta">
         <h2>Detalle por elemento, sector y puesto</h2>
         <p className="ayuda">Tocá una fila para ver el detalle. La duración se calcula recién cuando hay suficientes reposiciones del mismo elemento a la misma persona.</p>
         {filas.length ? <Tabla etiqueta="Detalle analítico" filas={filas} porPagina={10} alElegir={setDetalle} columnas={[
@@ -91,10 +95,9 @@ export function AnaliticaGestion() {
           { clave: "duracion_promedio_dias", titulo: "Duración promedio", valor: duracion },
           { clave: "reclamos_total", titulo: "Reclamos", valor: (f) => f.reclamos_total ? `${f.reclamos_total} (${porcentaje(f.reclamos_proporcion)})` : "Ninguno" },
         ]} /> : <Vacio>Sin entregas para estos filtros.</Vacio>}
-      </section>
-    </>}
+      </section>}
 
-    <section className="tarjeta">
+    {vista === "comparar" && <section className="tarjeta">
       <h2>Comparar dos modelos del mismo elemento</h2>
       <p className="ayuda">Por ejemplo, dos marcas de calzado de seguridad: cuánto duró cada una y cuántos reclamos tuvo en el período elegido.</p>
       <form className="form-linea" onSubmit={comparar}>
@@ -109,7 +112,7 @@ export function AnaliticaGestion() {
         const dias = conDuracion.length ? Math.round(conDuracion.reduce((s, m) => s + (m.duracion_promedio_dias ?? 0), 0) / conDuracion.length) : null;
         return <article key={codigo} className="tarjeta"><h3>{nombreItem(codigo)}</h3><dl className="ficha"><div><dt>Entregados</dt><dd>{entregas}</dd></div><div><dt>Duración promedio</dt><dd>{dias === null ? "Falta historial" : `${dias} días`}</dd></div><div><dt>Reclamos</dt><dd>{rec}</dd></div></dl>{comparacion.razones[codigo] && <p className="ayuda">Todavía no hay reposiciones suficientes para medir la duración.</p>}</article>;
       })}{comparacion.precio_leyenda && <p className="ayuda">{comparacion.precio_leyenda}.</p>}</div>}
-    </section>
+    </section>}
 
     {detalle && <Ventana titulo={detalle.elemento} cerrar={() => setDetalle(null)}>
       <dl className="ficha">

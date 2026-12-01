@@ -2,7 +2,7 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { ErrorVisible } from "./compartidos";
+import { ErrorVisible, Pestanas } from "./compartidos";
 import { ParametrosMosto } from "./mosto-gestion";
 import { ParametrosRemitos } from "./remitos-gestion";
 import { ParametrosPreventivo } from "./preventivo-gestion";
@@ -98,11 +98,34 @@ function ImpresoraEtiquetas() {
   </section>;
 }
 
-export function ParametrosGestion() {
+// Una casilla por empresa, cada una en su sub-pestaña. Se lee al entrar a la pestaña para no mostrar datos viejos.
+function CorreosRrhh() {
   const [correos, setCorreos] = useState<Correo[] | null>(null);
   const [error, setError] = useState("");
+  const [empresa, setEmpresa] = useState("");
   useEffect(() => { api<Correo[]>("parametros/correo-rrhh").then(setCorreos).catch(x => setError(x instanceof Error ? x.message : String(x))); }, []);
   if (error) return <ErrorVisible mensaje={error} />;
   if (!correos) return <p className="ayuda">Cargando…</p>;
-  return <>{correos.map(c => <CasillaEmpresa key={c.empresa} inicial={c} />)}<ImpresoraEtiquetas /><ParametrosRemitos /><ParametrosPreventivo /><ParametrosMosto /><ParametrosControlesArca /></>;
+  if (!correos.length) return <p className="ayuda">No hay casillas configuradas.</p>;
+  const activa = correos.some(c => c.empresa === empresa) ? empresa : correos[0].empresa;
+  return <>
+    {correos.length > 1 && <Pestanas chica opciones={correos.map(c => [c.empresa, c.empresa] as const)} activa={activa} cambiar={setEmpresa} />}
+    {correos.map(c => <div key={c.empresa} hidden={c.empresa !== activa}><CasillaEmpresa inicial={c} /></div>)}
+  </>;
+}
+
+const PESTANAS = [["correo", "Correo de RRHH"], ["remitos", "Remitos"], ["preventivo", "Mantenimiento preventivo"], ["mosto", "Mosto"], ["arca", "Controles ARCA"], ["impresora", "Impresora de etiquetas"]] as const;
+type Pestana = (typeof PESTANAS)[number][0];
+
+export function ParametrosGestion() {
+  const [pestana, setPestana] = useState<Pestana>("correo");
+  return <>
+    <Pestanas opciones={PESTANAS} activa={pestana} cambiar={setPestana} />
+    {pestana === "correo" && <CorreosRrhh />}
+    {pestana === "remitos" && <ParametrosRemitos />}
+    {pestana === "preventivo" && <ParametrosPreventivo />}
+    {pestana === "mosto" && <ParametrosMosto />}
+    {pestana === "arca" && <ParametrosControlesArca />}
+    {pestana === "impresora" && <ImpresoraEtiquetas />}
+  </>;
 }
