@@ -363,6 +363,18 @@ class RepositorioBot:
                 (telefono, telefono)).fetchone()
         return Pendiente(**fila) if fila else None
 
+    def foto_esperando(self, telefono: str, minutos: int = 5) -> Pendiente | None:
+        """La foto sin texto por la que se preguntó hace menos de ``minutos`` (no se borra: si después
+        llega un audio o un texto, se toma con tomar_pregunta_intencion y se mandan juntos)."""
+        with self._conexion() as conexion:
+            fila = conexion.execute(
+                """SELECT e.id, e.telefono, e.texto, e.intentos, e.tipo, e.media_id, e.media_nombre, e.media_tipo
+                     FROM consulta.personal_pregunta p JOIN consulta.bot_entrada e ON e.id = p.entrada_id
+                    WHERE p.telefono = %s AND e.telefono = %s AND e.tipo = 'image'
+                      AND p.creado_en > now() - make_interval(mins => %s)""",
+                (telefono, telefono, minutos)).fetchone()
+        return Pendiente(**fila) if fila else None
+
     # --- RRHH por WhatsApp (infra/042) -------------------------------------------------
 
     def _funcion(self, consulta: str, parametros: tuple):

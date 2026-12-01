@@ -9,9 +9,11 @@ from consulta_publica.bot.mantenimiento import (
     GUARDANDO,
     INTENCIONES,
     PEDIR_CORRECCION_TRABAJO,
+    PREGUNTA_FOTO,
     PREGUNTA_INTENCION,
     RECIBIDA_RESPUESTA,
     RECIBIDO_AUDIO,
+    RECIBIDO_CON_FOTO,
     RECIBIDO_TRABAJO,
     REPETIR_MENSAJE,
     clasificar,
@@ -20,7 +22,11 @@ from consulta_publica.bot.mantenimiento import (
 )
 from consulta_publica.bot.meta import extraer_mensajes
 from consulta_publica.bot.repositorio import Pendiente, Personal
-from consulta_publica.bot.worker import AUDIO_SOLO_TEXTO, enviar_avisos_personal, procesar_una_vez
+from consulta_publica.bot.worker import (
+    AUDIO_SOLO_TEXTO,
+    enviar_avisos_personal,
+    procesar_una_vez,
+)
 
 TELEFONO = "5492640000000"
 OGG = b"OggS" + b"\x00" * 3000
@@ -144,6 +150,11 @@ class Bot:
     def tomar_pregunta_intencion(self, _):
         original, self.original = self.original, None
         return original
+
+    def foto_esperando(self, _, minutos):
+        assert minutos == 5
+        es_foto = self.original is not None and self.original.tipo == "image"
+        return self.original if es_foto else None
 
     def registrar_rrhh(self, telefono, tipo, texto, archivo, archivo_tipo, nombre):
         self.rrhh.append((tipo, texto))
@@ -279,6 +290,50 @@ def test_foto_dudosa_que_era_un_certificado(monkeypatch):
     bot = Bot(Pendiente(6, TELEFONO, "op:Certificado o EPP", 0), intencion=original)
     _procesar(monkeypatch, bot, Salida(JPG))
     assert bot.rrhh == [("certificado", "")]
+
+
+# --- Foto sin texto y después un audio o un texto ------------------------------------------------
+
+class SalidaPorMedio(Salida):
+    def descargar_media(self, media_id, maximo=3_000_000):
+        self.maximos.append(maximo)
+        return {"FOTO": (JPG, "image/jpeg"), "AUDIO": (OGG, "audio/ogg")}[media_id]
+
+
+FOTO = Pendiente(5, TELEFONO, None, 0, "image", "FOTO", None, "image/jpeg")
+
+
+def test_foto_sola_pregunta_y_ofrece_explicarla_con_audio(monkeypatch):
+    bot = Bot(FOTO)
+    salida = _procesar(monkeypatch, bot, SalidaPorMedio())
+    assert salida.botones == [(PREGUNTA_FOTO, INTENCIONES)] and bot.intencion_guardada == 5 and not bot.trabajos
+
+
+def test_foto_y_despues_audio_van_juntos(monkeypatch):
+    bot = Bot(Pendiente(6, TELEFONO, None, 0, "audio", "AUDIO", None, "audio/ogg"), intencion=FOTO)
+    salida = _procesar(monkeypatch, bot, SalidaPorMedio())
+    assert bot.trabajos == [("foto", "", JPG, "image/jpeg", None), ("audio", "", OGG, "audio/ogg", 40)]
+    assert salida.textos == [RECIBIDO_CON_FOTO] and bot.original is None
+
+
+def test_foto_y_despues_texto_van_juntos(monkeypatch):
+    bot = Bot(Pendiente(6, TELEFONO, "la bomba 3 sale al taller Pérez", 0), intencion=FOTO)
+    salida = _procesar(monkeypatch, bot, SalidaPorMedio())
+    assert bot.trabajos == [("foto", "", JPG, "image/jpeg", None),
+                            ("texto", "la bomba 3 sale al taller Pérez", None, None, 40)]
+    assert salida.textos == [RECIBIDO_CON_FOTO]
+
+
+def test_foto_y_despues_un_boton_sigue_como_antes(monkeypatch):
+    bot = Bot(Pendiente(6, TELEFONO, "op:Trabajo hecho", 0), intencion=FOTO)
+    _procesar(monkeypatch, bot, SalidaPorMedio())
+    assert bot.trabajos == [("foto", "", JPG, "image/jpeg", None)]
+
+
+def test_foto_y_despues_un_saludo_no_se_juntan(monkeypatch):
+    bot = Bot(Pendiente(6, TELEFONO, "hola", 0), intencion=FOTO)
+    _procesar(monkeypatch, bot, SalidaPorMedio())
+    assert not bot.trabajos and bot.original is FOTO
 
 
 def test_respuesta_sin_mensaje_guardado_pide_repetirlo(monkeypatch):

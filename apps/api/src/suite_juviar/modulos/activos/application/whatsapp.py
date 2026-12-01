@@ -15,6 +15,9 @@ Cómo funciona:
    equipo, la bodega de la que sale, el taller y el motivo; se pregunta lo que falta y se le manda
    el resumen para confirmar. Con «Confirmar» se arma el remito (o queda en la bandeja del
    Encargado, según Parámetros). Nada sale sin la firma del Encargado.
+7. Si manda una foto sin texto y enseguida un audio o un texto, el bot engancha el mensaje a la
+   foto y acá se toman juntos, como un solo pedido: la foto sirve para leer la etiqueta y, si es
+   una salida a taller, va al remito.
 
 Los mensajes al empleado se guardan primero acá y después se escriben en la DMZ con una clave
 propia: si la DMZ no responde se vuelven a intentar, y nunca salen dos veces.
@@ -236,13 +239,20 @@ class TrabajosPorWhatsapp:
             entrantes = self.puerta.tomar_trabajos()
             vigentes = {e.id for e in entrantes}
             self._intentos = {i: n for i, n in self._intentos.items() if i in vigentes}
+            fotos = _fotos_con_explicacion(entrantes)
+            esperan = {f.id for f in fotos.values()}
             listos: list[str] = []
             for entrante in entrantes:
                 if entrante.id in self.repo.conversaciones or self._ya_procesado(entrante.id):
                     listos.append(entrante.id)
                     continue
+                if entrante.id in esperan:
+                    continue  # se toma junto con el audio o el texto que la explica
+                foto = fotos.get(entrante.id)
+                if foto is not None and self._ya_procesado(foto.id):
+                    foto = None  # la foto se tomó sola en una vuelta anterior: es una respuesta más
                 try:
-                    self._procesar(entrante)
+                    self._procesar(entrante, foto)
                 except _ServicioCaido as exc:
                     # El audio sigue en la DMZ y se reintenta en las próximas vueltas (unos 10 minutos)
                     # antes de pedirle a la persona que lo escriba.
@@ -258,6 +268,8 @@ class TrabajosPorWhatsapp:
                     _registro.exception("No se pudo procesar el mensaje de Mantenimiento %s.", entrante.id)
                     self._responder_suelto(entrante, ERROR_GENERAL)
                 listos.append(entrante.id)
+                if foto is not None:
+                    listos.append(foto.id)
                 self._intentos.pop(entrante.id, None)
             if listos:
                 self.puerta.confirmar_trabajos(listos)
@@ -324,11 +336,24 @@ class TrabajosPorWhatsapp:
             return []
         return [c for texto in leidos for c in codigos_en_texto(str(texto))]
 
-    def _procesar(self, entrante: TrabajoEntrante) -> None:
+    def _procesar(self, entrante: TrabajoEntrante, foto: TrabajoEntrante | None = None) -> None:
+        """``foto``: la foto sin texto que mandó justo antes; va con este mensaje como un solo pedido."""
         texto = self._texto_de(entrante)
         if texto is None:
             return
         codigos = self._codigos_de_foto(entrante)
+        if foto is not None:
+            codigos = self._codigos_de_foto(foto) + codigos
+            conversacion = {
+                "id": entrante.id, "telefono": entrante.telefono, "nombre": entrante.nombre,
+                "bodega": entrante.bodega, "recibido_en": foto.recibido_en, "origen": entrante.tipo,
+                "textos": [texto] if texto else [], "codigos_foto": codigos, "borrador": {}, "pregunta": None,
+                "opciones": [], "mapa": {}, "estado": "esperando", "hecho_id": None, "salientes": [],
+                "mensajes_ids": [foto.id, entrante.id], "resumen": "", "actualizado_en": self._reloj(),
+            }
+            self._guardar_foto(conversacion, foto)
+            self._interpretar_y_seguir(conversacion, entrante)
+            return
         conversacion = self.repo.conversaciones.get(entrante.responde_a or "")
         if conversacion is not None and conversacion["telefono"] == entrante.telefono \
                 and conversacion["estado"] == "esperando":
@@ -900,6 +925,18 @@ class TrabajosPorWhatsapp:
                                False, actor)
             self.preventivo.repo.envios[clave] = envio
             return envio
+
+
+def _fotos_con_explicacion(entrantes: list[TrabajoEntrante]) -> dict[str, TrabajoEntrante]:
+    """Mensaje → la foto sin texto a la que el bot lo enganchó (los dos llegan en la misma vuelta)."""
+    por_id = {e.id: e for e in entrantes}
+    fotos: dict[str, TrabajoEntrante] = {}
+    for entrante in entrantes:
+        foto = por_id.get(entrante.responde_a or "")
+        if foto is not None and foto.tipo == "foto" and not foto.texto.strip() and foto.archivo \
+                and foto.telefono == entrante.telefono and entrante.tipo in ("audio", "texto"):
+            fotos[entrante.id] = foto
+    return fotos
 
 
 def _pregunta_dmz(pregunta: str | None, opciones: list[str] | None) -> str | None:
