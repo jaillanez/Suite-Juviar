@@ -3,6 +3,7 @@ from __future__ import annotations
 import hmac
 import logging
 import os
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -14,18 +15,28 @@ from fastapi.responses import HTMLResponse, Response
 from modulos.fila.cupo import SinCupo
 from modulos.fila.patente import PatenteInvalida
 
-from .guardias import Sesion
+from .guardias import ClaveInvalida, Sesion
 from .modelos import (
     Accion,
     AltaGuardia,
     AltaPublica,
     CambioClave,
+    ClavePorEnlace,
     Confirmacion,
     IngresoGuardia,
     PedidoTurno,
 )
 from .repositorio import RepositorioFila, RepositorioPublico
-from .web import MANIFEST, SERVICE_WORKER, guardia, pagina, pantalla, porton, ticket
+from .web import (
+    MANIFEST,
+    SERVICE_WORKER,
+    clave_por_enlace,
+    guardia,
+    pagina,
+    pantalla,
+    porton,
+    ticket,
+)
 
 log = logging.getLogger("fila.web")
 SEGUNDOS_CACHE_VARIEDADES = 900
@@ -145,6 +156,15 @@ def pagina_ticket(token: TicketEnRuta) -> str:
     return ticket(token)
 
 
+# Va antes que /guardia/{sede}: «clave» también tendría forma de nombre de sede.
+@app.get("/guardia/clave", response_class=HTMLResponse)
+def pagina_clave_por_enlace() -> HTMLResponse:
+    """Elegir la clave con el enlace que llegó por WhatsApp. El código no se mira acá: lo lee la
+    página (de la dirección) y lo manda sólo junto con la clave nueva."""
+    return HTMLResponse(clave_por_enlace(), headers={
+        "Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "X-Robots-Tag": "noindex"})
+
+
 @app.get("/guardia/{sede}", response_class=HTMLResponse)
 def pagina_guardia(sede: SedeEnRuta) -> str:
     return guardia(sede, variedades_sugeridas())
@@ -233,6 +253,45 @@ def ingreso_guardia(datos: IngresoGuardia, request: Request, repositorio: Guardi
         )
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
+
+
+class LimitePorOrigen:
+    """Pocos intentos por equipo en la página pública del enlace: el código no se puede adivinar,
+    pero tampoco se deja probar sin freno."""
+
+    def __init__(self, maximo: int, ventana_s: float) -> None:
+        self.maximo, self.ventana_s = maximo, ventana_s
+        self._intentos: dict[str, list[float]] = {}
+        self._bloqueo = threading.Lock()
+
+    def permitir(self, origen: str) -> bool:
+        ahora = time.monotonic()
+        with self._bloqueo:
+            if len(self._intentos) > 5000:
+                self._intentos = {k: v for k, v in self._intentos.items() if ahora - v[-1] < self.ventana_s}
+            recientes = [t for t in self._intentos.get(origen, []) if ahora - t < self.ventana_s]
+            if len(recientes) >= self.maximo:
+                self._intentos[origen] = recientes
+                return False
+            self._intentos[origen] = [*recientes, ahora]
+            return True
+
+
+limite_enlace_clave = LimitePorOrigen(10, 15 * 60)
+ENLACE_QUE_NO_SIRVE = "El enlace ya se usó o venció. Pedile uno nuevo al encargado."
+
+
+@app.post("/api/guardia/clave-por-enlace")
+def clave_con_enlace(datos: ClavePorEnlace, request: Request, repositorio: GuardiaRepoDep):
+    if not limite_enlace_clave.permitir(request.client.host if request.client else "desconocida"):
+        raise HTTPException(429, "Demasiados intentos desde este equipo. Esperá 15 minutos y probá de nuevo.")
+    try:
+        resultado = repositorio.canjear_enlace_clave(datos.token, datos.nueva)
+    except ClaveInvalida as exc:
+        raise HTTPException(422, "La clave tiene que tener al menos 6 letras o números.") from exc
+    if resultado is None:
+        raise HTTPException(410, ENLACE_QUE_NO_SIRVE)
+    return resultado
 
 
 @app.post("/api/guardia/cambiar-clave", status_code=204)

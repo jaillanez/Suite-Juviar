@@ -138,6 +138,16 @@ class RepositorioFila:
                 (hashear(nueva), usuario),
             )
 
+    def canjear_enlace_clave(self, token: str, nueva: str) -> dict[str, str] | None:
+        """Enlace de WhatsApp para elegir la clave (infra/048). None si no sirve (no existe, ya se
+        usó, venció o la tablet está deshabilitada): no se dice cuál de esas."""
+        with self.conexion() as cn:
+            fila = cn.execute(
+                "SELECT cuenta, bodega FROM fila.canjear_enlace_clave_guardia(%s, %s)",
+                (hash_token(token), hashear(nueva)),
+            ).fetchone()
+        return {"usuario": fila["cuenta"], "sede": fila["bodega"]} if fila else None
+
     def sede_viaje(self, viaje_id: int) -> str | None:
         with self.conexion() as cn:
             fila = cn.execute("SELECT sede FROM fila.viaje WHERE id=%s", (viaje_id,)).fetchone()

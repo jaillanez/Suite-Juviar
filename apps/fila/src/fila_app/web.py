@@ -234,5 +234,65 @@ if(!r.ok)return;const d=await r.json();lista.innerHTML=d.llamados.map(x=>`<div c
     return pagina("Pantalla de espera", cuerpo, script, "espera")
 
 
+OJO_SVG = ('<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" '
+           'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 '
+           '7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>')
+
+
+def _campo_clave(id_: str, etiqueta: str) -> str:
+    return (f'<label for="{id_}">{etiqueta}</label><div class="con-ojo"><input id="{id_}" type="password" '
+            f'minlength="6" maxlength="200" autocomplete="new-password" required><button type="button" class="ojo" '
+            f'aria-label="Mostrar clave" aria-pressed="false" data-campo="{id_}">{OJO_SVG}</button></div>')
+
+
+def clave_por_enlace() -> str:
+    """Página del enlace que llega por WhatsApp (infra/048): la persona elige su clave de la
+    consola de guardia. El código va en la dirección (después de «#», o en ?t= cuando viene del
+    botón de la plantilla); la página lo lee, lo saca de la barra de direcciones y lo manda sólo
+    junto con la clave nueva. No dice si el usuario existe: sólo si el enlace sirve o no."""
+    cuerpo = f"""<main><p class="muted">Consola de guardia</p><h1>Elegí tu clave</h1>
+<div id="sinEnlace" class="panel oculto" role="alert"><p class="error-dialogo" id="motivoEnlace">El enlace no está completo.</p>
+<p id="ayudaEnlace">Abrilo de nuevo desde el WhatsApp o pedile uno nuevo al encargado.</p></div>
+<form id="formClave" class="oculto"><p>Escribí una clave que sólo sepas vos, de al menos 6 letras o números. La vas a usar
+para entrar a la consola del portón.</p>
+{_campo_clave("nueva", "Clave nueva")}
+{_campo_clave("repetida", "Repetí la clave nueva")}
+<p id="error" role="alert" class="error-dialogo"></p><button id="guardar">Guardar mi clave</button></form>
+<div id="listo" class="panel oculto" role="status"><h2>Listo, ya tenés tu clave</h2>
+<p>Entrá a la consola con el usuario <strong id="usuarioListo"></strong> y la clave que elegiste.</p>
+<a id="irConsola" href="#" style="display:grid;place-items:center;min-height:58px;margin-top:22px;border-radius:12px;background:var(--green);color:#fff;font-weight:850;text-decoration:none">Ir a la consola</a></div></main>"""
+    script = r"""
+const $=s=>document.querySelector(s);
+function codigo(){const h=location.hash.replace(/^#/,'');const q=new URLSearchParams(location.search).get('t')||'';
+ let t=h||q;try{t=decodeURIComponent(t).trim()}catch(_){t=''}return /^[A-Za-z0-9_-]{40,100}$/.test(t)?t:''}
+const token=codigo();
+// El código no queda a la vista en la barra de direcciones ni en el historial.
+if(location.hash||location.search)history.replaceState(null,'',location.pathname);
+function sinEnlace(texto){$('#formClave').classList.add('oculto');if(texto){$('#motivoEnlace').textContent=texto;$('#ayudaEnlace').classList.add('oculto')}$('#sinEnlace').classList.remove('oculto')}
+if(!token)sinEnlace();else $('#formClave').classList.remove('oculto');
+document.querySelectorAll('.ojo').forEach(b=>b.addEventListener('click',()=>{const c=document.getElementById(b.dataset.campo);
+ const ver=c.type==='password';c.type=ver?'text':'password';b.setAttribute('aria-pressed',ver);
+ b.setAttribute('aria-label',ver?'Ocultar clave':'Mostrar clave')}));
+$('#formClave').addEventListener('submit',async e=>{e.preventDefault();$('#error').textContent='';
+ const nueva=$('#nueva').value,repetida=$('#repetida').value;
+ if(nueva.length<6){$('#error').textContent='La clave tiene que tener al menos 6 letras o números.';return}
+ if(nueva!==repetida){$('#error').textContent='Las dos claves no coinciden. Escribilas de nuevo.';return}
+ $('#guardar').disabled=true;$('#guardar').textContent='Guardando…';
+ try{const r=await fetch('/api/guardia/clave-por-enlace',{method:'POST',headers:{'content-type':'application/json'},
+   body:JSON.stringify({token,nueva})});const d=await r.json().catch(()=>({}));
+  if(r.status===410){sinEnlace(motivo(d,'El enlace ya se usó o venció.'));return}
+  if(!r.ok){$('#error').textContent=motivo(d,'No pudimos guardar la clave. Probá de nuevo en un rato.');return}
+  $('#formClave').classList.add('oculto');$('#usuarioListo').textContent=d.usuario;
+  $('#irConsola').href='/guardia/'+encodeURIComponent(d.sede);$('#listo').classList.remove('oculto')}
+ catch(_){$('#error').textContent='No hay conexión. Revisá internet y probá de nuevo.'}
+ finally{$('#guardar').disabled=false;$('#guardar').textContent='Guardar mi clave'}});
+"""
+    html = pagina("Elegí tu clave", cuerpo, script)
+    # Que el código no salga hacia otros sitios en el encabezado Referer.
+    return html.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="referrer" content="no-referrer">'
+                        '<meta name="robots" content="noindex">', 1)
+
+
 MANIFEST = '{"name":"Fila Juviar","short_name":"Fila","start_url":"/guardia/chimbas","display":"standalone","background_color":"#f4f0e7","theme_color":"#12633d","icons":[]}'
-SERVICE_WORKER = """const C='fila-v2';self.addEventListener('install',e=>e.waitUntil(caches.open(C).then(c=>c.addAll(['/guardia/chimbas','/guardia/lavalle','/guardia/media-agua','/fila-manifest.json']))));self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(xs=>Promise.all(xs.filter(x=>x!==C).map(x=>caches.delete(x))))));self.addEventListener('fetch',e=>{if(e.request.method==='GET')e.respondWith(fetch(e.request).then(r=>{let x=r.clone();caches.open(C).then(c=>c.put(e.request,x));return r}).catch(()=>caches.match(e.request)))})"""
+# La página del enlace para elegir la clave no se guarda en el teléfono: su dirección lleva el código.
+SERVICE_WORKER = """const C='fila-v3';self.addEventListener('install',e=>e.waitUntil(caches.open(C).then(c=>c.addAll(['/guardia/chimbas','/guardia/lavalle','/guardia/media-agua','/fila-manifest.json']))));self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(xs=>Promise.all(xs.filter(x=>x!==C).map(x=>caches.delete(x))))));self.addEventListener('fetch',e=>{if(new URL(e.request.url).pathname.startsWith('/guardia/clave'))return;if(e.request.method==='GET')e.respondWith(fetch(e.request).then(r=>{let x=r.clone();caches.open(C).then(c=>c.put(e.request,x));return r}).catch(()=>caches.match(e.request)))})"""

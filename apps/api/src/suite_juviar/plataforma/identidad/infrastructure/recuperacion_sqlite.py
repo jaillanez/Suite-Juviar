@@ -6,6 +6,7 @@ migración.
 
 from __future__ import annotations
 
+import hmac
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -36,6 +37,13 @@ class RecuperacionSQLite:
                     origen TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS recuperacion_pedido_momento ON recuperacion_pedido(momento);
+                -- Último enlace mandado por WhatsApp a cada usuario: el número de aviso en la cola
+                -- del bot (DMZ) para mostrar si salió. Nunca el código ni el celular completo.
+                CREATE TABLE IF NOT EXISTS enlace_whatsapp (
+                    usuario_id TEXT PRIMARY KEY,
+                    aviso_id INTEGER NOT NULL,
+                    momento TEXT NOT NULL
+                );
                 """
             )
             self._cn.commit()
@@ -73,10 +81,13 @@ class RecuperacionSQLite:
     def vigente(self, token_sha256: str, ahora: datetime) -> str | None:
         with self._bloqueo:
             fila = self._cn.execute(
-                "SELECT usuario_id FROM recuperacion_enlace WHERE token_sha256=? AND vence>?",
+                "SELECT token_sha256, usuario_id FROM recuperacion_enlace WHERE token_sha256=? AND vence>?",
                 (token_sha256, ahora.isoformat()),
             ).fetchone()
-        return fila["usuario_id"] if fila else None
+        # Se busca por el resumen (no por el código) y además se compara en tiempo constante.
+        if fila is None or not hmac.compare_digest(fila["token_sha256"], token_sha256):
+            return None
+        return fila["usuario_id"]
 
     def consumir(self, token_sha256: str, ahora: datetime) -> str | None:
         """Borra el enlace y devuelve de quién era, sólo si seguía vigente. Sirve una sola vez."""
@@ -89,6 +100,21 @@ class RecuperacionSQLite:
         if fila is None or datetime.fromisoformat(fila["vence"]) <= ahora:
             return None
         return fila["usuario_id"]
+
+    def anotar_envio_whatsapp(self, usuario_id: str, aviso_id: int, momento: datetime) -> None:
+        with self._bloqueo:
+            self._cn.execute(
+                "INSERT INTO enlace_whatsapp VALUES (?,?,?) ON CONFLICT(usuario_id) DO UPDATE "
+                "SET aviso_id=excluded.aviso_id, momento=excluded.momento",
+                (usuario_id, int(aviso_id), momento.isoformat()),
+            )
+            self._cn.commit()
+
+    def envios_whatsapp(self) -> dict[str, tuple[int, str]]:
+        """usuario_id → (número de aviso en la cola del bot, cuándo se pidió)."""
+        with self._bloqueo:
+            filas = self._cn.execute("SELECT usuario_id, aviso_id, momento FROM enlace_whatsapp").fetchall()
+        return {f["usuario_id"]: (f["aviso_id"], f["momento"]) for f in filas}
 
     def anular_enlaces_de(self, usuario_id: str) -> None:
         with self._bloqueo:

@@ -49,6 +49,14 @@ def clave_coincide(clave: str, guardada: str) -> bool:
     return hmac.compare_digest(calculado.hex(), resumen)
 
 
+SIN_CAMBIO = object()  # modificar_usuario: el celular no vino en el pedido
+
+
+def ultimos_digitos(celular: str | None) -> str:
+    """Para la bitácora: nunca el número completo."""
+    return f"…{celular[-4:]}" if celular else "ninguno"
+
+
 # Se compara contra esta cuando el correo no existe, para que la respuesta tarde lo mismo.
 _CLAVE_FICTICIA = cifrar_clave(secrets.token_urlsafe(16))
 
@@ -207,14 +215,15 @@ class ServicioIngreso:
         return perfil, tuple(e for e in ORDEN_EMPRESAS if e in elegidas)
 
     def crear_usuario(self, actor: str, email: str, nombre: str, perfil: str,
-                      empresas: list[str] | tuple[str, ...], clave_inicial: str) -> Usuario:
+                      empresas: list[str] | tuple[str, ...], clave_inicial: str,
+                      celular: str | None = None) -> Usuario:
         perfil, elegidas = self._validar_perfil_empresas(perfil, empresas)
         if not nombre.strip():
             raise DatosDeUsuarioInvalidos("El nombre es obligatorio.")
         validar_clave(clave_inicial)
         usuario = Usuario(
             str(uuid4()), _normalizar_email(email), nombre.strip(), perfil, elegidas,
-            activo=True, debe_cambiar_clave=True, creado_en=datetime.now(UTC),
+            activo=True, debe_cambiar_clave=True, creado_en=datetime.now(UTC), celular=celular or None,
         )
         try:
             self.repositorio.crear(usuario, cifrar_clave(clave_inicial))
@@ -224,7 +233,8 @@ class ServicioIngreso:
         return usuario
 
     def modificar_usuario(self, actor: str, usuario_id: str, *, nombre: str, perfil: str,
-                          empresas: list[str] | tuple[str, ...], activo: bool) -> Usuario:
+                          empresas: list[str] | tuple[str, ...], activo: bool,
+                          celular: str | None | object = SIN_CAMBIO) -> Usuario:
         usuario = self.repositorio.obtener(usuario_id)
         if usuario is None:
             raise LookupError("Usuario inexistente.")
@@ -233,13 +243,17 @@ class ServicioIngreso:
             raise DatosDeUsuarioInvalidos("El nombre es obligatorio.")
         if usuario.email == actor and (not activo or perfil != usuario.perfil):
             raise DatosDeUsuarioInvalidos("No podés desactivarte ni cambiar tu propio perfil.")
-        nuevo = replace(usuario, nombre=nombre.strip(), perfil=perfil, empresas=elegidas, activo=activo)
+        nuevo_celular = usuario.celular if celular is SIN_CAMBIO else (celular or None)
+        nuevo = replace(usuario, nombre=nombre.strip(), perfil=perfil, empresas=elegidas, activo=activo,
+                        celular=nuevo_celular)  # type: ignore[arg-type]
         self.repositorio.actualizar(nuevo)
         if not activo or perfil != usuario.perfil or not set(elegidas) >= set(usuario.empresas):
             self.repositorio.borrar_sesiones_de(usuario.id)
         self.repositorio.registrar_evento(
             actor, "MODIFICACION_USUARIO",
-            f"{usuario.email}: perfil {usuario.perfil}→{perfil}, activo {usuario.activo}→{activo}",
+            f"{usuario.email}: perfil {usuario.perfil}→{perfil}, activo {usuario.activo}→{activo}"
+            + (f", celular {ultimos_digitos(usuario.celular)}→{ultimos_digitos(nuevo.celular)}"
+               if nuevo.celular != usuario.celular else ""),
         )
         return nuevo
 

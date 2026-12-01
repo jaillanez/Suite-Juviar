@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { problemaDeClave, tokenDelEnlace } from "../src/lib/recuperacion.ts";
+import { problemaDeClave, tokenDeLaDireccion, tokenDelEnlace } from "../src/lib/recuperacion.ts";
 
 const TOKEN = "Zx9_-0123456789abcdefghijklmnopqrstuvwxyzAB";
 
@@ -10,6 +10,14 @@ test("el código del enlace sale del # y se descarta lo que no tiene su forma", 
   for (const malo of ["", "#", "#corto", `#${"x".repeat(101)}`, "#%E0%A4%A", `#${TOKEN}<script>`, `#${TOKEN}.x`]) {
     assert.equal(tokenDelEnlace(malo), "", malo);
   }
+});
+
+test("el enlace de WhatsApp puede traer el código en ?t= (botón de la plantilla)", () => {
+  assert.equal(tokenDeLaDireccion("", `?t=${TOKEN}`), TOKEN);
+  assert.equal(tokenDeLaDireccion(`#${TOKEN}`, "?t=otro"), TOKEN);
+  assert.equal(tokenDeLaDireccion("", "?t=corto"), "");
+  assert.equal(tokenDeLaDireccion("", ""), "");
+  assert.equal(tokenDeLaDireccion("#malo", `?t=${TOKEN}`), "");
 });
 
 test("la contraseña nueva sigue las mismas reglas que el servidor", () => {

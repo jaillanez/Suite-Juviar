@@ -55,6 +55,13 @@ registros del servidor.
   `RECUPERACION_LIMITE`, `RECUPERACION_ERROR_ENVIO` (por ejemplo, sin casilla de RRHH) y
   `RECUPERACION_CLAVE_CAMBIADA`. Nunca la contraseña ni el código.
 
+### Enlace por WhatsApp al dar de alta o restablecer
+
+Si el usuario tiene celular cargado, Usuarios ofrece mandarle por WhatsApp un enlace a
+`/restablecer` (el mismo de arriba) que vence a las 24 horas, en vez de una contraseña
+provisoria. En Últimos accesos queda `ENLACE_CLAVE_WHATSAPP` (con los últimos 4 números del
+celular) o `ENLACE_CLAVE_ERROR`. Detalle en [CLAVES_POR_WHATSAPP.md](CLAVES_POR_WHATSAPP.md).
+
 ## Perfiles de Gestión
 
 El ingreso de escritorio ofrece un selector visible porque identidad todavía es

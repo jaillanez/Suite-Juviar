@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { celularLegible, estadoEnvio, pareceCelular } from "@/lib/celular";
 import { Confirmacion, ErrorVisible, Pestanas, Tabla, Vacio, Ventana } from "./compartidos";
 
 type Contacto = { telefono: string; tareas: string[]; activo: boolean; origen: string; alta_por: string; alta_en: string };
@@ -9,9 +10,11 @@ type Evento = { telefono: string; tipo: string; actor: string; momento: string; 
 type Resultado = { contactos: Contacto[]; eventos: Evento[]; tareas_disponibles: string[] };
 type Pendiente = { id: number; telefono_crudo: string; telefono?: string; nombre_excel: string; sucursal?: string; motivo: string; entregas: number };
 type Productor = Record<string, unknown> & { clientecuit: string; razonsocial: string; codigos: string[]; ultima_entrega: string | null; contactos?: number };
-type Guardia = Record<string, unknown> & { usuario: string; nombre: string; sede: string; activo: boolean; debe_cambiar_clave: boolean; creado_por: string; creado_en: string; ultimo_ingreso: string | null };
-type EventoGuardia = { tipo: string; actor: string; momento: string; detalle: { antes?: { nombre: string; sede: string }; despues?: { nombre: string; sede: string } } | null };
-type Clave = { usuario: string; clave_temporal: string };
+type Guardia = Record<string, unknown> & { usuario: string; nombre: string; sede: string; activo: boolean; debe_cambiar_clave: boolean; creado_por: string; creado_en: string; ultimo_ingreso: string | null;
+  celular: string | null; envio_estado: "enviado" | "fallo" | "pendiente" | null; envio_momento: string | null; envio_detalle: string | null; enlace_usado_en: string | null };
+type EventoGuardia = { tipo: string; actor: string; momento: string; detalle: { antes?: { nombre: string; sede: string }; despues?: { nombre: string; sede: string }; celular?: string; celular_antes?: string | null; celular_despues?: string | null } | null };
+// Clave provisoria (se muestra una vez) o enlace por WhatsApp (no hay clave a la vista).
+type Clave = { usuario: string; clave_temporal?: string; whatsapp?: { ok: boolean; destino?: string; mensaje?: string } };
 
 const etiquetas: Record<string, string> = {
   ver_informes: "Ver informes",
@@ -19,13 +22,34 @@ const etiquetas: Record<string, string> = {
   administrar_contactos: "Administrar contactos",
 };
 const SEDES: Record<string, string> = { chimbas: "Chimbas", lavalle: "Lavalle", "media-agua": "Media Agua" };
-const EVENTOS_GUARDIA: Record<string, string> = { alta: "Alta", cambio: "Cambio de datos", nueva_clave: "Clave nueva", baja: "Deshabilitada", reactivada: "Reactivada" };
+const EVENTOS_GUARDIA: Record<string, string> = { alta: "Alta", cambio: "Cambio de datos", nueva_clave: "Clave nueva", baja: "Deshabilitada", reactivada: "Reactivada",
+  celular: "Cambio de celular", enlace_clave: "Enlace de clave enviado por WhatsApp", clave_por_enlace: "Eligió la clave con el enlace" };
+
+function detalleEvento(e: EventoGuardia) {
+  const d = e.detalle;
+  if (!d) return "";
+  if (d.antes && d.despues) return ` · ${d.antes.nombre} (${SEDES[d.antes.sede] ?? d.antes.sede}) → ${d.despues.nombre} (${SEDES[d.despues.sede] ?? d.despues.sede})`;
+  if (e.tipo === "enlace_clave" && d.celular) return ` · a ${d.celular}`;
+  if (e.tipo === "celular") return ` · ${d.celular_antes ?? "sin celular"} → ${d.celular_despues ?? "sin celular"}`;
+  return "";
+}
+
+function envioDe(g: Guardia) {
+  return g.envio_estado && g.envio_momento ? { estado: g.envio_estado, momento: g.envio_momento, detalle: g.envio_detalle } : null;
+}
 const cuitLegible = (c: string) => c.length === 11 ? `${c.slice(0, 2)}-${c.slice(2, 10)}-${c.slice(10)}` : c;
 const fecha = (v: string | null) => v ? new Date(v).toLocaleString("es-AR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "Nunca";
 const mensaje = (x: unknown, defecto: string) => x instanceof Error ? x.message : defecto;
 
 function ClaveTemporal({ clave }: { clave: Clave }) {
+  if (clave.whatsapp?.ok) return <div className="aviso-exito" role="status">Le mandamos por WhatsApp ({clave.whatsapp.destino}) un enlace para elegir la clave de {clave.usuario}. Vence en 24 horas y sirve una sola vez. No hay clave provisoria.</div>;
+  if (clave.whatsapp) return <ErrorVisible mensaje={clave.whatsapp.mensaje ?? "No se pudo mandar el WhatsApp."} />;
   return <div className="tarjeta clave-temporal"><strong>Clave temporal de {clave.usuario}</strong><code>{clave.clave_temporal}</code><p className="ayuda">Copiala ahora: no vuelve a mostrarse. Al ingresar en la tablet se pide cambiarla.</p></div>;
+}
+
+/** Casilla para mandar el enlace por WhatsApp: viene tildada; la bodega decide cada vez. */
+function CasillaWhatsApp({ celular, valor, cambiar }: { celular: string; valor: boolean; cambiar: (v: boolean) => void }) {
+  return <label className="casilla"><input type="checkbox" checked={valor} onChange={(e) => cambiar(e.target.checked)} /> Enviar por WhatsApp a {celular} un enlace para elegir la clave</label>;
 }
 
 /** Ventana de un productor: sus celulares, qué puede hacer cada uno, altas, bajas e historial. */
@@ -115,10 +139,14 @@ function VentanaProductor({ productor, cerrar, cambio }: { productor: Productor;
 
 function VentanaNuevaTablet({ cerrar, creada }: { cerrar: () => void; creada: () => void }) {
   const [error, setError] = useState(""); const [clave, setClave] = useState<Clave | null>(null);
+  const [celular, setCelular] = useState(""); const [porWhatsApp, setPorWhatsApp] = useState(true);
   async function crear(e: FormEvent<HTMLFormElement>) {
     e.preventDefault(); const f = new FormData(e.currentTarget); setError("");
-    try { setClave(await api<Clave>("guardias", { method: "POST", body: JSON.stringify({ usuario: f.get("usuario"), nombre: f.get("nombre"), sede: f.get("sede") }) })); creada(); }
-    catch (x) { setError(mensaje(x, "No se pudo crear la tablet.")); }
+    try {
+      setClave(await api<Clave>("guardias", { method: "POST", body: JSON.stringify({ usuario: f.get("usuario"), nombre: f.get("nombre"), sede: f.get("sede"),
+        celular: celular.trim() || null, enviar_whatsapp: pareceCelular(celular) && porWhatsApp }) }));
+      creada();
+    } catch (x) { setError(mensaje(x, "No se pudo crear la tablet.")); }
   }
   return <Ventana titulo="Nueva tablet de guardia" tamano="chica" cerrar={cerrar}>
     {clave ? <><ClaveTemporal clave={clave} /><div className="acciones"><button className="primario" onClick={cerrar}>Listo</button></div></>
@@ -127,6 +155,9 @@ function VentanaNuevaTablet({ cerrar, creada }: { cerrar: () => void; creada: ()
         <label>Usuario<input name="usuario" pattern="[a-z0-9._-]{3,30}" title="Minúsculas, números, punto o guion" required autoFocus /></label>
         <label>Nombre<input name="nombre" minLength={3} required placeholder="Tablet portón Chimbas" /></label>
         <label>Bodega<select name="sede">{Object.entries(SEDES).map(([s, n]) => <option key={s} value={s}>{n}</option>)}</select></label>
+        <label>Celular de quien la usa (opcional)<input value={celular} onChange={(e) => setCelular(e.target.value)} inputMode="tel" placeholder="264 15 456-7890" /></label>
+        {pareceCelular(celular) && <CasillaWhatsApp celular={celular.trim()} valor={porWhatsApp} cambiar={setPorWhatsApp} />}
+        {!(pareceCelular(celular) && porWhatsApp) && <p className="ayuda">Al crearla se muestra una clave provisoria, una sola vez.</p>}
         <div className="acciones"><button type="button" onClick={cerrar}>Cancelar</button><button className="primario">Crear</button></div>
       </form>}
   </Ventana>;
@@ -134,6 +165,8 @@ function VentanaNuevaTablet({ cerrar, creada }: { cerrar: () => void; creada: ()
 
 function VentanaTablet({ guardia, cerrar, cambio }: { guardia: Guardia; cerrar: () => void; cambio: () => void }) {
   const [nombre, setNombre] = useState(guardia.nombre); const [sede, setSede] = useState(guardia.sede);
+  const [celular, setCelular] = useState(celularLegible(guardia.celular)); const [porWhatsApp, setPorWhatsApp] = useState(true);
+  const celularCambio = celular.replace(/\D/g, "") !== celularLegible(guardia.celular).replace(/\D/g, "");
   const [error, setError] = useState(""); const [clave, setClave] = useState<Clave | null>(null);
   const [eventos, setEventos] = useState<EventoGuardia[]>([]); const [confirmar, setConfirmar] = useState<"baja" | "clave" | null>(null);
   const cargarHistorial = () => api<EventoGuardia[]>(`guardias/${guardia.usuario}/historial`).then(setEventos).catch(() => setEventos([]));
@@ -143,8 +176,9 @@ function VentanaTablet({ guardia, cerrar, cambio }: { guardia: Guardia; cerrar: 
     setError("");
     try { await hacer(); cambio(); void cargarHistorial(); } catch (x) { setError(mensaje(x, defecto)); }
   }
-  const guardar = () => accion(() => api(`guardias/${guardia.usuario}`, { method: "PUT", body: JSON.stringify({ nombre, sede }) }), "No se pudo guardar.");
-  const nuevaClave = () => accion(async () => setClave(await api<Clave>(`guardias/${guardia.usuario}/clave`, { method: "POST" })), "No se pudo generar la clave.");
+  const guardar = () => accion(() => api(`guardias/${guardia.usuario}`, { method: "PUT", body: JSON.stringify({ nombre, sede, ...(celularCambio ? { celular: celular.trim() || null } : {}) }) }), "No se pudo guardar.");
+  const enlace = Boolean(guardia.celular) && porWhatsApp;
+  const nuevaClave = () => accion(async () => setClave(await api<Clave>(`guardias/${guardia.usuario}/clave`, { method: "POST", body: JSON.stringify({ enviar_whatsapp: enlace }) })), enlace ? "No se pudo mandar el enlace." : "No se pudo generar la clave.");
   const deshabilitar = () => accion(() => api(`guardias/${guardia.usuario}/baja`, { method: "POST" }), "No se pudo deshabilitar.");
 
   return <Ventana titulo={guardia.nombre} cerrar={cerrar}>
@@ -155,21 +189,30 @@ function VentanaTablet({ guardia, cerrar, cambio }: { guardia: Guardia; cerrar: 
       <div><dt>Estado</dt><dd>{guardia.activo ? (guardia.debe_cambiar_clave ? "Activa · falta cambiar la clave" : "Activa") : "Deshabilitada"}</dd></div>
       <div><dt>Último ingreso</dt><dd>{fecha(guardia.ultimo_ingreso)}</dd></div>
       <div><dt>Creada por</dt><dd>{guardia.creado_por} · {fecha(guardia.creado_en)}</dd></div>
+      {envioDe(guardia) && <div><dt>Último enlace de clave</dt><dd>{guardia.enlace_usado_en ? `Usado el ${fecha(guardia.enlace_usado_en)}` : estadoEnvio(envioDe(guardia))}</dd></div>}
     </dl>
     <div className="form-linea">
       <label>Nombre<input value={nombre} onChange={(e) => setNombre(e.target.value)} minLength={3} /></label>
       <label>Bodega<select value={sede} onChange={(e) => setSede(e.target.value)}>{Object.entries(SEDES).map(([s, n]) => <option key={s} value={s}>{n}</option>)}</select></label>
+      <label>Celular (opcional)<input value={celular} onChange={(e) => setCelular(e.target.value)} inputMode="tel" placeholder="264 15 456-7890" /></label>
     </div>
     {sede !== guardia.sede && <p className="ayuda">Al cambiar de bodega se cierra la sesión abierta en la tablet.</p>}
     <div className="acciones">
       {guardia.activo && <button className="peligro" onClick={() => setConfirmar("baja")}>Deshabilitar</button>}
       <button onClick={() => setConfirmar("clave")}>{guardia.activo ? "Clave nueva" : "Reactivar con clave nueva"}</button>
-      <button className="primario" disabled={nombre.trim() === guardia.nombre && sede === guardia.sede} onClick={() => void guardar()}>Guardar cambios</button>
+      <button className="primario" disabled={nombre.trim() === guardia.nombre && sede === guardia.sede && !celularCambio} onClick={() => void guardar()}>Guardar cambios</button>
     </div>
     <h3>Historial</h3>
-    {eventos.length ? <ul className="historial">{eventos.map((e, i) => <li key={i}><strong>{EVENTOS_GUARDIA[e.tipo] ?? e.tipo}</strong> · {e.actor} · {fecha(e.momento)}{e.detalle?.antes && e.detalle.despues ? ` · ${e.detalle.antes.nombre} (${SEDES[e.detalle.antes.sede] ?? e.detalle.antes.sede}) → ${e.detalle.despues.nombre} (${SEDES[e.detalle.despues.sede] ?? e.detalle.despues.sede})` : ""}</li>)}</ul> : <Vacio>Sin movimientos registrados.</Vacio>}
+    {eventos.length ? <ul className="historial">{eventos.map((e, i) => <li key={i}><strong>{EVENTOS_GUARDIA[e.tipo] ?? e.tipo}</strong> · {e.actor} · {fecha(e.momento)}{detalleEvento(e)}</li>)}</ul> : <Vacio>Sin movimientos registrados.</Vacio>}
     <Confirmacion abierto={confirmar === "baja"} titulo="Deshabilitar tablet" detalle={`${guardia.nombre} deja de poder ingresar y se cierra su sesión.`} cancelar={() => setConfirmar(null)} confirmar={() => { setConfirmar(null); void deshabilitar(); }} />
-    <Confirmacion abierto={confirmar === "clave"} titulo="Clave nueva" detalle="La clave actual deja de servir y se cierra la sesión abierta en la tablet." cancelar={() => setConfirmar(null)} confirmar={() => { setConfirmar(null); void nuevaClave(); }} />
+    {confirmar === "clave" && <Ventana tamano="chica" titulo="Clave nueva" cerrar={() => setConfirmar(null)}>
+      <p className="ayuda">La clave actual deja de servir y se cierra la sesión abierta en la tablet.</p>
+      {guardia.celular
+        ? <CasillaWhatsApp celular={celularLegible(guardia.celular)} valor={porWhatsApp} cambiar={setPorWhatsApp} />
+        : <p className="ayuda">Si le cargás un celular (y guardás), le podés mandar por WhatsApp un enlace para que elija la clave.</p>}
+      <p className="ayuda">{enlace ? "No se muestra ninguna clave: la persona elige la suya con el enlace (vence en 24 horas y sirve una sola vez)." : "Se muestra una clave provisoria, una sola vez."}</p>
+      <div className="acciones"><button onClick={() => setConfirmar(null)}>Cancelar</button><button className="primario" onClick={() => { setConfirmar(null); void nuevaClave(); }}>{enlace ? "Mandar enlace" : "Generar clave"}</button></div>
+    </Ventana>}
   </Ventana>;
 }
 
@@ -251,7 +294,7 @@ export function ContactosGestion() {
         { clave: "nombre", titulo: "Nombre" },
         { clave: "usuario", titulo: "Usuario" },
         { clave: "sede", titulo: "Bodega", valor: (g) => SEDES[g.sede] ?? g.sede },
-        { clave: "activo", titulo: "Estado", valor: (g) => g.activo ? "Activa" : "Deshabilitada" },
+        { clave: "activo", titulo: "Estado", valor: (g) => !g.activo ? "Deshabilitada" : !g.debe_cambiar_clave ? "Activa" : g.envio_estado === "enviado" ? "Enlace enviado por WhatsApp" : g.envio_estado === "fallo" ? "No salió el WhatsApp" : g.envio_estado === "pendiente" ? "Mandando WhatsApp…" : "Falta elegir la clave" },
         { clave: "ultimo_ingreso", titulo: "Último ingreso", valor: (g) => fecha(g.ultimo_ingreso) },
       ]} /> : !errorGuardias && <Vacio>Todavía no hay tablets.</Vacio>}
     </section>}

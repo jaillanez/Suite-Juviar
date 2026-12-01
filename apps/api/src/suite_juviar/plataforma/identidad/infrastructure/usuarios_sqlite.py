@@ -57,6 +57,9 @@ class UsuariosSQLite:
                 );
                 """
             )
+            columnas = {f["name"] for f in self._cn.execute("PRAGMA table_info(usuario)")}
+            if "celular" not in columnas:  # bases creadas antes de poder mandar el enlace por WhatsApp
+                self._cn.execute("ALTER TABLE usuario ADD COLUMN celular TEXT")
             self._cn.commit()
 
     @staticmethod
@@ -66,16 +69,18 @@ class UsuariosSQLite:
             empresas=normalizar_empresas(fila["empresa"].split(",")), activo=bool(fila["activo"]),
             debe_cambiar_clave=bool(fila["debe_cambiar_clave"]),
             creado_en=datetime.fromisoformat(fila["creado_en"]),
+            celular=fila["celular"] or None,
         )
 
     def crear(self, usuario: Usuario, clave_cifrada: str) -> None:
         with self._bloqueo:
             try:
                 self._cn.execute(
-                    "INSERT INTO usuario VALUES (?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO usuario (id, email, nombre, perfil, empresa, clave, activo, "
+                    "debe_cambiar_clave, creado_en, celular) VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (usuario.id, usuario.email, usuario.nombre, usuario.perfil, ",".join(usuario.empresas),
                      clave_cifrada, int(usuario.activo), int(usuario.debe_cambiar_clave),
-                     usuario.creado_en.isoformat()),
+                     usuario.creado_en.isoformat(), usuario.celular),
                 )
             except sqlite3.IntegrityError as exc:
                 raise ValueError("Ya existe un usuario con ese correo.") from exc
@@ -99,10 +104,10 @@ class UsuariosSQLite:
     def actualizar(self, usuario: Usuario) -> None:
         with self._bloqueo:
             self._cn.execute(
-                "UPDATE usuario SET nombre=?, perfil=?, empresa=?, activo=?, debe_cambiar_clave=? "
+                "UPDATE usuario SET nombre=?, perfil=?, empresa=?, activo=?, debe_cambiar_clave=?, celular=? "
                 "WHERE id=?",
                 (usuario.nombre, usuario.perfil, ",".join(usuario.empresas), int(usuario.activo),
-                 int(usuario.debe_cambiar_clave), usuario.id),
+                 int(usuario.debe_cambiar_clave), usuario.celular, usuario.id),
             )
             self._cn.commit()
 

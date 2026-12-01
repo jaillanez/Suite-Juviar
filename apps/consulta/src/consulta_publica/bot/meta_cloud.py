@@ -111,14 +111,24 @@ class ClienteMeta:
             self.enviar_texto(telefono, antes)
         return self._enviar_mensaje(cuerpo_opciones(telefono, cuerpo, opciones, desde))
 
-    def enviar_plantilla(self, telefono: str, nombre: str, idioma: str, parametros: list[str]) -> str:
-        """Plantilla aprobada (sale aunque la persona no haya escrito en las últimas 24 h)."""
+    def enviar_plantilla(self, telefono: str, nombre: str, idioma: str, parametros: list[str],
+                         boton_url: str | None = None) -> str:
+        """Plantilla aprobada (sale aunque la persona no haya escrito en las últimas 24 h).
+        ``boton_url``: el final variable del enlace del botón, si la plantilla lo tiene."""
         plantilla: dict = {"name": nombre, "language": {"code": idioma}}
+        componentes: list[dict] = []
         if parametros:
-            plantilla["components"] = [{
+            componentes.append({
                 "type": "body",
                 "parameters": [{"type": "text", "text": valor} for valor in parametros],
-            }]
+            })
+        if boton_url:
+            componentes.append({
+                "type": "button", "sub_type": "url", "index": "0",
+                "parameters": [{"type": "text", "text": boton_url}],
+            })
+        if componentes:
+            plantilla["components"] = componentes
         return self._enviar_mensaje({
             "messaging_product": "whatsapp",
             "recipient_type": "individual",

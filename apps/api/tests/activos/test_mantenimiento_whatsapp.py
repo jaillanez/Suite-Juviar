@@ -458,6 +458,45 @@ def test_salida_a_taller_se_confirma_y_queda_identificada_para_el_encargado(ento
     assert "foto" not in t.repo.conversaciones[primero]  # la foto quedó en el remito, no en la conversación
 
 
+def test_foto_sola_y_despues_audio_son_un_solo_pedido_y_la_foto_va_al_remito(entorno):
+    t, puerta, remitos, audios = entorno["trabajos"], entorno["puerta"], entorno["remitos"], entorno["audios"]
+    _bomba_de_remontaje(entorno)
+    remitos.guardar_parametros(None, "directo", "admin")
+    t._leer_etiqueta = lambda contenido: []  # la foto es del equipo, no de la etiqueta
+    audios["texto"] = EXACTO
+    foto = puerta.llega("", tipo="foto", archivo=FOTO, archivo_tipo="image/jpeg")
+    audio = puerta.llega("", tipo="audio", responde_a=foto, archivo=b"OggS" + b"0" * 500, archivo_tipo="audio/ogg")
+    t.sincronizar()
+    assert puerta.escritos == [(audio, f"mant:{audio}:1", RESUMEN, "confirmar", ["Confirmar", "Corregir", "Cancelar"])]
+    assert sorted(puerta.confirmados) == sorted([foto, audio])
+    assert t.repo.conversaciones[audio]["mensajes_ids"] == [foto, audio] and foto not in t.repo.conversaciones
+    puerta.llega("Confirmar", responde_a=audio)
+    t.sincronizar()
+    (remito,) = remitos.listar()
+    assert remito["con_foto"] and [i["codigo"] for i in remito["items"]] == ["BOM-0003"]
+
+
+def test_foto_de_la_etiqueta_y_despues_texto_identifica_el_equipo(entorno):
+    t, puerta, ia = entorno["trabajos"], entorno["puerta"], entorno["ia"]
+    ia["respuesta"] = _ia(tarea_id=entorno["semanal"].id, todo_bien=True)
+    foto = puerta.llega("", tipo="foto", archivo=FOTO, archivo_tipo="image/jpeg")
+    puerta.llega("revisión semanal, todo bien", responde_a=foto)
+    t.sincronizar()
+    assert len(puerta.escritos) == 1 and "Bomba centrífuga BOM-0001 · Revisión semanal" in puerta.ultimo[2]
+
+
+def test_foto_que_espera_un_audio_caido_queda_en_la_dmz(entorno):
+    t, puerta, audios = entorno["trabajos"], entorno["puerta"], entorno["audios"]
+    audios["error"] = RuntimeError("servicio caído")
+    foto = puerta.llega("", tipo="foto", archivo=FOTO, archivo_tipo="image/jpeg")
+    puerta.llega("", tipo="audio", responde_a=foto, archivo=b"OggS" + b"0" * 500, archivo_tipo="audio/ogg")
+    t.sincronizar()
+    assert puerta.confirmados == [] and puerta.escritos == []
+    audios["error"] = None
+    t.sincronizar()
+    assert len(puerta.confirmados) == 2 and len(puerta.escritos) == 1
+
+
 def test_salida_a_taller_en_modo_directo_arma_el_borrador_al_confirmar(entorno):
     t, puerta, remitos = entorno["trabajos"], entorno["puerta"], entorno["remitos"]
     _bomba_de_remontaje(entorno)
