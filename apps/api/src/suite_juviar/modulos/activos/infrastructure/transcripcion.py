@@ -27,6 +27,11 @@ from uuid import uuid4
 MAXIMO_AUDIO = 5_000_000
 AGENTE = "SuiteJuviar/1.0 (mantenimiento por WhatsApp)"
 _registro = logging.getLogger(__name__)
+TIEMPO_MAXIMO = 45  # segundos por pedido: un servicio lento no frena a los demás mensajes
+
+
+class AudioRechazado(ValueError):
+    """El servicio no acepta este audio: se le pide a la persona que lo escriba, sin reintentar."""
 EXTENSIONES = {"audio/ogg": "ogg", "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/aac": "aac",
                "audio/amr": "amr"}
 
@@ -56,9 +61,12 @@ def _pedir(direccion: str, clave_servicio: str, cuerpo: bytes, cabecera: str, no
         headers={"Authorization": f"Bearer {clave_servicio}", "Content-Type": cabecera, "User-Agent": AGENTE,
                  "Accept": "application/json"})
     try:
-        with urllib.request.urlopen(solicitud, timeout=120) as respuesta:
+        with urllib.request.urlopen(solicitud, timeout=TIEMPO_MAXIMO) as respuesta:
             datos = json.loads(respuesta.read(1_000_000))
     except urllib.error.HTTPError as exc:
+        if 400 <= exc.code < 500 and exc.code not in (408, 429):
+            # Rechazo del audio (formato, largo, tamaño): reintentar no cambia nada.
+            raise AudioRechazado(f"{nombre} no aceptó el audio (error {exc.code}).") from exc
         raise RuntimeError(f"{nombre} respondió con error {exc.code}.") from exc
     except (urllib.error.URLError, TimeoutError, ValueError) as exc:
         # El mensaje de error del servicio nunca lleva la clave; igual no se copia entero.
@@ -107,15 +115,21 @@ def transcribir(contenido: bytes, tipo: str) -> str:
     if not disponible():
         raise RuntimeError("No hay servicio de transcripción configurado.")
     fallas: list[str] = []
+    pasajera = False  # alguna falla que se puede arreglar reintentando más tarde
     if clave_deepseek() and tipo == "audio/ogg":
         try:
             return _con_deepseek(contenido)
-        except RuntimeError as exc:
+        except (RuntimeError, AudioRechazado) as exc:
             fallas.append(str(exc))
+            pasajera = pasajera or not isinstance(exc, AudioRechazado)
             _registro.warning("DeepSeek no pudo transcribir el audio, se prueba el respaldo: %s", exc)
     if clave():
         try:
             return _con_respaldo(contenido, tipo)
-        except RuntimeError as exc:
+        except (RuntimeError, AudioRechazado) as exc:
             fallas.append(str(exc))
-    raise RuntimeError(" / ".join(fallas) or "Ningún servicio acepta este tipo de audio.")
+            pasajera = pasajera or not isinstance(exc, AudioRechazado)
+    motivo = " / ".join(fallas) or "Ningún servicio acepta este tipo de audio."
+    if pasajera:
+        raise RuntimeError(motivo)
+    raise AudioRechazado(motivo)

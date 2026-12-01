@@ -224,6 +224,8 @@ class TrabajosPorWhatsapp:
         with self._bloqueo:
             self._escribir_pendientes()
             entrantes = self.puerta.tomar_trabajos()
+            vigentes = {e.id for e in entrantes}
+            self._intentos = {i: n for i, n in self._intentos.items() if i in vigentes}
             listos: list[str] = []
             for entrante in entrantes:
                 if entrante.id in self.repo.conversaciones or self._ya_procesado(entrante.id):
@@ -240,6 +242,7 @@ class TrabajosPorWhatsapp:
                                           self._intentos[entrante.id], exc.__cause__ or exc)
                     if self._intentos[entrante.id] < INTENTOS_AUDIO:
                         continue
+                    self._intentos.pop(entrante.id, None)
                     self._responder_suelto(entrante, AUDIO_FALLO)
                 except Exception:  # noqa: BLE001 - un mensaje con problemas no frena a los demás
                     _registro.exception("No se pudo procesar el mensaje de Mantenimiento %s.", entrante.id)

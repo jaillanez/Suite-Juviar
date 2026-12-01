@@ -568,3 +568,17 @@ def test_audio_va_primero_a_deepseek_y_si_falla_a_groq(monkeypatch):
     monkeypatch.delenv("SJ_IA_TRANSCRIPCION_API_KEY")
     with pytest.raises(RuntimeError, match="503"):
         transcripcion.transcribir(audio, "audio/ogg")
+
+
+def test_audio_rechazado_por_los_dos_no_se_reintenta(monkeypatch):
+    from suite_juviar.modulos.activos.infrastructure import transcripcion
+
+    def abrir(solicitud, timeout):
+        assert timeout <= 45
+        raise transcripcion.urllib.error.HTTPError(solicitud.full_url, 400, "formato", {}, None)
+
+    monkeypatch.setattr(transcripcion.urllib.request, "urlopen", abrir)
+    monkeypatch.setenv("SJ_IA_DEEPSEEK_API_KEY", "clave-ds")
+    monkeypatch.setenv("SJ_IA_TRANSCRIPCION_API_KEY", "clave-groq")
+    with pytest.raises(transcripcion.AudioRechazado):
+        transcripcion.transcribir(b"OggS" + b"\0" * 100, "audio/ogg")
