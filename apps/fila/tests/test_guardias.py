@@ -39,3 +39,10 @@ def test_sesion_actor_vencimiento_y_sede():
 
 def test_tokens_unicos():
     assert len({nuevo_token() for _ in range(500)}) == 500
+
+
+def test_el_usuario_de_guardia_no_distingue_mayusculas():
+    from fila_app.modelos import IngresoGuardia
+
+    assert IngresoGuardia(usuario=" Guardia1 ", clave="Abc").usuario == "guardia1"
+    assert IngresoGuardia(usuario="GUARDIA1", clave="Abc").clave == "Abc"  # la clave queda como se escribió

@@ -12,7 +12,7 @@ import secrets
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
 from suite_juviar.plataforma.identidad.api.dependencias import SesionActual, exigir_permiso
 
@@ -28,8 +28,13 @@ class DatosGuardia(BaseModel):
     sede: str = Field(pattern=r"^[a-z0-9_-]{2,30}$")
 
 
+def _usuario_minusculas(valor: object) -> object:
+    """El usuario no distingue mayúsculas ni espacios de los costados (la clave sí)."""
+    return valor.strip().lower() if isinstance(valor, str) else valor
+
+
 class AltaGuardia(DatosGuardia):
-    usuario: str = Field(pattern=r"^[a-z0-9._-]{3,30}$")
+    usuario: Annotated[str, BeforeValidator(_usuario_minusculas), Field(pattern=r"^[a-z0-9._-]{3,30}$")]
 
 
 def _hash(clave: str) -> str:
