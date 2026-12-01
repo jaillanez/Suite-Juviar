@@ -352,8 +352,10 @@ def test_audio_con_el_servicio_caido_se_reintenta_y_despues_avisa(entorno):
     t, puerta, audios = entorno["trabajos"], entorno["puerta"], entorno["audios"]
     audios["error"] = RuntimeError("caído")
     primero = puerta.llega(tipo="audio", archivo=b"OggS" + b"0" * 500, archivo_tipo="audio/ogg")
-    t.sincronizar()
-    t.sincronizar()
+    from suite_juviar.modulos.activos.application.whatsapp import INTENTOS_AUDIO
+
+    for _ in range(INTENTOS_AUDIO - 1):
+        t.sincronizar()
     assert puerta.confirmados == [] and puerta.escritos == []  # sigue en la DMZ para reintentar
     t.sincronizar()
     assert puerta.confirmados == [primero] and puerta.ultimo[2] == AUDIO_FALLO
@@ -491,3 +493,29 @@ def test_transcripcion_arma_el_pedido_compatible_con_openai(monkeypatch):
         transcripcion.transcribir(b"OggS" + b"0" * 100, "audio/ogg")
     monkeypatch.delenv("SJ_IA_TRANSCRIPCION_API_KEY")
     assert not transcripcion.disponible()
+
+
+def test_la_transcripcion_se_identifica_para_que_groq_no_la_rechace(monkeypatch):
+    """Groq (detrás de Cloudflare) rechaza con 403 a «Python-urllib»: hay que mandar User-Agent propio."""
+    from suite_juviar.modulos.activos.infrastructure import transcripcion
+
+    enviados = []
+
+    class Respuesta:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, _n):
+            return b'{"text": "bomba uno revision semanal todo bien"}'
+
+    def abrir(solicitud, timeout):
+        enviados.append(dict(solicitud.header_items()))
+        return Respuesta()
+
+    monkeypatch.setenv("SJ_IA_TRANSCRIPCION_API_KEY", "clave-de-prueba")
+    monkeypatch.setattr(transcripcion.urllib.request, "urlopen", abrir)
+    assert transcripcion.transcribir(b"OggS" + b"\0" * 100, "audio/ogg") == "bomba uno revision semanal todo bien"
+    assert enviados[0]["User-agent"].startswith("SuiteJuviar")

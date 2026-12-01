@@ -50,6 +50,7 @@ SIN_TRANSCRIPCION = ("Por ahora no podemos escuchar audios: mandá el trabajo po
                      "«BOM-1 revisión semanal, todo bien, 40 minutos».")
 AUDIO_NO_ENTENDIDO = "No pudimos entender el audio. Mandalo de nuevo o escribilo, por favor."
 AUDIO_FALLO = "No pudimos escuchar el audio (falló el servicio). Escribí el trabajo, por favor."
+INTENTOS_AUDIO = 40  # una vuelta cada 15 s: unos 10 minutos de reintentos
 PEDIR_EQUIPO = ("¿En qué equipo trabajaste? Mandá el código de la etiqueta (por ejemplo BOM-0001) "
                 "o una foto de la etiqueta.")
 ERROR_GENERAL = "No pudimos leer tu mensaje. Mandalo de nuevo, por favor."
@@ -230,10 +231,14 @@ class TrabajosPorWhatsapp:
                     continue
                 try:
                     self._procesar(entrante)
-                except _ServicioCaido:
-                    # El audio sigue en la DMZ y se reintenta en la próxima vuelta (hasta 3 veces).
+                except _ServicioCaido as exc:
+                    # El audio sigue en la DMZ y se reintenta en las próximas vueltas (unos 10 minutos)
+                    # antes de pedirle a la persona que lo escriba.
                     self._intentos[entrante.id] = self._intentos.get(entrante.id, 0) + 1
-                    if self._intentos[entrante.id] < 3:
+                    if self._intentos[entrante.id] in (1, INTENTOS_AUDIO):
+                        _registro.warning("No se pudo transcribir el audio %s (intento %s): %s", entrante.id,
+                                          self._intentos[entrante.id], exc.__cause__ or exc)
+                    if self._intentos[entrante.id] < INTENTOS_AUDIO:
                         continue
                     self._responder_suelto(entrante, AUDIO_FALLO)
                 except Exception:  # noqa: BLE001 - un mensaje con problemas no frena a los demás

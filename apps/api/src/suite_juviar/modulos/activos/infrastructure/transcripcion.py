@@ -20,6 +20,7 @@ import urllib.request
 from uuid import uuid4
 
 MAXIMO_AUDIO = 5_000_000
+AGENTE = "SuiteJuviar/1.0 (mantenimiento por WhatsApp)"
 EXTENSIONES = {"audio/ogg": "ogg", "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/aac": "aac",
                "audio/amr": "amr"}
 
@@ -62,10 +63,14 @@ def transcribir(contenido: bytes, tipo: str) -> str:
         contenido, f"audio.{EXTENSIONES[tipo]}", tipo)
     solicitud = urllib.request.Request(
         _direccion(), data=cuerpo, method="POST",
-        headers={"Authorization": f"Bearer {clave()}", "Content-Type": cabecera})
+        # Sin User-Agent propio, el firewall de Groq (Cloudflare) rechaza a «Python-urllib» con 403.
+        headers={"Authorization": f"Bearer {clave()}", "Content-Type": cabecera, "User-Agent": AGENTE,
+                 "Accept": "application/json"})
     try:
         with urllib.request.urlopen(solicitud, timeout=120) as respuesta:
             datos = json.loads(respuesta.read(1_000_000))
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"El servicio de transcripción respondió con error {exc.code}.") from exc
     except (urllib.error.URLError, TimeoutError, ValueError) as exc:
         # El mensaje de error del servicio nunca lleva la clave; igual no se copia entero.
         raise RuntimeError(f"El servicio de transcripción no respondió ({exc.__class__.__name__}).") from exc
