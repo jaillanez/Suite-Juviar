@@ -2,7 +2,7 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { Confirmacion, ErrorVisible, Tabla, Vacio, Ventana } from "./compartidos";
+import { Confirmacion, ErrorVisible, Pestanas, Tabla, Vacio, Ventana } from "./compartidos";
 
 type Contacto = { telefono: string; tareas: string[]; activo: boolean; origen: string; alta_por: string; alta_en: string };
 type Evento = { telefono: string; tipo: string; actor: string; momento: string; detalle?: { motivo?: string } };
@@ -197,6 +197,7 @@ export function ContactosGestion() {
       setGuardia((abierta) => abierta && (lista.find((g) => g.usuario === abierta.usuario) ?? null));
     } catch (x) { setGuardias([]); setErrorGuardias(mensaje(x, "No se pudieron leer las tablets.")); }
   }
+  const [vista, setVista] = useState<"productores" | "pendientes" | "guardias">("productores");
   useEffect(() => { void cargarProductores(); void cargarPendientes(); void cargarGuardias(); }, []);
 
   async function buscarProductores(valor: string) {
@@ -223,8 +224,10 @@ export function ContactosGestion() {
 
   function cerrarResolver() { setResolviendo(null); setConsulta(""); setResultados([]); setErrorVentana(""); }
 
+  const pestanas = [["productores", "Productores"], ["pendientes", `Teléfonos por vincular${pendientes.length ? ` (${pendientes.length})` : ""}`], ["guardias", "Tablets de guardia"]] as const;
   return <>
-    <section className="tarjeta">
+    <Pestanas opciones={pestanas} activa={vista} cambiar={setVista} />
+    {vista === "productores" && <section className="tarjeta">
       <div className="titulo-fila"><div><h2>Productores</h2><p className="ayuda">Tocá un productor para ver sus celulares, cambiar qué puede hacer cada uno, agregar o dar de baja.</p></div></div>
       {errorProductores && <ErrorVisible mensaje={errorProductores} />}
       {productores === null ? <p className="ayuda">Cargando…</p> : productores.length ? <Tabla etiqueta="Productores" filas={productores} porPagina={15} alElegir={setProductor} columnas={[
@@ -234,12 +237,13 @@ export function ContactosGestion() {
         { clave: "contactos", titulo: "Celulares", valor: (p) => p.contactos ? String(p.contactos) : "Ninguno" },
         { clave: "ultima_entrega", titulo: "Última entrega", valor: (p) => p.ultima_entrega ? new Date(`${p.ultima_entrega}T12:00:00`).toLocaleDateString("es-AR") : "—" },
       ]} /> : !errorProductores && <Vacio>Todavía no hay productores.</Vacio>}
-    </section>
+    </section>}
 
-    {pendientes.length > 0 && <section className="tarjeta pendientes-contactos"><div className="titulo-fila"><div><h2>Teléfonos por vincular</h2><p className="ayuda">Ordenados por cantidad estimada de entregas. Elegí el productor correcto o descartá el registro.</p></div><span className="estado">{pendientes.length}</span></div>
+    {vista === "pendientes" && !pendientes.length && <section className="tarjeta"><Vacio>No hay teléfonos por vincular.</Vacio></section>}
+    {vista === "pendientes" && pendientes.length > 0 && <section className="tarjeta pendientes-contactos"><div className="titulo-fila"><div><h2>Teléfonos por vincular</h2><p className="ayuda">Ordenados por cantidad estimada de entregas. Elegí el productor correcto o descartá el registro.</p></div><span className="estado">{pendientes.length}</span></div>
       <div className="contactos-lista">{pendientes.map(p => <article className="contacto-fila" key={p.id}><div><strong>{p.nombre_excel}</strong><small>{p.telefono_crudo} · {p.sucursal || "Sin sucursal"} · {p.entregas} entregas</small></div><div className="acciones"><button onClick={() => { setErrorVentana(""); setResolviendo(p); void buscarProductores(p.nombre_excel); }}>Vincular</button><button className="peligro" onClick={() => { setErrorVentana(""); setDescartando(p); }}>Descartar</button></div></article>)}</div></section>}
 
-    <section className="tarjeta">
+    {vista === "guardias" && <section className="tarjeta">
       <div className="titulo-fila"><div><h2>Tablets de guardia</h2><p className="ayuda">Usuarios de la consola del portón. Cada tablet opera una sola bodega. Tocá una para cambiar sus datos, darle una clave nueva o deshabilitarla.</p></div>
         <button className="primario" onClick={() => setNuevaTablet(true)}>Nueva tablet</button></div>
       {errorGuardias && <ErrorVisible mensaje={errorGuardias} />}
@@ -250,7 +254,7 @@ export function ContactosGestion() {
         { clave: "activo", titulo: "Estado", valor: (g) => g.activo ? "Activa" : "Deshabilitada" },
         { clave: "ultimo_ingreso", titulo: "Último ingreso", valor: (g) => fecha(g.ultimo_ingreso) },
       ]} /> : !errorGuardias && <Vacio>Todavía no hay tablets.</Vacio>}
-    </section>
+    </section>}
 
     {productor && <VentanaProductor productor={productor} cerrar={() => setProductor(null)} cambio={() => void cargarProductores()} />}
     {nuevaTablet && <VentanaNuevaTablet cerrar={() => setNuevaTablet(false)} creada={() => void cargarGuardias()} />}
