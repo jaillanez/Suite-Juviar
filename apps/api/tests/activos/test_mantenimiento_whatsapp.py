@@ -1,3 +1,5 @@
+import json
+
 """Trabajo hecho por WhatsApp y aviso de los lunes al personal de Mantenimiento (infra/047), del lado
 de Gestión. La IA, la transcripción y la lectura de la etiqueta son simuladas."""
 
@@ -519,3 +521,50 @@ def test_la_transcripcion_se_identifica_para_que_groq_no_la_rechace(monkeypatch)
     monkeypatch.setattr(transcripcion.urllib.request, "urlopen", abrir)
     assert transcripcion.transcribir(b"OggS" + b"\0" * 100, "audio/ogg") == "bomba uno revision semanal todo bien"
     assert enviados[0]["User-agent"].startswith("SuiteJuviar")
+
+
+def test_audio_va_primero_a_deepseek_y_si_falla_a_groq(monkeypatch):
+    from suite_juviar.modulos.activos.infrastructure import transcripcion
+
+    pedidos = []
+
+    class Respuesta:
+        def __init__(self, texto):
+            self.texto = texto
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, _n):
+            return json.dumps({"text": self.texto}).encode()
+
+    falla_deepseek = {"si": False}
+
+    def abrir(solicitud, timeout):
+        pedidos.append(solicitud.full_url)
+        if "deepseek" in solicitud.full_url:
+            if falla_deepseek["si"]:
+                raise transcripcion.urllib.error.HTTPError(solicitud.full_url, 503, "ocupado", {}, None)
+            return Respuesta("desde deepseek")
+        return Respuesta("desde groq")
+
+    monkeypatch.setattr(transcripcion.urllib.request, "urlopen", abrir)
+    monkeypatch.setenv("SJ_IA_DEEPSEEK_API_KEY", "clave-ds")
+    monkeypatch.setenv("SJ_IA_TRANSCRIPCION_API_KEY", "clave-groq")
+    monkeypatch.setenv("SJ_IA_TRANSCRIPCION_URL", "https://api.groq.com/openai/v1")
+    audio = b"OggS" + b"\0" * 100
+    assert transcripcion.transcribir(audio, "audio/ogg") == "desde deepseek"
+    assert pedidos == [transcripcion.DEEPSEEK_ASR]
+    falla_deepseek["si"] = True
+    assert transcripcion.transcribir(audio, "audio/ogg") == "desde groq"
+    # Un mp3 no lo acepta DeepSeek: va directo al respaldo.
+    pedidos.clear()
+    assert transcripcion.transcribir(b"ID3" + b"\0" * 100, "audio/mpeg") == "desde groq"
+    assert pedidos == ["https://api.groq.com/openai/v1/audio/transcriptions"]
+    # Sin respaldo y con DeepSeek caído: error para reintentar más tarde.
+    monkeypatch.delenv("SJ_IA_TRANSCRIPCION_API_KEY")
+    with pytest.raises(RuntimeError, match="503"):
+        transcripcion.transcribir(audio, "audio/ogg")
