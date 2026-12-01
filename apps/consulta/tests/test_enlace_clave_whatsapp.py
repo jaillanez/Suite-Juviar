@@ -55,9 +55,9 @@ def test_las_plantillas_de_enlace_tienen_boton_con_el_codigo_al_final():
     for plantilla in (ENLACE_CLAVE_GESTION, ENLACE_CLAVE_GUARDIA):
         assert plantilla.nombre in CATALOGO and plantilla.categoria == "UTILITY" and plantilla.idioma == "es_AR"
         assert plantilla.variables == 2 and plantilla.parametros_esperados == 3
-        assert "acceso" in plantilla.cuerpo and "24 horas" in plantilla.cuerpo
-        # Meta rechazó «clave» y «código» como si fuera de autenticación (INCORRECT_CATEGORY).
-        assert not {"clave", "código", "contraseña"} & set(plantilla.cuerpo.lower().replace(".", " ").split())
+        assert "configurarla" in plantilla.cuerpo and "24 horas" in plantilla.cuerpo
+        # Meta rechazó estas palabras como si fuera de autenticación (INCORRECT_CATEGORY).
+        assert not {"clave", "código", "contraseña", "acceso"} & set(plantilla.cuerpo.lower().replace(".", " ").split())
         assert "clave" not in plantilla.boton.texto.lower()
         assert not plantilla.cuerpo.startswith("{{") and not plantilla.cuerpo.endswith("}}")
         assert plantilla.boton.url.endswith("{{1}}") and plantilla.boton.url.startswith("https://")
