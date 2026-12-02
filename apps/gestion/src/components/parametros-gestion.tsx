@@ -114,7 +114,33 @@ function CorreosRrhh() {
   </>;
 }
 
-const PESTANAS = [["correo", "Correo de RRHH"], ["remitos", "Remitos"], ["preventivo", "Mantenimiento preventivo"], ["mosto", "Mosto"], ["arca", "Controles ARCA"], ["impresora", "Impresora de etiquetas"]] as const;
+type MicroBodega = { sede: string; nombre: string; activo: boolean; actualizado_por: string | null; actualizado_en: string | null };
+
+/** El aviso «Llegó el micro» se prende por bodega. Apagado, la tablet de la guardia no muestra el botón. */
+function MicroPersonal() {
+  const [bodegas, setBodegas] = useState<MicroBodega[] | null>(null);
+  const [error, setError] = useState(""); const [ocupado, setOcupado] = useState("");
+  useEffect(() => { api<MicroBodega[]>("rrhh-whatsapp/micro/bodegas").then(setBodegas).catch(x => setError(x instanceof Error ? x.message : String(x))); }, []);
+  async function cambiar(b: MicroBodega, activo: boolean) {
+    setError(""); setOcupado(b.sede);
+    try {
+      const nuevo = await api<MicroBodega>(`rrhh-whatsapp/micro/bodegas/${b.sede}`, { method: "PUT", body: JSON.stringify({ activo }) });
+      setBodegas(lista => (lista ?? []).map(x => x.sede === b.sede ? nuevo : x));
+    } catch (x) { setError(x instanceof Error ? x.message : "No se pudo guardar."); }
+    setOcupado("");
+  }
+  return <section className="tarjeta">
+    <h2>Aviso del micro de personal</h2>
+    <p className="ayuda">Prendelo sólo en las bodegas que trasladan personal en micro. Prendido, la tablet de la guardia muestra «Llegó el micro» y el personal de ese recorrido recibe el aviso por WhatsApp. Apagado, el botón no aparece. Los recorridos se cargan en RRHH → WhatsApp del personal.</p>
+    {error && <ErrorVisible mensaje={error} />}
+    {!bodegas ? !error && <p className="ayuda">Cargando…</p> : <div className="contactos-lista">{bodegas.map(b => <label key={b.sede} className="casilla">
+      <input type="checkbox" checked={b.activo} disabled={ocupado === b.sede} onChange={e => void cambiar(b, e.target.checked)} />
+      <span><strong>{b.nombre}</strong> · {b.activo ? "Aviso prendido" : "Aviso apagado"}{b.actualizado_por && b.actualizado_en ? ` · cambiado por ${b.actualizado_por} el ${fecha(b.actualizado_en)}` : ""}</span>
+    </label>)}</div>}
+  </section>;
+}
+
+const PESTANAS = [["correo", "Correo de RRHH"], ["remitos", "Remitos"], ["preventivo", "Mantenimiento preventivo"], ["mosto", "Mosto"], ["arca", "Controles ARCA"], ["micro", "Micro del personal"], ["impresora", "Impresora de etiquetas"]] as const;
 type Pestana = (typeof PESTANAS)[number][0];
 
 export function ParametrosGestion() {
@@ -126,6 +152,7 @@ export function ParametrosGestion() {
     {pestana === "preventivo" && <ParametrosPreventivo />}
     {pestana === "mosto" && <ParametrosMosto />}
     {pestana === "arca" && <ParametrosControlesArca />}
+    {pestana === "micro" && <MicroPersonal />}
     {pestana === "impresora" && <ImpresoraEtiquetas />}
   </>;
 }

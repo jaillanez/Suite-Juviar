@@ -394,6 +394,20 @@ class BandejaRRHH:
     def recorridos(self) -> list[dict[str, Any]]:
         return [{**r, "sede_nombre": self.sedes.get(r["sede"], r["sede"])} for r in self.puerta.recorridos()]
 
+    def micro_bodegas(self) -> list[dict[str, Any]]:
+        """Cada bodega con el aviso del micro prendido o apagado (sin configurar = apagado)."""
+        guardadas = {f["sede"]: f for f in self.puerta.micro_bodegas()}
+        return [{"sede": sede, "nombre": nombre, "activo": bool(guardadas.get(sede, {}).get("activo")),
+                 "actualizado_por": guardadas.get(sede, {}).get("actualizado_por"),
+                 "actualizado_en": guardadas.get(sede, {}).get("actualizado_en")}
+                for sede, nombre in self.sedes.items()]
+
+    def configurar_micro(self, sede: str, activo: bool, actor: str) -> dict[str, Any]:
+        if sede not in self.sedes:
+            raise LookupError("Esa bodega no existe.")
+        self.puerta.configurar_micro(sede, activo, actor)
+        return next(b for b in self.micro_bodegas() if b["sede"] == sede)
+
     def guardar_recorrido(self, recorrido_id: int | None, sede: str, nombre: str, activo: bool,
                           actor: str) -> dict[str, Any]:
         if sede not in self.sedes:

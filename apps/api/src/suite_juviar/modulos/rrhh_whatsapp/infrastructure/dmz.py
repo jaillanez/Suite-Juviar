@@ -39,6 +39,12 @@ class PuertaSinConfigurar:
     def recorridos(self) -> list[dict[str, Any]]:
         raise RuntimeError("Falta configurar la conexión con la base de la fila.")
 
+    def micro_bodegas(self) -> list[dict[str, Any]]:
+        raise RuntimeError("Falta configurar la conexión con la base de la fila.")
+
+    def configurar_micro(self, sede: str, activo: bool, actor: str) -> dict[str, Any]:
+        raise RuntimeError("Falta configurar la conexión con la base de la fila.")
+
     def guardar_recorrido(self, recorrido_id, sede, nombre, activo, actor) -> dict[str, Any]:
         raise RuntimeError("Falta configurar la conexión con la base de la fila.")
 
@@ -99,6 +105,21 @@ class PuertaDMZ:
                             WHERE tp.recorrido_id = r.id AND tp.activo) AS personas
                      FROM fila.recorrido_micro r ORDER BY r.sede, lower(r.nombre)""").fetchall()
         return [dict(f) for f in filas]
+
+    def micro_bodegas(self) -> list[dict[str, Any]]:
+        """Las bodegas con fila en fila.micro_bodega (infra/049); las que no están, apagadas."""
+        with self._conectar() as cn:
+            filas = cn.execute("SELECT sede, activo, actualizado_por, actualizado_en FROM fila.micro_bodega").fetchall()
+        return [dict(f) for f in filas]
+
+    def configurar_micro(self, sede: str, activo: bool, actor: str) -> dict[str, Any]:
+        try:
+            with self._conectar() as cn:
+                fila = cn.execute("SELECT * FROM fila.configurar_micro_bodega(%s, %s, %s)",
+                                  (sede, activo, actor)).fetchone()
+        except psycopg.errors.RaiseException as exc:
+            raise ValueError(exc.diag.message_primary or "la base rechazó el cambio") from exc
+        return dict(fila)
 
     def guardar_recorrido(self, recorrido_id: int | None, sede: str, nombre: str, activo: bool,
                           actor: str) -> dict[str, Any]:
