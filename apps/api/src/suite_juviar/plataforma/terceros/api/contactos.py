@@ -95,6 +95,26 @@ def pendientes(_: Autorizado, gestor: Servicio):
     return gestor.pendientes()
 
 
+def _motivo_no_permitido(telefono: str) -> str | None:
+    try:
+        _exigir_que_no_sea_personal(telefono)
+    except HTTPException as exc:
+        return str(exc.detail)
+    return None
+
+
+@router.post("/pendientes/vincular-coincidencias")
+def vincular_coincidencias(sesion: SesionActual, _: Autorizado, gestor: Servicio):
+    """Vincula los teléfonos cuyo nombre coincide con un solo productor."""
+    return gestor.vincular_coincidencias(sesion.actor, _motivo_no_permitido)
+
+
+@router.post("/pendientes/descartar-sin-numero")
+def descartar_sin_numero(sesion: SesionActual, _: Autorizado, gestor: Servicio):
+    """Descarta las filas de la planilla que no traen un número de celular."""
+    return {"descartados": gestor.descartar_sin_numero(sesion.actor)}
+
+
 @router.get("/productores/lista")
 def productores(_: Autorizado, gestor: Servicio):
     return gestor.productores()

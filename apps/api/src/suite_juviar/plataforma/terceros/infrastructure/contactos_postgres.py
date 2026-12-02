@@ -56,7 +56,9 @@ class ContactosPostgreSQL:
                 dict(f)
                 for f in cn.execute(
                     """SELECT p.clientecuit,p.razonsocial,p.codigos,p.ultima_entrega,
-                              count(c.telefono) FILTER (WHERE c.activo) AS contactos
+                              count(c.telefono) FILTER (WHERE c.activo) AS contactos,
+                              COALESCE(array_agg(c.telefono ORDER BY c.telefono) FILTER (WHERE c.activo),
+                                       '{}') AS celulares
                        FROM terceros.productor_publicacion p
                        LEFT JOIN terceros.contacto_whatsapp c USING (clientecuit)
                        GROUP BY p.clientecuit,p.razonsocial,p.codigos,p.ultima_entrega
@@ -130,14 +132,34 @@ class ContactosPostgreSQL:
     def pendientes(self) -> list[dict]:
         with self.conectar() as cn:
             filas = cn.execute(
-                """SELECT p.*,
-                          (SELECT count(*) FROM recepcion.descarga d
-                           WHERE d.clienterazonsocial ILIKE '%%'||p.nombre_excel||'%%') entregas
-                   FROM terceros.contacto_pendiente p
-                   WHERE p.estado='pendiente'
-                   ORDER BY entregas DESC,p.id"""
+                """SELECT id,telefono_crudo,telefono,nombre_excel,sucursal,motivo
+                   FROM terceros.contacto_pendiente WHERE estado='pendiente' ORDER BY id"""
             ).fetchall()
         return [dict(f) for f in filas]
+
+    def productores_con_entregas(self) -> list[dict]:
+        """Cada productor con entregas en el sistema (para reconocerlo por el nombre)."""
+        with self.conectar() as cn:
+            filas = cn.execute(
+                """SELECT clientecuit,max(clienterazonsocial) razonsocial,
+                          array_agg(DISTINCT clientecodigo) codigos,count(*) entregas,
+                          max(fecha)::date ultima_entrega
+                   FROM recepcion.descarga
+                   WHERE clientecuit IS NOT NULL AND estado<>'ausente_en_origen'
+                   GROUP BY clientecuit"""
+            ).fetchall()
+        return [dict(f) for f in filas]
+
+    def marcar_pendiente_resuelto(
+        self, pendiente_id: int, clientecuit: str, telefono: str, actor: str, motivo: str
+    ) -> None:
+        with self.conectar() as cn:
+            cn.execute(
+                """UPDATE terceros.contacto_pendiente SET estado='resuelto',
+                          resuelto_por=%s,resuelto_en=now(),clientecuit=%s,telefono=%s,nota=%s
+                   WHERE id=%s AND estado='pendiente'""",
+                (actor, clientecuit, telefono, motivo, pendiente_id),
+            )
 
     def buscar_productores(self, consulta: str) -> list[dict]:
         palabras = terminos(consulta)

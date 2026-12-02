@@ -27,9 +27,23 @@ function cabecerasSesion(): Record<string, string> {
   } : {};
 }
 
+export const SIN_CONEXION = "No hubo conexión con el servidor (se cortó internet o la página quedó abierta mucho tiempo). No se guardó nada: probá de nuevo.";
+
+/** El pedido no llegó o se cortó la respuesta. Lo que se puede repetir sin riesgo (leer, guardar
+ * los mismos datos, borrar) se reintenta una vez; un alta o un envío no, para no hacerlo dos veces. */
+async function pedir(url: string, init: RequestInit): Promise<Response> {
+  const metodo = (init.method ?? "GET").toUpperCase();
+  try { return await fetch(url, init); }
+  catch {
+    if (!["GET", "HEAD", "PUT", "DELETE"].includes(metodo)) throw new ErrorApi(SIN_CONEXION, 0);
+    await new Promise((r) => setTimeout(r, 800));
+    try { return await fetch(url, init); } catch { throw new ErrorApi(SIN_CONEXION, 0); }
+  }
+}
+
 export async function api<T>(ruta: string, opciones?: RequestInit): Promise<T> {
   const base = process.env.NEXT_PUBLIC_API_URL ?? "/backend";
-  const respuesta = await fetch(`${base}/${ruta.replace(/^\//, "")}`, {
+  const respuesta = await pedir(`${base}/${ruta.replace(/^\//, "")}`, {
     cache: "no-store",
     ...opciones,
     headers: {
@@ -54,7 +68,7 @@ export async function abrirArchivo(ruta: string): Promise<void> {
   const base = process.env.NEXT_PUBLIC_API_URL ?? "/backend";
   const pestaña = window.open("about:blank", "_blank");
   try {
-    const respuesta = await fetch(`${base}/${ruta.replace(/^\//, "")}`, {
+    const respuesta = await pedir(`${base}/${ruta.replace(/^\//, "")}`, {
       cache: "no-store",
       headers: cabecerasSesion(),
     });
@@ -74,7 +88,7 @@ export async function abrirArchivo(ruta: string): Promise<void> {
 
 export async function descargarArchivo(ruta: string, nombre: string): Promise<void> {
   const base = process.env.NEXT_PUBLIC_API_URL ?? "/backend";
-  const respuesta = await fetch(`${base}/${ruta.replace(/^\//, "")}`, { cache: "no-store", headers: cabecerasSesion() });
+  const respuesta = await pedir(`${base}/${ruta.replace(/^\//, "")}`, { cache: "no-store", headers: cabecerasSesion() });
   if (!respuesta.ok) {
     const cuerpo = await respuesta.json().catch(() => null);
     throw new ErrorApi(cuerpo?.detail ?? cuerpo?.error ?? "No pudimos descargar el archivo.", respuesta.status);
