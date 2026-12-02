@@ -8,8 +8,11 @@ import { Confirmacion, ErrorVisible, Pestanas, Tabla, Vacio, Ventana } from "./c
 type Contacto = { telefono: string; tareas: string[]; activo: boolean; origen: string; alta_por: string; alta_en: string };
 type Evento = { telefono: string; tipo: string; actor: string; momento: string; detalle?: { motivo?: string } };
 type Resultado = { contactos: Contacto[]; eventos: Evento[]; tareas_disponibles: string[] };
-type Pendiente = { id: number; telefono_crudo: string; telefono?: string; nombre_excel: string; sucursal?: string; motivo: string; entregas: number };
-type Productor = Record<string, unknown> & { clientecuit: string; razonsocial: string; codigos: string[]; ultima_entrega: string | null; contactos?: number };
+type Candidato = { clientecuit: string; razonsocial: string; codigos: string[]; entregas: number; ultima_entrega: string | null };
+type Caso = "listo" | "elegir" | "sin_entregas" | "sin_numero";
+type Pendiente = Record<string, unknown> & { id: number; telefono_crudo: string; telefono: string | null; nombre_excel: string; sucursal?: string; caso: Caso; candidatos: Candidato[]; entregas: number };
+type Productor = Record<string, unknown> & { clientecuit: string; razonsocial: string; codigos: string[]; ultima_entrega: string | null; contactos?: number; celulares?: string[] };
+type ResultadoVincular = { vinculados: number; ya_estaban: number; no_vinculados: { nombre: string; motivo: string }[] };
 type Guardia = Record<string, unknown> & { usuario: string; nombre: string; sede: string; activo: boolean; debe_cambiar_clave: boolean; creado_por: string; creado_en: string; ultimo_ingreso: string | null;
   celular: string | null; envio_estado: "enviado" | "fallo" | "pendiente" | null; envio_momento: string | null; envio_detalle: string | null; enlace_usado_en: string | null };
 type EventoGuardia = { tipo: string; actor: string; momento: string; detalle: { antes?: { nombre: string; sede: string }; despues?: { nombre: string; sede: string }; celular?: string; celular_antes?: string | null; celular_despues?: string | null } | null };
@@ -21,6 +24,20 @@ const etiquetas: Record<string, string> = {
   pedir_turnos: "Pedir turnos",
   administrar_contactos: "Administrar contactos",
 };
+const ORIGENES: Record<string, string> = { importacion_bodega: "Cargado desde la planilla de contactos de la bodega", alta_manual: "Cargado a mano", prueba: "Prueba" };
+const TIPOS_EVENTO: Record<string, string> = { importacion_bodega: "Cargado desde la planilla", alta: "Celular agregado", alta_reactivada: "Celular habilitado de nuevo",
+  baja: "Celular dado de baja", tareas: "Cambio de permisos", reemplazo: "Celular reemplazado", reemplazo_alta: "Celular nuevo (reemplazo)", reemplazo_baja: "Celular reemplazado" };
+const SUCURSALES: Record<string, string> = { CH: "Chimbas", "M.A": "Media Agua", MA: "Media Agua", LV: "Lavalle", L: "Lavalle" };
+const quien = (actor: string) => actor.startsWith("cruce exacto") || actor === "importacion bodega" ? "la planilla de la bodega" : actor.replace(" (por Claude)", "");
+const CASOS = [["listo", "Listos para vincular"], ["elegir", "Elegir productor"], ["sin_entregas", "Sin entregas todavía"], ["sin_numero", "Sin número"]] as const;
+const AYUDA_CASO: Record<Caso, string> = {
+  listo: "El nombre de la planilla coincide con un solo productor. Revisá y vinculalos todos juntos, o de a uno.",
+  elegir: "Hay más de un productor con ese nombre: elegí el correcto.",
+  sin_entregas: "Ningún productor con ese nombre tiene entregas en el sistema. Cuando entregue, el celular aparece en «Listos para vincular». Si es otro nombre, tocá «Elegir» y buscalo.",
+  sin_numero: "La planilla tiene un nombre de persona donde iba el celular. No hay número para vincular.",
+};
+const VACIO_CASO: Record<Caso, string> = { listo: "No hay celulares listos para vincular.", elegir: "No hay celulares con productores repetidos.", sin_entregas: "No hay celulares esperando entregas.", sin_numero: "No hay filas sin número." };
+const soloFecha = (v: string | null) => v ? new Date(v).toLocaleDateString("es-AR") : "";
 const SEDES: Record<string, string> = { chimbas: "Chimbas", lavalle: "Lavalle", "media-agua": "Media Agua" };
 const EVENTOS_GUARDIA: Record<string, string> = { alta: "Alta", cambio: "Cambio de datos", nueva_clave: "Clave nueva", baja: "Deshabilitada", reactivada: "Reactivada",
   celular: "Cambio de celular", enlace_clave: "Enlace de clave enviado por WhatsApp", clave_por_enlace: "Eligió la clave con el enlace" };
@@ -58,6 +75,7 @@ function VentanaProductor({ productor, cerrar, cambio }: { productor: Productor;
   const [datos, setDatos] = useState<Resultado | null>(null); const [error, setError] = useState("");
   const [agregando, setAgregando] = useState(false); const [reemplazo, setReemplazo] = useState<string | null>(null);
   const [baja, setBaja] = useState<string | null>(null); const [errorVentana, setErrorVentana] = useState("");
+  const [seccion, setSeccion] = useState<"celulares" | "historial">("celulares");
 
   async function cargar() {
     try { setDatos(await api<Resultado>(`contactos/${encodeURIComponent(cuit)}`)); }
@@ -102,17 +120,19 @@ function VentanaProductor({ productor, cerrar, cambio }: { productor: Productor;
   const activos = datos?.contactos.filter(c => c.activo).length ?? 0;
 
   return <Ventana titulo={productor.razonsocial} tamano="amplia" cerrar={cerrar}>
-    <div className="titulo-fila"><p className="ayuda">CUIT {cuitLegible(cuit)} · {productor.codigos.join(", ")} · {activos} {activos === 1 ? "celular activo" : "celulares activos"}. Los cambios llegan al bot en unos minutos.</p>
-      <button className="primario" onClick={() => abrir(() => setAgregando(true))}>Agregar celular</button></div>
+    <dl className="datos-ficha"><div><dt>CUIT</dt><dd>{cuitLegible(cuit)}</dd></div><div><dt>Código</dt><dd>{productor.codigos.join(", ")}</dd></div>
+      <div><dt>Celulares que usan el bot</dt><dd>{activos || "Ninguno"}</dd></div></dl>
+    <Pestanas chica opciones={[["celulares", "Celulares"], ["historial", "Historial"]] as const} activa={seccion} cambiar={setSeccion} />
+    {seccion === "celulares" && <div className="titulo-fila"><div><p className="ayuda">Desde estos celulares se puede usar el bot de WhatsApp por este productor. Los cambios llegan al bot en unos minutos.</p></div>
+      <button className="primario" onClick={() => abrir(() => setAgregando(true))}>Agregar celular</button></div>}
     {error && <ErrorVisible mensaje={error} />}
     {!datos ? <p className="ayuda">Cargando…</p> : <>
-      <div className="contactos-lista">{datos.contactos.length ? datos.contactos.map(c => <article className={`contacto-fila ${c.activo ? "" : "contacto-inactivo"}`} key={c.telefono}>
-        <div><strong>{c.telefono}</strong><small>{c.activo ? `Alta: ${c.origen.replaceAll("_", " ")} · ${c.alta_por}` : "Dado de baja"}</small></div>
-        <fieldset disabled={!c.activo}><legend>Puede</legend>{datos.tareas_disponibles.map(t => <label key={t}><input type="checkbox" checked={c.tareas.includes(t)} onChange={e => void cambiarTarea(c, t, e.target.checked)} />{etiquetas[t]}</label>)}</fieldset>
+      {seccion === "celulares" && <div className="contactos-lista">{datos.contactos.length ? datos.contactos.map(c => <article className={`contacto-fila ${c.activo ? "" : "contacto-inactivo"}`} key={c.telefono}>
+        <div><small>Celular</small><strong className="numero-celular">{celularLegible(c.telefono)}</strong><small>{c.activo ? `${ORIGENES[c.origen] ?? "Cargado"}${c.alta_en ? ` el ${soloFecha(c.alta_en)}` : ""}` : "Dado de baja"}</small></div>
+        <fieldset disabled={!c.activo}><legend>Qué puede hacer por WhatsApp</legend>{datos.tareas_disponibles.map(t => <label key={t}><input type="checkbox" checked={c.tareas.includes(t)} onChange={e => void cambiarTarea(c, t, e.target.checked)} />{etiquetas[t]}</label>)}</fieldset>
         {c.activo && <div className="acciones">{c.tareas.includes("administrar_contactos") && <button onClick={() => abrir(() => setReemplazo(c.telefono))}>Reemplazar</button>}<button className="peligro" onClick={() => abrir(() => setBaja(c.telefono))}>Dar de baja</button></div>}
-      </article>) : <Vacio>Este productor todavía no tiene celulares cargados.</Vacio>}</div>
-      <h3>Historial</h3>
-      {datos.eventos.length ? <ol className="historial-contactos">{datos.eventos.map((e, i) => <li key={`${e.momento}-${i}`}><strong>{e.tipo.replaceAll("_", " ")}</strong><span>{e.telefono} · {e.actor}{e.detalle?.motivo ? ` · ${e.detalle.motivo}` : ""}</span><time>{fecha(e.momento)}</time></li>)}</ol> : <Vacio>Sin movimientos.</Vacio>}
+      </article>) : <Vacio>Este productor todavía no tiene celulares cargados.</Vacio>}</div>}
+      {seccion === "historial" && (datos.eventos.length ? <ol className="historial-contactos">{datos.eventos.map((e, i) => <li key={`${e.momento}-${i}`}><strong>{TIPOS_EVENTO[e.tipo] ?? e.tipo.replaceAll("_", " ")}</strong><span>{celularLegible(e.telefono)} · por {quien(e.actor)}{e.detalle?.motivo && !e.detalle.motivo.startsWith("cruce exacto") ? ` · ${e.detalle.motivo}` : ""}</span><time>{fecha(e.momento)}</time></li>)}</ol> : <Vacio>Sin movimientos.</Vacio>)}
     </>}
     {agregando && datos && <Ventana titulo="Agregar celular" tamano="chica" cerrar={() => setAgregando(false)}><form className="formulario-ventana" onSubmit={alta}>
       {errorVentana && <ErrorVisible mensaje={errorVentana} />}
@@ -122,14 +142,14 @@ function VentanaProductor({ productor, cerrar, cambio }: { productor: Productor;
       <div className="acciones"><button type="button" onClick={() => setAgregando(false)}>Cancelar</button><button className="primario">Agregar</button></div>
     </form></Ventana>}
     {reemplazo && <Ventana titulo="Reemplazar administrador" tamano="chica" cerrar={() => setReemplazo(null)}><form className="formulario-ventana" onSubmit={reemplazar}>
-      <p className="ayuda">El celular {reemplazo} pierde el acceso en la misma operación.</p>
+      <p className="ayuda">El celular {celularLegible(reemplazo)} pierde el acceso en la misma operación.</p>
       {errorVentana && <ErrorVisible mensaje={errorVentana} />}
-      <label>Celular nuevo<input name="nuevo" inputMode="tel" required pattern="[0-9]{8,20}" placeholder="5492644567890" autoFocus /></label>
+      <label>Celular nuevo<input name="nuevo" inputMode="tel" required pattern="[0-9]{8,20}" placeholder="5492644567890" title="Con 549 adelante, sin espacios: 5492644567890" autoFocus /></label>
       <label>Motivo<input name="motivo" required minLength={3} /></label>
       <div className="acciones"><button type="button" onClick={() => setReemplazo(null)}>Cancelar</button><button className="primario">Reemplazar</button></div>
     </form></Ventana>}
     {baja && <Ventana titulo="Dar de baja un celular" tamano="chica" cerrar={() => setBaja(null)}><form className="formulario-ventana" onSubmit={darDeBaja}>
-      <p className="ayuda">El celular {baja} deja de poder usar el bot para este productor.</p>
+      <p className="ayuda">El celular {celularLegible(baja)} deja de poder usar el bot para este productor.</p>
       {errorVentana && <ErrorVisible mensaje={errorVentana} />}
       <label>Motivo<input name="motivo" required minLength={3} autoFocus /></label>
       <div className="acciones"><button type="button" onClick={() => setBaja(null)}>Cancelar</button><button className="peligro">Dar de baja</button></div>
@@ -220,6 +240,8 @@ export function ContactosGestion() {
   const [productores, setProductores] = useState<Productor[] | null>(null); const [errorProductores, setErrorProductores] = useState("");
   const [productor, setProductor] = useState<Productor | null>(null);
   const [pendientes, setPendientes] = useState<Pendiente[]>([]);
+  const [caso, setCaso] = useState<Caso>("listo"); const [masivo, setMasivo] = useState<"vincular" | "descartar" | null>(null);
+  const [aviso, setAviso] = useState(""); const [errorPendientes, setErrorPendientes] = useState("");
   const [resolviendo, setResolviendo] = useState<Pendiente | null>(null); const [descartando, setDescartando] = useState<Pendiente | null>(null);
   const [consulta, setConsulta] = useState(""); const [resultados, setResultados] = useState<Productor[]>([]);
   const [guardias, setGuardias] = useState<Guardia[] | null>(null); const [errorGuardias, setErrorGuardias] = useState("");
@@ -231,7 +253,8 @@ export function ContactosGestion() {
     catch (x) { setProductores([]); setErrorProductores(mensaje(x, "No se pudieron leer los productores.")); }
   }
   async function cargarPendientes() {
-    try { setPendientes(await api<Pendiente[]>("contactos/pendientes/lista")); } catch { setPendientes([]); }
+    try { setPendientes(await api<Pendiente[]>("contactos/pendientes/lista")); setErrorPendientes(""); }
+    catch (x) { setPendientes([]); setErrorPendientes(mensaje(x, "No se pudieron leer los teléfonos por vincular.")); }
   }
   async function cargarGuardias() {
     try {
@@ -265,9 +288,33 @@ export function ContactosGestion() {
     catch (x) { setErrorVentana(mensaje(x, "No se pudo descartar.")); }
   }
 
+  async function vincularTodos() {
+    setErrorPendientes(""); setAviso("");
+    try {
+      const r = await api<ResultadoVincular>("contactos/pendientes/vincular-coincidencias", { method: "POST" });
+      const partes = [`Vinculados: ${r.vinculados}.`];
+      if (r.ya_estaban) partes.push(`${r.ya_estaban} ya estaban vinculados (filas repetidas en la planilla).`);
+      if (r.no_vinculados.length) partes.push(`No se vincularon ${r.no_vinculados.length}: ${r.no_vinculados.map(n => `${n.nombre} (${n.motivo})`).join("; ")}.`);
+      setAviso(partes.join(" "));
+      await cargarPendientes(); await cargarProductores();
+    } catch (x) { setErrorPendientes(mensaje(x, "No se pudieron vincular.")); }
+    setMasivo(null);
+  }
+
+  async function descartarSinNumero() {
+    setErrorPendientes(""); setAviso("");
+    try {
+      const r = await api<{ descartados: number }>("contactos/pendientes/descartar-sin-numero", { method: "POST" });
+      setAviso(`Descartadas ${r.descartados} filas sin número.`); await cargarPendientes();
+    } catch (x) { setErrorPendientes(mensaje(x, "No se pudieron descartar.")); }
+    setMasivo(null);
+  }
+
   function cerrarResolver() { setResolviendo(null); setConsulta(""); setResultados([]); setErrorVentana(""); }
 
-  const pestanas = [["productores", "Productores"], ["pendientes", `Teléfonos por vincular${pendientes.length ? ` (${pendientes.length})` : ""}`], ["guardias", "Tablets de guardia"]] as const;
+  const porCaso: Record<Caso, Pendiente[]> = { listo: [], elegir: [], sin_entregas: [], sin_numero: [] };
+  for (const p of pendientes) porCaso[p.caso]?.push(p);
+  const pestanas = [["productores", "Productores"], ["pendientes", `Teléfonos por vincular${porCaso.listo.length + porCaso.elegir.length ? ` (${porCaso.listo.length + porCaso.elegir.length})` : ""}`], ["guardias", "Tablets de guardia"]] as const;
   return <>
     <Pestanas opciones={pestanas} activa={vista} cambiar={setVista} />
     {vista === "productores" && <section className="tarjeta">
@@ -277,14 +324,29 @@ export function ContactosGestion() {
         { clave: "razonsocial", titulo: "Productor" },
         { clave: "codigos", titulo: "Códigos", valor: (p) => p.codigos.join(", ") },
         { clave: "clientecuit", titulo: "CUIT", valor: (p) => cuitLegible(p.clientecuit) },
-        { clave: "contactos", titulo: "Celulares", valor: (p) => p.contactos ? String(p.contactos) : "Ninguno" },
+        { clave: "contactos", titulo: "Celular", valor: (p) => p.celulares?.length ? `${celularLegible(p.celulares[0])}${p.celulares.length > 1 ? ` y ${p.celulares.length - 1} más` : ""}` : "Sin celular" },
         { clave: "ultima_entrega", titulo: "Última entrega", valor: (p) => p.ultima_entrega ? new Date(`${p.ultima_entrega}T12:00:00`).toLocaleDateString("es-AR") : "—" },
       ]} /> : !errorProductores && <Vacio>Todavía no hay productores.</Vacio>}
     </section>}
 
-    {vista === "pendientes" && !pendientes.length && <section className="tarjeta"><Vacio>No hay teléfonos por vincular.</Vacio></section>}
-    {vista === "pendientes" && pendientes.length > 0 && <section className="tarjeta pendientes-contactos"><div className="titulo-fila"><div><h2>Teléfonos por vincular</h2><p className="ayuda">Ordenados por cantidad estimada de entregas. Elegí el productor correcto o descartá el registro.</p></div><span className="estado">{pendientes.length}</span></div>
-      <div className="contactos-lista">{pendientes.map(p => <article className="contacto-fila" key={p.id}><div><strong>{p.nombre_excel}</strong><small>{p.telefono_crudo} · {p.sucursal || "Sin sucursal"} · {p.entregas} entregas</small></div><div className="acciones"><button onClick={() => { setErrorVentana(""); setResolviendo(p); void buscarProductores(p.nombre_excel); }}>Vincular</button><button className="peligro" onClick={() => { setErrorVentana(""); setDescartando(p); }}>Descartar</button></div></article>)}</div></section>}
+    {vista === "pendientes" && <section className="tarjeta pendientes-contactos">
+      <div className="titulo-fila"><div><h2>Teléfonos por vincular</h2><p className="ayuda">Celulares de la planilla de contactos de la bodega que no se pudieron asignar solos a un productor.</p></div></div>
+      {errorPendientes && <ErrorVisible mensaje={errorPendientes} />}
+      {aviso && <div className="aviso-exito" role="status">{aviso}</div>}
+      <Pestanas chica opciones={CASOS.map(([id, nombre]) => [id, `${nombre} (${porCaso[id].length})`] as const)} activa={caso} cambiar={setCaso} />
+      <p className="ayuda">{AYUDA_CASO[caso]}</p>
+      {caso === "listo" && porCaso.listo.length > 0 && <div className="acciones"><button className="primario" onClick={() => setMasivo("vincular")}>Vincular todos ({porCaso.listo.length})</button></div>}
+      {caso === "sin_numero" && porCaso.sin_numero.length > 0 && <div className="acciones"><button className="peligro" onClick={() => setMasivo("descartar")}>Descartar todas ({porCaso.sin_numero.length})</button></div>}
+      {porCaso[caso].length ? <Tabla etiqueta="Teléfonos por vincular" filas={porCaso[caso]} porPagina={10} columnas={[
+        { clave: "nombre_excel", titulo: "Nombre en la planilla" },
+        { clave: "telefono_crudo", titulo: caso === "sin_numero" ? "Lo que dice la planilla" : "Celular", valor: (p) => p.telefono ? celularLegible(p.telefono) : p.telefono_crudo },
+        { clave: "sucursal", titulo: "Bodega", valor: (p) => SUCURSALES[(p.sucursal ?? "").trim()] ?? (p.sucursal || "—") },
+        ...(caso === "listo" || caso === "elegir" ? [{ clave: "candidatos" as const, titulo: caso === "listo" ? "Productor" : "Productores con ese nombre", valor: (p: Pendiente) => p.candidatos.map(c => `${c.razonsocial} (${c.codigos.join(", ")})`).join(" · ") }] : []),
+        { clave: "id", titulo: "", valor: (p) => <span className="acciones">
+          {caso !== "sin_numero" && <button onClick={(e) => { e.stopPropagation(); setErrorVentana(""); setResolviendo(p); setResultados(p.candidatos.map(c => ({ ...c }))); setConsulta(""); }}>{caso === "listo" ? "Vincular" : "Elegir"}</button>}
+          <button className="peligro" onClick={(e) => { e.stopPropagation(); setErrorVentana(""); setDescartando(p); }}>Descartar</button></span> },
+      ]} /> : <Vacio>{VACIO_CASO[caso]}</Vacio>}
+    </section>}
 
     {vista === "guardias" && <section className="tarjeta">
       <div className="titulo-fila"><div><h2>Tablets de guardia</h2><p className="ayuda">Usuarios de la consola del portón. Cada tablet opera una sola bodega. Tocá una para cambiar sus datos, darle una clave nueva o deshabilitarla.</p></div>
@@ -302,7 +364,9 @@ export function ContactosGestion() {
     {productor && <VentanaProductor productor={productor} cerrar={() => setProductor(null)} cambio={() => void cargarProductores()} />}
     {nuevaTablet && <VentanaNuevaTablet cerrar={() => setNuevaTablet(false)} creada={() => void cargarGuardias()} />}
     {guardia && <VentanaTablet key={guardia.usuario} guardia={guardia} cerrar={() => setGuardia(null)} cambio={() => void cargarGuardias()} />}
-    {resolviendo && <Ventana titulo={`Vincular a ${resolviendo.nombre_excel}`} cerrar={cerrarResolver}><p className="ayuda">Sólo se crea el acceso cuando elegís un resultado. Tocá el productor correcto.</p>{errorVentana && <ErrorVisible mensaje={errorVentana} />}<label>Buscar productor<input value={consulta} onChange={e => void buscarProductores(e.target.value)} autoFocus /></label><div className="contactos-lista">{resultados.length ? resultados.map(p => <button className="resultado-productor" key={p.clientecuit} onClick={() => void resolver(p)}><strong>{p.razonsocial}</strong><small>{p.codigos.join(", ")} · CUIT {p.clientecuit}</small></button>) : <Vacio>{consulta.trim().length < 2 ? "Escribí al menos dos letras para buscar." : "No hay productores que coincidan."}</Vacio>}</div><div className="acciones"><button onClick={cerrarResolver}>Cancelar</button></div></Ventana>}
-    {descartando && <Ventana tamano="chica" titulo="Descartar teléfono" cerrar={() => setDescartando(null)}><form className="formulario-ventana" onSubmit={descartar}><p><strong>{descartando.nombre_excel}</strong> · {descartando.telefono_crudo}</p>{errorVentana && <ErrorVisible mensaje={errorVentana} />}<label>Motivo para descartarlo<input name="nota" required minLength={3} autoFocus /></label><div className="acciones"><button type="button" onClick={() => setDescartando(null)}>Cancelar</button><button className="peligro">Descartar</button></div></form></Ventana>}
+    {resolviendo && <Ventana titulo={`Vincular el celular ${resolviendo.telefono ? celularLegible(resolviendo.telefono) : resolviendo.telefono_crudo}`} cerrar={cerrarResolver}><p className="ayuda">En la planilla figura como <strong>{resolviendo.nombre_excel}</strong>. Tocá el productor correcto; si no está, buscalo por nombre o código.</p>{errorVentana && <ErrorVisible mensaje={errorVentana} />}<label>Buscar otro productor<input value={consulta} onChange={e => void buscarProductores(e.target.value)} placeholder="Nombre o código" /></label><div className="contactos-lista">{resultados.length ? resultados.map(p => <button className="resultado-productor" key={p.clientecuit} onClick={() => void resolver(p)}><strong>{p.razonsocial}</strong><small>{p.codigos.join(", ")} · CUIT {cuitLegible(p.clientecuit)}{p.ultima_entrega ? ` · última entrega ${new Date(`${p.ultima_entrega}T12:00:00`).toLocaleDateString("es-AR")}` : ""}</small></button>) : <Vacio>{consulta.trim().length < 2 ? "Escribí al menos dos letras para buscar." : "No hay productores que coincidan."}</Vacio>}</div><div className="acciones"><button onClick={cerrarResolver}>Cancelar</button></div></Ventana>}
+    {masivo === "vincular" && <Confirmacion abierto titulo={`¿Vincular ${porCaso.listo.length} celulares?`} detalle="Cada celular queda vinculado al productor que tiene el mismo nombre, con todos los permisos (ver informes, pedir turnos y administrar contactos), como al vincular uno a mano." confirmar={() => void vincularTodos()} cancelar={() => setMasivo(null)} />}
+    {masivo === "descartar" && <Confirmacion abierto titulo={`¿Descartar ${porCaso.sin_numero.length} filas?`} detalle="Estas filas de la planilla no tienen un número de celular (tienen un nombre de persona). Se descartan; el celular del productor se puede cargar después." confirmar={() => void descartarSinNumero()} cancelar={() => setMasivo(null)} />}
+    {descartando && <Ventana tamano="chica" titulo="Descartar teléfono" cerrar={() => setDescartando(null)}><form className="formulario-ventana" onSubmit={descartar}><p><strong>{descartando.nombre_excel}</strong> · {descartando.telefono ? celularLegible(descartando.telefono) : descartando.telefono_crudo}</p>{errorVentana && <ErrorVisible mensaje={errorVentana} />}<label>Motivo para descartarlo<input name="nota" required minLength={3} autoFocus /></label><div className="acciones"><button type="button" onClick={() => setDescartando(null)}>Cancelar</button><button className="peligro">Descartar</button></div></form></Ventana>}
   </>;
 }

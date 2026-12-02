@@ -1266,3 +1266,5 @@ label.tilde input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; f
 .opcion-problema:has(input:checked) { background: #fff3d6; border-color: #b7791f; }
 .opcion-no_hecho:has(input:checked) { background: #fde8e8; border-color: #b42318; }
 .paso-con-problema { display: block; }
+.datos-ficha{display:flex;flex-wrap:wrap;gap:12px 36px;margin:0 0 18px}.datos-ficha div{display:grid;gap:2px}.datos-ficha dt{font-size:.85rem;color:var(--texto-secundario,#64706a)}.datos-ficha dd{margin:0;font-weight:700;font-size:1.05rem}
+.numero-celular{font-size:1.25rem;font-variant-numeric:tabular-nums;letter-spacing:.02em}
