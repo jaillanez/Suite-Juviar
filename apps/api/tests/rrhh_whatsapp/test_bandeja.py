@@ -65,6 +65,14 @@ class PuertaFalsa:
         self.guardados.append((recorrido_id, sede, nombre, activo, actor))
         return {"id": recorrido_id or 5, "sede": sede, "nombre": nombre, "activo": activo}
 
+    def micro_bodegas(self):
+        return [{"sede": k, "activo": v, "actualizado_por": "admin", "actualizado_en": AHORA}
+                for k, v in getattr(self, "micro", {}).items()]
+
+    def configurar_micro(self, sede, activo, actor):
+        self.micro = {**getattr(self, "micro", {}), sede: activo}
+        return {"sede": sede, "activo": activo}
+
     def personal(self):
         return [{"telefono": "5492640000000", "legajo": "1210", "nombre": "PRUEBA, EMPLEADO", "empresa": "ENAV",
                  "recorrido_id": 1, "recorrido": "Rawson", "recorrido_sede": "chimbas"}]
@@ -465,3 +473,22 @@ def test_solo_rrhh_asigna_recorridos(perfil):
     assert c.get("/rrhh-whatsapp/personal").status_code == 403
     assert c.put("/rrhh-whatsapp/personal/5492640000000/recorrido", json={"recorrido_id": 2}).status_code == 403
     assert e.puerta.asignados == []
+
+
+def test_el_aviso_del_micro_se_prende_por_bodega_en_parametros():
+    e = Entorno()
+    e.servicio.sedes = {"chimbas": "Chimbas", "lavalle": "Lavalle"}
+    c = e.cliente("SUPERADMIN")
+    assert [(b["sede"], b["activo"]) for b in c.get("/rrhh-whatsapp/micro/bodegas").json()] == [
+        ("chimbas", False), ("lavalle", False)]  # sin configurar: apagado
+    r = c.put("/rrhh-whatsapp/micro/bodegas/chimbas", json={"activo": True})
+    assert r.status_code == 200 and r.json()["activo"] is True and e.puerta.micro == {"chimbas": True}
+    assert c.put("/rrhh-whatsapp/micro/bodegas/marte", json={"activo": True}).status_code == 404
+
+
+def test_solo_quien_maneja_parametros_prende_el_micro():
+    e = Entorno()
+    c = e.cliente("RRHH")
+    assert c.get("/rrhh-whatsapp/micro/bodegas").status_code == 403
+    assert c.put("/rrhh-whatsapp/micro/bodegas/chimbas", json={"activo": True}).status_code == 403
+    assert getattr(e.puerta, "micro", {}) == {}

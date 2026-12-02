@@ -56,6 +56,10 @@ class AsignacionEntrada(BaseModel):
     recorrido_id: int | None = Field(default=None, ge=1)
 
 
+class MicroEntrada(BaseModel):
+    activo: bool
+
+
 class RecorridoEntrada(BaseModel):
     sede: str = Field(max_length=30)
     nombre: str = Field(min_length=2, max_length=80)
@@ -154,6 +158,31 @@ def crear_router(servicio: BandejaRRHH, entorno: str = "prueba", sincronizar_cad
     @app.get("/sedes", dependencies=micro)
     def sedes():
         return [{"id": clave, "nombre": nombre} for clave, nombre in servicio.sedes.items()]
+
+    parametros = [Depends(exigir_permiso("parametros.gestionar"))]
+
+    @app.get("/micro/bodegas", dependencies=parametros)
+    def micro_bodegas():
+        """Parámetros: en qué bodegas está prendido el aviso «Llegó el micro» (infra/049)."""
+        try:
+            return servicio.micro_bodegas()
+        except Exception as exc:
+            _registro.warning("No se pudo leer el aviso del micro por bodega.", exc_info=True)
+            raise HTTPException(503, "No se pudo leer la base de la fila.") from exc
+
+    @app.put("/micro/bodegas/{sede}", dependencies=parametros)
+    def configurar_micro(entrada: MicroEntrada, sesion: SesionActual, sede: str = Path(pattern=r"^[a-z0-9_-]{2,30}$")):
+        try:
+            return servicio.configurar_micro(sede, entrada.activo, sesion.actor)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        except Exception as exc:
+            _registro.warning("No se pudo cambiar el aviso del micro.", exc_info=True)
+            raise HTTPException(503, "No se pudo guardar en la base de la fila.") from exc
 
     @app.get("/recorridos", dependencies=micro)
     def recorridos():
