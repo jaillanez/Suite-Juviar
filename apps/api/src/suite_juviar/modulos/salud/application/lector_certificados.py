@@ -38,8 +38,8 @@ def _imagenes_para_ia(nombre: str, contenido: bytes) -> list[tuple[str, bytes]]:
     extension = Path(nombre).suffix.lower()
     if extension in IMAGENES:
         return [(IMAGENES[extension], contenido)]
-    from suite_juviar.modulos.seleccion.infrastructure.extraccion_pdf import paginas_png
-    return [("image/png", pagina) for pagina in paginas_png(contenido, PAGINAS_PDF_IA, 2.0)]
+    from suite_juviar.plataforma import pdf
+    return [("image/png", pagina) for pagina in pdf.paginas_png(contenido, PAGINAS_PDF_IA, 2.0)]
 
 
 def analizar_certificado(

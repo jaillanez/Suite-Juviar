@@ -223,10 +223,10 @@ def test_ia_usa_la_clave_de_deepseek_de_la_lectura_de_cv(monkeypatch):
 
 def test_pdf_escaneado_se_manda_a_la_ia_como_imagen(monkeypatch):
     from suite_juviar.modulos.salud.application import lector_certificados
-    from suite_juviar.modulos.seleccion.infrastructure import extraccion_pdf
+    from suite_juviar.plataforma import pdf
 
     monkeypatch.setenv("SJ_IA_DEEPSEEK_API_KEY", "clave-de-prueba")
-    monkeypatch.setattr(extraccion_pdf, "paginas_png", lambda contenido, maximo, escala: [b"hoja1", b"hoja2"])
+    monkeypatch.setattr(pdf, "paginas_png", lambda contenido, maximo, escala: [b"hoja1", b"hoja2"])
     enviados = []
     monkeypatch.setattr(
         lector_certificados, "_leer_con_deepseek",
