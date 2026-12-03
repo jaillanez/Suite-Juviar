@@ -7,6 +7,7 @@ from ..domain.modelos import (
     AnulacionAsistencia,
     Asistencia,
     Dictado,
+    EnvioInvitacion,
     PlanillaEscaneada,
     Tema,
 )
@@ -21,6 +22,7 @@ class CapacitacionEnMemoria:
         self.planillas: dict[str, PlanillaEscaneada] = {}
         # La imagen va aparte para que listar la bandeja no cargue todos los archivos.
         self.archivos_planillas: dict[str, bytes] = {}
+        self.invitaciones: dict[str, EnvioInvitacion] = {}
 
     def guardar_tema(self, tema: Tema) -> None:
         self.temas[tema.id] = tema
@@ -104,3 +106,9 @@ class CapacitacionEnMemoria:
         if asistencia is None or asistencia.estado_firma != "PENDIENTE_FIRMA_PAPEL":
             raise ValueError("La asistencia no está pendiente de firma en papel")
         self.asistencias[clave] = replace(asistencia, estado_firma=FIRMADA_EN_PAPEL)
+
+    def guardar_invitacion(self, envio: EnvioInvitacion) -> None:
+        self.invitaciones[envio.dictado_id] = envio
+
+    def ultima_invitacion(self, dictado_id: str) -> EnvioInvitacion | None:
+        return self.invitaciones.get(dictado_id)

@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from suite_juviar.plataforma.empresas import normalizar_empresa
 
-from ..domain.modelos import Adjunto, PersonaLegajo
+from ..domain.modelos import Adjunto, PersonaLegajo, dni_buscado
 
 
 class FuenteLegajosSimulada:
@@ -19,8 +20,8 @@ class FuenteLegajosSimulada:
     def obtener(self, legajo: str) -> PersonaLegajo | None:
         return self._personas.get(legajo)
 
-    def buscar(self, *, apellido=None, legajo=None, sector=None, empresa=None):
-        return _filtrar(self._personas.values(), apellido, legajo, sector, empresa)
+    def buscar(self, *, apellido=None, legajo=None, sector=None, empresa=None, texto=None, dni=None):
+        return _filtrar(self._personas.values(), apellido, legajo, sector, empresa, texto, dni)
 
 
 class FuenteLegajosDesdePuerto:
@@ -43,26 +44,58 @@ class FuenteLegajosDesdePuerto:
             empresa=persona.empresa,
             sector=persona.sector,
             puesto=persona.puesto,
+            dni=_dni(persona),
         )
 
-    def buscar(self, *, apellido=None, legajo=None, sector=None, empresa=None):
+    def buscar(self, *, apellido=None, legajo=None, sector=None, empresa=None, texto=None, dni=None):
         personas = self._fuente.listar_activos()
         proyectadas = [
-            PersonaLegajo(p.legajo, p.nombre_completo, p.empresa, p.sector, p.puesto)
+            PersonaLegajo(p.legajo, p.nombre_completo, p.empresa, p.sector, p.puesto, _dni(p))
             for p in personas
         ]
-        return _filtrar(proyectadas, apellido, legajo, sector, empresa)
+        return _filtrar(proyectadas, apellido, legajo, sector, empresa, texto, dni)
 
     def buscar_texto(self, texto: str):
         """Busca por cualquier dato que soporte la fuente original (nombre, DNI o legajo)."""
         personas = self._fuente.buscar(texto)
         return [
-            PersonaLegajo(p.legajo, p.nombre_completo, p.empresa, p.sector, p.puesto)
+            PersonaLegajo(p.legajo, p.nombre_completo, p.empresa, p.sector, p.puesto, _dni(p))
             for p in personas
         ]
 
 
-def _filtrar(personas, apellido, legajo, sector, empresa):
+def _dni(persona) -> str:
+    return str(getattr(persona, "dni", "") or "").strip()
+
+
+def _coincide_dni(persona: PersonaLegajo, filtro: str | None) -> bool:
+    """DNI exacto si se escribió un DNI o un CUIL completo; si no, parte del DNI (5 cifras o más,
+    para no confundirlo con un número de legajo)."""
+    if not filtro:
+        return True
+    propio = re.sub(r"\D", "", persona.dni).lstrip("0")
+    if not propio:
+        return False
+    buscado = dni_buscado(filtro)
+    if buscado is not None:
+        return propio == buscado
+    digitos = re.sub(r"[\s.\-]", "", filtro)
+    return digitos.isdigit() and len(digitos) >= 5 and digitos.lstrip("0") in propio
+
+
+def _coincide_texto(persona: PersonaLegajo, texto: str | None) -> bool:
+    """Un solo cuadro de búsqueda: DNI, CUIL, apellido o legajo."""
+    t = (texto or "").strip()
+    if not t:
+        return True
+    if dni_buscado(t) is not None:
+        # Un DNI o un CUIL completos identifican a una persona: no se mezcla con legajos parecidos.
+        return _coincide_dni(persona, t) or persona.legajo == t
+    return (t.casefold() in persona.nombre_completo.casefold() or t.casefold() in persona.legajo.casefold()
+            or _coincide_dni(persona, t))
+
+
+def _filtrar(personas, apellido, legajo, sector, empresa, texto=None, dni=None):
     def contiene(valor: str, filtro: str | None) -> bool:
         return not filtro or filtro.casefold() in valor.casefold()
     empresa = normalizar_empresa(empresa)
@@ -70,6 +103,7 @@ def _filtrar(personas, apellido, legajo, sector, empresa):
         p for p in personas
         if contiene(p.nombre_completo, apellido) and contiene(p.legajo, legajo)
         and contiene(p.sector, sector) and contiene(p.empresa, empresa)
+        and _coincide_dni(p, dni) and _coincide_texto(p, texto)
     ], key=lambda p: (p.nombre_completo, p.legajo))
 
 

@@ -1,13 +1,32 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import date, datetime
+from dataclasses import MISSING, dataclass, fields
+from datetime import date, datetime, time
 from uuid import UUID
 
 
 def _obligatorio(nombre: str, valor: str) -> None:
     if not valor or not valor.strip():
         raise ValueError(f"{nombre} no puede estar vacío")
+
+
+def _leer_estado_guardado(self, estado: list[object] | tuple[object, ...]) -> None:
+    """Se guarda con pickle. Lo guardado antes de agregar un campo trae menos valores: el
+    __setstate__ que arma dataclasses con slots dejaría ese campo sin asignar (AttributeError
+    al leerlo), así que los que faltan toman su valor por defecto. Los campos nuevos van al final."""
+    campos = fields(self)
+    if len(estado) > len(campos):
+        raise ValueError(f"{type(self).__name__} guardado tiene más datos de los que se conocen.")
+    for campo, valor in zip(campos, estado, strict=False):
+        object.__setattr__(self, campo.name, valor)
+    for campo in campos[len(estado):]:
+        if campo.default is MISSING:
+            raise ValueError(f"A {type(self).__name__} guardado le falta «{campo.name}».")
+        object.__setattr__(self, campo.name, campo.default)
+
+
+def _estado(self) -> list[object]:
+    return [getattr(self, campo.name) for campo in fields(self)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +59,19 @@ class Dictado:
     convocatoria_tipo: str | None = None
     convocatoria_detalle: str | None = None
     convocados: tuple[str, ...] = ()
+    # Turno del dictado, con el mismo «desde/hasta» que los cronogramas de Turnos.
+    # Van al final: los dictados guardados antes no los tienen y se leen sin horario.
+    hora_desde: time | None = None
+    hora_hasta: time | None = None
+
+    __getstate__ = _estado
+    __setstate__ = _leer_estado_guardado
+
+    @property
+    def horario(self) -> str | None:
+        if self.hora_desde is None or self.hora_hasta is None:
+            return None
+        return f"{self.hora_desde:%H:%M} a {self.hora_hasta:%H:%M}"
 
     def __post_init__(self) -> None:
         _obligatorio("El identificador del dictado", self.id)
@@ -51,6 +83,10 @@ class Dictado:
             raise ValueError("Tipo de convocatoria inválido")
         if self.convocatoria_tipo and not self.convocados:
             raise ValueError("Una convocatoria debe declarar las personas alcanzadas")
+        if (self.hora_desde is None) != (self.hora_hasta is None):
+            raise ValueError("Indicá el horario completo: desde y hasta.")
+        if self.hora_desde is not None and self.hora_hasta is not None and self.hora_hasta <= self.hora_desde:
+            raise ValueError("El horario «hasta» tiene que ser posterior a «desde».")
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,3 +165,18 @@ class PlanillaEscaneada:
     revisada_en: datetime | None = None
     motivo_descarte: str | None = None
     resultado: dict | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EnvioInvitacion:
+    """Último envío por correo de la invitación a un dictado."""
+
+    dictado_id: str
+    enviado_en: datetime
+    enviado_por: str
+    invitados: int
+    enviados: int
+    sin_correo: tuple[str, ...]
+    fallidos: tuple[str, ...]
+    correo_configurado: bool
+    mensaje: str
