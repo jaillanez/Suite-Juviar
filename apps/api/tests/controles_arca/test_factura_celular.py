@@ -175,7 +175,7 @@ def test_con_qr_da_de_alta_controla_guarda_la_foto_y_no_duplica():
     factura = cuerpo["factura"]
     assert (factura["empresa"], factura["comprobante"], factura["autorizacion"]) == ("ENAV", "Factura A 00003-00001234", "CAE")
     assert factura["controlada"] and factura["tiene_foto"]
-    assert {x["numero"]: x["estado"] for x in factura["controles"]} == {1: "pendiente", 2: "ok", 3: "ok", 4: "ok", 5: "ok"}
+    assert {x["numero"]: x["estado"] for x in factura["controles"]} == {1: "pendiente", 2: "ok", 3: "ok", 4: "ok", 5: "ok", 6: "no_aplica"}
     assert conector.receptor == ENAV and len(conector.llamadas) == 2
     foto = c.get(f"/controles-arca/facturas/{factura['id']}/foto")
     assert foto.status_code == 200 and foto.content == JPEG and foto.headers["content-type"] == "image/jpeg"

@@ -191,7 +191,7 @@ def test_sin_certificado_inscripcion_y_comprobante_quedan_sin_configurar():
     conector = Conector()
     s = servicio(conector)
     factura = s.correr(alta(s).id, "administracion")
-    assert estados(factura) == {1: "pendiente", 2: "sin_configurar", 3: "ok", 4: "sin_configurar", 5: "ok"}
+    assert estados(factura) == {1: "pendiente", 2: "sin_configurar", 3: "ok", 4: "sin_configurar", 5: "ok", 6: "no_aplica"}
     assert conector.llamadas == []
     assert not factura.alerta
 
@@ -201,7 +201,7 @@ def test_corre_los_controles_y_guarda_cada_pdf_con_su_nombre():
     s = servicio(conector)
     configurado(s)
     factura = s.correr(alta(s).id, "administracion")
-    assert estados(factura) == {1: "pendiente", 2: "ok", 3: "ok", 4: "ok", 5: "ok"}
+    assert estados(factura) == {1: "pendiente", 2: "ok", 3: "ok", 4: "ok", 5: "ok", 6: "no_aplica"}
     # Se consulta con el CUIT del certificado; la empresa va como receptora de la factura.
     assert conector.llamadas == [("constancia", "homologacion", REPRESENTANTE, PROVEEDOR, True),
                                  ("constatar", "homologacion", REPRESENTANTE, 1, True)]
@@ -245,7 +245,7 @@ def test_controles_apagados_en_parametros_no_aplican():
     configurado(s)
     parametros(s, controles_activos=[2, 3])
     factura = s.correr(alta(s).id, "admin")
-    assert estados(factura) == {1: "no_aplica", 2: "ok", 3: "ok", 4: "no_aplica", 5: "no_aplica"}
+    assert estados(factura) == {1: "no_aplica", 2: "ok", 3: "ok", 4: "no_aplica", 5: "no_aplica", 6: "no_aplica"}
 
 
 def test_si_arca_no_responde_queda_para_reintentar():
@@ -494,7 +494,7 @@ def test_parametros_validan_cuits_y_urls():
         with pytest.raises(ValueError, match="sitio de ARCA"):
             parametros(s, url_rg18=engano)
     c = cliente("SUPERADMIN", s)
-    datos = {**s.vista_parametros(), "controles_activos": [1, 6]}
+    datos = {**s.vista_parametros(), "controles_activos": [1, 7]}
     datos.pop("actualizado_por"), datos.pop("actualizado_en")
     assert c.put("/controles-arca/parametros", json=datos).status_code == 422
     datos["controles_activos"] = [1, 2]

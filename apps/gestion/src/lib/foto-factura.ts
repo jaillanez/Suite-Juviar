@@ -149,3 +149,17 @@ export async function prepararFoto(archivo: File): Promise<{ qr: string; foto_ba
   const [qr, blob] = await Promise.all([buscarQr(img), comprimir(img)]);
   return { qr, foto_base64: await base64(blob), vista: URL.createObjectURL(blob) };
 }
+
+export const TOPE_PDF = 10 * 1024 * 1024;
+
+/** La factura en PDF que llegó por mail: va tal cual; el QR y el texto los lee el servidor. */
+export async function prepararPdf(archivo: File): Promise<{ qr: string; foto_base64: string; vista: string; pdf: string }> {
+  if (archivo.size > TOPE_PDF) throw new Error("El PDF es muy grande: el máximo es 10 MB.");
+  const cabecera = new Uint8Array(await archivo.slice(0, 5).arrayBuffer());
+  if (String.fromCharCode(...cabecera) !== "%PDF-") throw new Error("Ese archivo no es un PDF.");
+  return { qr: "", foto_base64: await base64(archivo), vista: "", pdf: archivo.name || "factura.pdf" };
+}
+
+export function esPdf(archivo: File): boolean {
+  return archivo.type === "application/pdf" || /\.pdf$/i.test(archivo.name);
+}

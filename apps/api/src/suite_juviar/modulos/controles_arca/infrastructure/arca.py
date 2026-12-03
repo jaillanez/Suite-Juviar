@@ -1,4 +1,5 @@
-"""Clientes SOAP de ARCA: WSAA (acceso), padrón A5 (constancia de inscripción) y WSCDC.
+"""Clientes SOAP de ARCA: WSAA (acceso), padrón A5 (constancia de inscripción), WSCDC y
+Reproweb (wsagr, RG 4035).
 
 Sin zeep: el XML se arma a mano y se lee con ElementTree. El pedido de acceso (TRA) se
 firma en CMS/PKCS#7 con el certificado del representante; el permiso que devuelve WSAA
@@ -27,6 +28,7 @@ from cryptography.hazmat.primitives.serialization import pkcs7
 from ..domain.modelos import (
     HORA_ARGENTINA,
     AccesoARCA,
+    CalificacionReproweb,
     Constancia,
     Constatacion,
     ErrorARCA,
@@ -39,16 +41,28 @@ ENDPOINTS = {
         "wsaa": "https://wsaahomo.afip.gov.ar/ws/services/LoginCms",
         "padron": "https://awshomo.afip.gov.ar/sr-padron/webservices/personaServiceA5",
         "wscdc": "https://wswhomo.afip.gov.ar/WSCDC/service.asmx",
+        "wsagr": "https://wswhomo.afip.gov.ar/wsagr/wsagr.asmx",
     },
     "produccion": {
         "wsaa": "https://wsaa.afip.gov.ar/ws/services/LoginCms",
         "padron": "https://aws.afip.gov.ar/sr-padron/webservices/personaServiceA5",
         "wscdc": "https://servicios1.afip.gov.ar/WSCDC/service.asmx",
+        "wsagr": "https://servicios1.afip.gov.ar/wsagr/wsagr.asmx",
     },
 }
 SERVICIO_PADRON = "ws_sr_constancia_inscripcion"
 SERVICIO_CDC = "wscdc"
+SERVICIO_AGR = "wsagr"
 _NS_CDC = "http://servicios1.afip.gob.ar/wscdc/"
+_NS_AGR = "http://servicios1.afip.gob.ar/wsagr/"
+# Errores de wsagr que significan que la empresa todavía no habilitó el servicio (RG 4035).
+_AGR_SIN_PERMISO = {"501"}
+AGR_FALTA_AUTORIZAR = ("Falta que la empresa autorice en ARCA el servicio «Reproweb (AGR)» para el certificado "
+                       "de Suite Juviar. Mientras tanto, controlalo a mano y subí el PDF.")
+
+
+class SinPermisoReproweb(ErrorARCA):
+    """La empresa todavía no autorizó el servicio de Reproweb para este certificado."""
 _SOBRE = ('<?xml version="1.0" encoding="UTF-8"?><soapenv:Envelope '
           'xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" {ns}><soapenv:Header/>'
           '<soapenv:Body>{cuerpo}</soapenv:Body></soapenv:Envelope>')
@@ -168,6 +182,7 @@ class ConectorARCAWeb:
         self._reloj = reloj
         self._endpoints = endpoints or ENDPOINTS
         self._bloqueo = RLock()
+        self._cache_agr: dict[str, dict[str, str]] = {}
 
     def _post(self, url: str, cuerpo: str, accion: str = "") -> bytes:
         try:
@@ -223,6 +238,71 @@ class ConectorARCAWeb:
         return leer_constatacion(self._post(self._endpoints[acceso.ambiente]["wscdc"], cuerpo,
                                             f"{_NS_CDC}ComprobanteConstatar"))
 
+    def _auth_agr(self, acceso: AccesoARCA, cuit: str) -> str:
+        try:
+            ticket = self.ticket(acceso, SERVICIO_AGR)
+        except ErrorARCA as exc:
+            # WSAA no da permiso para wsagr si el servicio no se autorizó al certificado.
+            if "autoriz" in str(exc).lower() or "notAuthorized" in str(exc):
+                raise SinPermisoReproweb(AGR_FALTA_AUTORIZAR) from exc
+            raise
+        return (f"<Auth><Token>{escape(ticket.token)}</Token><Sign>{escape(ticket.sign)}</Sign>"
+                f"<Cuit>{int(cuit)}</Cuit></Auth>")
+
+    def _codigos_agr(self, acceso: AccesoARCA, cuit: str, metodo: str) -> dict[str, str]:
+        clave = f"{acceso.ambiente}:{metodo}"
+        if clave not in self._cache_agr:
+            cuerpo = _SOBRE.format(ns="", cuerpo=f'<{metodo} xmlns="{_NS_AGR}">{self._auth_agr(acceso, cuit)}</{metodo}>')
+            self._cache_agr[clave] = leer_codigos_agr(self._post(self._endpoints[acceso.ambiente]["wsagr"], cuerpo,
+                                                                 f"{_NS_AGR}{metodo}"))
+        return self._cache_agr[clave]
+
+    def reproweb(self, acceso: AccesoARCA, cuit_consultante: str, cuit: str, periodo: str) -> CalificacionReproweb:
+        cuerpo = _SOBRE.format(ns="", cuerpo=(
+            f'<Consulta xmlns="{_NS_AGR}">{self._auth_agr(acceso, cuit_consultante)}'
+            f"<Periodo>{escape(periodo)}</Periodo><Cuit>{int(cuit)}</Cuit></Consulta>"))
+        pdo, rsp, obs, transaccion, fecha = leer_reproweb(
+            self._post(self._endpoints[acceso.ambiente]["wsagr"], cuerpo, f"{_NS_AGR}Consulta"), cuit)
+        descripciones, observaciones = {}, {}
+        try:  # las descripciones son de ayuda: si no vienen, queda el código
+            descripciones = self._codigos_agr(acceso, cuit_consultante, "ConsultaCodResp")
+            observaciones = self._codigos_agr(acceso, cuit_consultante, "ConsultaObs") if obs else {}
+        except ErrorARCA:
+            pass
+        observacion = f"{observaciones.get(obs, '')} (código {obs})".strip() if obs else ""
+        return CalificacionReproweb(pdo or periodo, rsp, descripciones.get(rsp, ""), observacion, transaccion, fecha)
+
+
+def _errores_agr(raiz: ET.Element | None) -> list[tuple[str, str]]:
+    return [(_texto(e, "Code"), _texto(e, "Msg")) for e in _todos(raiz, "Err") if _texto(e, "Code") or _texto(e, "Msg")]
+
+
+def leer_codigos_agr(contenido: bytes) -> dict[str, str]:
+    """ConsultaCodResp / ConsultaObs: código → descripción."""
+    raiz = _leer_xml(contenido, "Reproweb")
+    if falla := _falla(raiz):
+        raise ErrorARCA(f"Reproweb no respondió: {falla[:200]}")
+    return {codigo: _texto(r, "Msg") for r in _todos(raiz, "WsResp") if (codigo := _texto(r, "Code"))}
+
+
+def leer_reproweb(contenido: bytes, cuit: str) -> tuple[str, str, str, str, str]:
+    """Consulta: (período, código de respuesta, código de observación, transacción, fecha)."""
+    raiz = _leer_xml(contenido, "Reproweb")
+    if falla := _falla(raiz):
+        if "autoriz" in falla.lower():
+            raise SinPermisoReproweb(AGR_FALTA_AUTORIZAR)
+        raise ErrorARCA(f"Reproweb no respondió: {falla[:200]}")
+    detalle = next((d for d in _todos(raiz, "DetalleCuits") if _texto_hijo(d, "Cuit") == str(int(cuit))), None)
+    errores = _errores_agr(detalle) or [e for e in _errores_agr(raiz)
+                                         if detalle is None or e not in _errores_agr(detalle)]
+    if any(c in _AGR_SIN_PERMISO for c, _ in errores):
+        raise SinPermisoReproweb(AGR_FALTA_AUTORIZAR)
+    if detalle is None or not _texto_hijo(detalle, "Rsp"):
+        texto = "; ".join(f"{m} (código {c})" for c, m in errores)
+        raise ErrorARCA(f"Reproweb respondió con error: {texto[:200] or 'sin detalle'}")
+    return (_texto_hijo(detalle, "Pdo"), _texto_hijo(detalle, "Rsp"), _texto_hijo(detalle, "CodObs"),
+            _texto_hijo(detalle, "RTran"), _texto_hijo(detalle, "FTran"))
+
 
 def leer_constancia(contenido: bytes) -> Constancia:
     raiz = _leer_xml(contenido, "constancia de inscripción")
@@ -244,7 +324,13 @@ def leer_constancia(contenido: bytes) -> Constancia:
         monotributo = _texto(_buscar(mono, "categoriaMonotributo"), "descripcionCategoria") or "monotributo"
     errores = tuple((e.text or "").strip() for e in _hijos(_buscar(persona, "errorConstancia"), "error")
                     if (e.text or "").strip())
-    return Constancia(True, razon, _texto_hijo(generales, "estadoClave"), impuestos, monotributo, errores)
+    # Actividades del régimen general y, si es monotributista, la de su categoría.
+    actividades = tuple(dict.fromkeys(
+        (codigo, _texto_hijo(a, "descripcionActividad"))
+        for a in [*_hijos(regimen, "actividad"), *_hijos(mono, "actividad"), *_hijos(mono, "actividadMonotributista")]
+        if (codigo := _texto_hijo(a, "idActividad"))))
+    return Constancia(True, razon, _texto_hijo(generales, "estadoClave"), impuestos, monotributo, errores,
+                      actividades)
 
 
 def leer_constatacion(contenido: bytes) -> Constatacion:

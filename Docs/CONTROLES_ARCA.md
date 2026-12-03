@@ -6,11 +6,12 @@ queda **en rojo** («Alerta») en la lista.
 
 | N.º | Control | Cómo se hace |
 |-----|---------|--------------|
-| 1 | Control impositivo (Reproweb, agente de retención, consulta puntual) | A mano: necesita clave fiscal. Gestión lo deja **pendiente** con los enlaces; la persona baja el PDF de ARCA y lo sube. Si ese día ya se subió para el mismo proveedor con otra factura, se reusa. |
+| 1 | Control impositivo (Reproweb, consulta puntual) | Servicio web `wsagr` (RG 4035, método `Consulta`), con el CUIT de la empresa que recibió la factura y el período del mes en curso. Hace falta que cada empresa autorice en ARCA el servicio «AGR - Reproweb» al representante y lo asocie al certificado. Mientras no esté autorizado (o si se apaga en Parámetros) queda **pendiente** con los enlaces: la persona baja el PDF con clave fiscal y lo sube; si ese día ya se subió para el mismo proveedor, se reusa. Lo subido a mano no se pisa. |
 | 2 | Constancia de inscripción | Servicio web `ws_sr_constancia_inscripcion` (padrón A5, `getPersona_v2`). Alerta si no existe, la clave no está activa, ARCA no da la constancia o no tiene impuestos. |
 | 3 | Facturas apócrifas | Listado completo de ARCA, cruzado por CUIT. Alerta si figura. |
 | 4 | Autorización de la factura (CAE / CAEA / CAI) | Servicio web `wscdc` (`ComprobanteConstatar`). Alerta si ARCA no la aprueba. Las facturas de **controlador fiscal no se controlan** (se puede cambiar en Parámetros; si se apaga la excepción queda pendiente de control a mano). |
 | 5 | Agentes de retención (RG 18) | Listado completo de ARCA. Es informativo: nunca da alerta. |
+| 6 | Actividad del proveedor (uva) | Sólo en facturas marcadas «de uva». Las actividades de la constancia de inscripción (padrón A5) tienen que estar entre los códigos admitidos que se cargan en Parámetros; si ninguna está, alerta. Sin códigos cargados queda «Falta configurar». |
 
 Estados: bien, alerta, pendiente, no corresponde, falta configurar (sin certificado o sin
 CUIT de la empresa) y no se pudo consultar (ARCA no respondió: volver a correr). En los
@@ -148,3 +149,16 @@ da otro mientras siga vigente. SOAP con `httpx` y XML a mano (sin zeep). Algunos
 ARCA usan claves DH cortas: el cliente baja el nivel de cifrado aceptado (`SECLEVEL=1`) pero sigue
 verificando el certificado del servidor. Permisos: `controles_fiscales.operar` (perfiles
 Administración y Compras) y `parametros.gestionar` para Parámetros.
+
+## Factura en PDF, cámara de la compu y todas las constancias juntas
+
+- **PDF que llegó por mail**: en `/factura` (también desde Gestión → Controles ARCA → «Cargar factura: PDF,
+  foto o cámara») se arrastra el PDF o se elige el archivo. El servidor busca el QR de ARCA en las dos primeras
+  hojas dibujadas como imagen y, si no está, lee el texto del PDF (sin OCR ni IA externa). Un PDF escaneado sin
+  texto se lee como foto. El PDF (hasta 10 MB) queda guardado con la factura («Ver la factura (PDF)»).
+- **Cámara de la compu**: «Usar la cámara» abre la cámara conectada (o la del celular) y lee el QR solo; para una
+  factura sin QR está «Sacar foto así».
+- **Factura de uva**: casilla al cargarla (celular, PDF o a mano) y en la ficha de Gestión; al cambiarla se
+  vuelven a correr los controles.
+- **Constancias**: cada control tiene su PDF y además «Bajar todas las constancias» arma un .zip con los PDF de
+  los controles y la factura.
