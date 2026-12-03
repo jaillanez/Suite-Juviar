@@ -30,8 +30,9 @@ def test_cada_plantilla_cumple_las_reglas_de_meta(plantilla):
     cuerpo = plantilla.cuerpo.strip()
     assert not cuerpo.startswith("{{") and not cuerpo.endswith("}}")
     assert "\n" not in cuerpo and len(cuerpo) <= 1024
-    registro = plantilla.para_registrar()
-    assert registro["components"][0]["example"]["body_text"] == [list(plantilla.ejemplos)]
+    registro = plantilla.para_registrar("HANDLE-PDF" if plantilla.documento else None)
+    [cuerpo_meta] = [c for c in registro["components"] if c["type"] == "BODY"]
+    assert cuerpo_meta["example"]["body_text"] == [list(plantilla.ejemplos)]
 
 
 def test_el_texto_del_micro_es_el_de_la_plantilla():
@@ -201,9 +202,11 @@ def test_registrar_crea_solo_las_que_faltan():
     manejar, creadas = graph_de_plantillas({"turnos_asignados": "APPROVED", "llegada_micro": "PENDING"})
     lineas = []
     assert registrar_plantillas.registrar(cliente(manejar), salida=lineas.append) == 0
-    assert sorted(c["name"] for c in creadas) == ["enlace_clave_gestion", "enlace_clave_guardia",
-                                                  "mantenimiento_semanal", "mosto_virgen_demorado",
-                                                  "oferta_postergada"]
+    assert sorted(c["name"] for c in creadas) == ["camion_llamado", "enlace_clave_gestion", "enlace_clave_guardia",
+                                                  "invitacion_contacto", "mantenimiento_semanal",
+                                                  "mosto_virgen_demorado", "oferta_postergada"]
+    # La que lleva un PDF arriba se carga a mano (Meta pide un PDF de ejemplo ya subido).
+    assert any(linea.startswith("comprobante_descarga: lleva un PDF") for linea in lineas)
     assert all(c["language"] == "es_AR" and c["category"] == "UTILITY" for c in creadas)
     assert creadas[0]["components"][0]["example"]["body_text"]
     assert "turnos_asignados: APPROVED" in lineas and "llegada_micro: PENDING" in lineas
@@ -226,7 +229,8 @@ def test_si_meta_rechaza_una_sigue_con_las_demas():
 
     lineas = []
     assert registrar_plantillas.registrar(cliente(manejar), salida=lineas.append) == 1
-    assert sum("enviada a revisión" in linea for linea in lineas) == len(CATALOGO) - 1
+    con_pdf = sum(p.documento for p in CATALOGO.values())
+    assert sum("enviada a revisión" in linea for linea in lineas) == len(CATALOGO) - 1 - con_pdf
 
 
 def test_registrar_pide_token_y_cuenta(monkeypatch):

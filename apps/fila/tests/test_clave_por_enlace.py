@@ -52,7 +52,7 @@ def test_la_ruta_de_la_clave_no_se_confunde_con_una_sede(cliente):
 
 
 def test_el_service_worker_no_guarda_la_pagina_del_enlace():
-    assert "startsWith('/guardia/clave'))return" in SERVICE_WORKER and "fila-v3" in SERVICE_WORKER
+    assert "startsWith('/guardia/clave'))return" in SERVICE_WORKER and "fila-v4" in SERVICE_WORKER
 
 
 def test_canje_correcto_devuelve_usuario_y_bodega(cliente):

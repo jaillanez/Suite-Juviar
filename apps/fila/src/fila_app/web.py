@@ -39,6 +39,10 @@ color:#fff;padding:10px;text-align:center;font-weight:750;z-index:5}.oculto{disp
 margin:0 auto;max-height:90vh;overflow:auto}.caja h2{margin:0 0 8px}.caja .list button{margin:0;text-align:left;min-height:62px}
 .caja form{padding:0;box-shadow:none;background:transparent}.caja .cancelar{background:transparent;color:var(--ink);border:2px solid #bdc5bd}
 @media(min-width:700px){.velo{align-items:center}}
+.qr-ticket{margin:26px auto 0;max-width:280px;background:#fff;padding:14px;border-radius:16px}.qr-ticket svg{width:100%;height:auto;display:block}
+.qr-ticket p{font-size:.95rem;margin:8px 0 0}.video-qr{width:100%;border-radius:12px;background:#000;max-height:60vh}
+button.sonido{width:auto;min-height:44px;padding:8px 16px;margin:0 0 12px;background:#e4e8e3;color:var(--ink);font-weight:700}
+.espera button.sonido{background:#2b2923;color:#fff;position:fixed;right:16px;bottom:16px;margin:0}
 ::selection{background:#b5dac3;color:#102018}*{scrollbar-color:#789386 #eee9df}
 """
 
@@ -91,9 +95,13 @@ $('#alta').addEventListener('submit',async e=>{{e.preventDefault();$('#error').t
     return pagina("Llegada al portón", cuerpo, script)
 
 
-def ticket(ticket: str) -> str:
-    cuerpo = """<main id="estado" class="status"><div><p class="muted">Estado de tu camión</p>
-<h1 id="mensaje">Consultando…</h1><strong id="numero"></strong><p id="detalle"></p></div></main>"""
+def ticket(ticket: str, qr_svg: str = "") -> str:
+    """Estado del viaje. ``qr_svg``: el QR con la dirección del ticket, para que la guardia lo lea
+    con la tablet (se muestra mientras el camión espera que lo confirmen o está en la fila)."""
+    qr = (f'<div id="qrTicket" class="qr-ticket">{qr_svg}<p>Mostrale este código al guardia: '
+          'lo lee con la tablet.</p></div>') if qr_svg else ""
+    cuerpo = f"""<main id="estado" class="status"><div><p class="muted">Estado de tu camión</p>
+<h1 id="mensaje">Consultando…</h1><strong id="numero"></strong><p id="detalle"></p>{qr}</div></main>"""
     script = f"""
 async function actualizar(){{const r=await fetch('/api/publico/tickets/{ticket}');if(!r.ok)return;
  const d=await r.json(),m=document.querySelector('#mensaje'),n=document.querySelector('#numero'),x=document.querySelector('#detalle');
@@ -102,7 +110,8 @@ async function actualizar(){{const r=await fetch('/api/publico/tickets/{ticket}'
  else if(d.estado==='en_espera'){{m.textContent='Estás en la fila';x.textContent=(d.adelante||0)+' camión(es) adelante';}}
  else if(d.estado==='llamado'){{m.textContent='PASÁ A BÁSCULA';x.textContent='El guardia te está esperando.'}}
  else if(d.estado==='en_bascula'){{m.textContent='Ya pasaste a báscula';x.textContent='Gracias.'}}
- else{{m.textContent='Este registro está cerrado';x.textContent=d.estado;}}}}
+ else{{m.textContent='Este registro está cerrado';x.textContent=d.estado;}}
+ const q=document.querySelector('#qrTicket');if(q)q.classList.toggle('oculto',!['pendiente','en_espera'].includes(d.estado))}}
 actualizar();setInterval(actualizar,15000);
 """
     return pagina("Estado del camión", cuerpo, script)
@@ -135,6 +144,67 @@ async function esOrganica(){const r=await elegir('¿La carga es orgánica?',[['s
 """
 
 
+# Aviso sonoro cuando llaman a un camión (consola y pantalla de espera). Dos tonos con WebAudio,
+# sin archivos. Se apaga con el botón «Sonido» y queda así en ese equipo (localStorage). El
+# navegador sólo deja sonar después de que alguien tocó la pantalla una vez.
+SONIDO_JS = r"""
+const SILENCIO='fila-silencio';let audio=null,llamadosVistos=null;
+const silencio=()=>localStorage.getItem(SILENCIO)==='1';
+function prepararAudio(){try{audio=audio||new (window.AudioContext||window.webkitAudioContext)();if(audio.state==='suspended')audio.resume()}catch(_){}}
+function sonar(){if(silencio())return;prepararAudio();if(!audio)return;const t=audio.currentTime;
+ [[0,880],[0.35,1175]].forEach(([d,f])=>{const o=audio.createOscillator(),g=audio.createGain();o.type='sine';o.frequency.value=f;
+  g.gain.setValueAtTime(0.0001,t+d);g.gain.exponentialRampToValueAtTime(0.6,t+d+0.02);g.gain.exponentialRampToValueAtTime(0.0001,t+d+0.3);
+  o.connect(g).connect(audio.destination);o.start(t+d);o.stop(t+d+0.32)})}
+function pintarSonido(){const b=document.getElementById('sonido');if(!b)return;const s=silencio();
+ b.textContent=s?'Sonido apagado: tocá para prenderlo':'Sonido prendido: tocá para apagarlo';b.setAttribute('aria-pressed',String(!s))}
+function cambiarSonido(){localStorage.setItem(SILENCIO,silencio()?'0':'1');pintarSonido();if(!silencio())sonar()}
+function avisarLlamados(ids){const nuevos=llamadosVistos?ids.filter(i=>!llamadosVistos.has(i)):[];llamadosVistos=new Set(ids);if(nuevos.length)sonar()}
+addEventListener('pointerdown',prepararAudio,{once:true});
+document.addEventListener('DOMContentLoaded',()=>{const b=document.getElementById('sonido');if(b){b.onclick=cambiarSonido;pintarSonido()}});
+"""
+
+
+# Leer el QR del ticket del chofer con la cámara de la tablet. Primero el lector del navegador
+# (BarcodeDetector, en Chrome de Android); si no está, ZXing servido por esta misma app
+# (/fila-qr.js, guardado para usar sin señal). El ticket se reconoce por su huella (SHA-256 del
+# código) entre los camiones de la última lectura de la fila: anda sin conexión y la confirmación
+# va a la misma cola offline de siempre.
+QR_JS = r"""
+function cargarZxing(){return window.ZXing?Promise.resolve(window.ZXing):new Promise((ok,no)=>{const s=document.createElement('script');
+ s.src='/fila-qr.js';s.onload=()=>ok(window.ZXing);s.onerror=no;document.head.appendChild(s)})}
+async function lectorNativo(){if(!('BarcodeDetector' in window))return null;try{const f=await BarcodeDetector.getSupportedFormats();
+ if(!f.includes('qr_code'))return null;const d=new BarcodeDetector({formats:['qr_code']});return async v=>{const r=await d.detect(v);return r[0]?.rawValue||null}}catch(_){return null}}
+async function lectorZxing(){const Z=await cargarZxing(),lector=new Z.QRCodeReader(),c=document.createElement('canvas'),g=c.getContext('2d',{willReadFrequently:true});
+ return async v=>{const w=v.videoWidth,h=v.videoHeight;if(!w||!h)return null;const k=Math.min(1,800/Math.max(w,h));c.width=Math.round(w*k);c.height=Math.round(h*k);
+  g.drawImage(v,0,0,c.width,c.height);const px=g.getImageData(0,0,c.width,c.height).data,lum=new Uint8ClampedArray(c.width*c.height);
+  for(let i=0,j=0;j<lum.length;i+=4,j++)lum[j]=(px[i]*299+px[i+1]*587+px[i+2]*114)/1000;
+  try{return lector.decode(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.RGBLuminanceSource(lum,c.width,c.height)))).getText()}catch(_){return null}}}
+function motivoCamara(x){const n=(x&&x.name)||'';if(n==='NotAllowedError')return 'La tablet no dio permiso para usar la cámara. Habilitalo en los permisos del navegador y probá de nuevo.';
+ if(n==='NotFoundError'||n==='OverconstrainedError')return 'No se encontró una cámara en este equipo.';if(n==='NotReadableError')return 'La cámara está ocupada por otra app. Cerrala y probá de nuevo.';
+ return 'No se pudo abrir la cámara. Buscá el camión en la lista.'}
+function leerCodigo(){return new Promise(async ok=>{
+ if(!navigator.mediaDevices?.getUserMedia){await avisar('La cámara sólo funciona entrando por la dirección segura (https).');ok(null);return}
+ caja.innerHTML='<h2>Leer el QR del ticket</h2><p class="muted">Apuntá la cámara al código que el chofer tiene en el celular. Se cierra sola cuando lo lee.</p><video id="videoQr" class="video-qr" muted playsinline></video><button class="cancelar" id="cancelarQr">Cancelar</button>';
+ velo.classList.remove('oculto');let flujo=null,vivo=true;
+ const fin=v=>{if(!vivo)return;vivo=false;flujo?.getTracks().forEach(t=>t.stop());velo.classList.add('oculto');caja.innerHTML='';ok(v)};
+ document.getElementById('cancelarQr').onclick=()=>fin(null);
+ try{flujo=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});if(!vivo){flujo.getTracks().forEach(t=>t.stop());return}
+  const v=document.getElementById('videoQr');v.srcObject=flujo;await v.play();const leer=(await lectorNativo())||(await lectorZxing());
+  const vuelta=async()=>{if(!vivo)return;let t=null;try{t=await leer(v)}catch(_){}if(t){fin(t);return}setTimeout(vuelta,200)};vuelta()}
+ catch(x){const abierta=vivo;fin(null);if(abierta)await avisar(motivoCamara(x))}})}
+function tokenDeTicket(t){const x=String(t||'').trim();const m=x.match(/\/t\/([A-Za-z0-9_-]{20,200})(?:[?#/]|$)/)||x.match(/^([A-Za-z0-9_-]{20,200})$/);return m?m[1]:null}
+async function huellaTicket(token){const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('').slice(0,32)}
+async function leerTicket(){const texto=await leerCodigo();if(!texto)return;const token=tokenDeTicket(texto);
+ if(!token){await avisar('Ese código no es un ticket de la fila. Pedile al chofer que abra su ticket en el celular.');return}
+ if(!window.crypto?.subtle){await avisar('Para leer tickets hay que entrar por la dirección segura (https).');return}
+ const h=await huellaTicket(token),p=datos.pendientes.find(x=>x.ticket_huella===h);
+ if(p){const r=await elegir('Ticket del camión '+p.patente+(p.productor_texto?' · '+p.productor_texto:''),[['si','Confirmar su llegada']]);if(r==='si')await confirmar(p.id);return}
+ const ya=[...datos.espera,...datos.llamados].find(x=>x.ticket_huella===h);
+ if(ya){await avisar('Ese camión ya está confirmado: es el N.º '+ya.numero_dia+' ('+ya.patente+').');return}
+ await avisar('No encontramos ese ticket entre los camiones por confirmar de esta bodega. Puede ser de otra bodega o estar vencido: buscalo en la lista o cargalo a mano.')}
+"""
+
+
 def guardia(sede: str, variedades: Iterable[str] = ()) -> str:
     cuerpo = f"""<div id="offline" class="offline oculto">Sin conexión — <span>0</span> acciones por enviar</div>
 <main id="ingreso"><p class="muted">Guardia · {sede.title()}</p><h1>Ingresar</h1>
@@ -142,10 +212,12 @@ def guardia(sede: str, variedades: Iterable[str] = ()) -> str:
 <label for="clave">Clave</label><div class="con-ojo"><input id="clave" type="password" autocomplete="current-password" required><button type="button" class="ojo" aria-label="Mostrar clave" aria-pressed="false" onclick="const c=document.getElementById('clave');const ver=c.type==='password';c.type=ver?'text':'password';this.setAttribute('aria-pressed',ver);this.setAttribute('aria-label',ver?'Ocultar clave':'Mostrar clave')"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
 <button>Entrar</button><p id="errorIngreso" role="alert"></p></form></main>
 <main id="aplicacion" class="oculto"><p class="muted">Guardia · {sede.title()}</p><h1>Fila del portón</h1>
+<button id="sonido" class="sonido" type="button" aria-pressed="true">Sonido prendido: tocá para apagarlo</button>
 <section id="organica" class="panel organica oculto" aria-live="polite"></section>
 <section id="seccionMicro" class="oculto"><h2>Micro del personal</h2><p class="muted">Cuando llega el micro, tocá el botón y elegí el recorrido: el personal de ese recorrido recibe el aviso por WhatsApp.</p><button id="llegoMicro">Llegó el micro</button></section>
 <section id="seccionRemitos" class="oculto"><h2>Remitos de salida</h2><p class="muted">Equipos y herramientas que salen a talleres. Sin remito autorizado no sale nada.</p><div id="remitos" class="list"></div></section>
 <input id="camaraPatente" type="file" accept="image/*" capture="environment" class="oculto">
+<button id="leerQr">Leer QR del ticket</button>
 <button id="altaDirecta" class="secondary">+ Camión sin celular</button><h2>Por confirmar</h2><div id="pendientes" class="list"></div>
 <h2>Fila</h2><button id="siguiente">Llamar siguiente</button><div id="fila" class="list"></div>
 <h2>Llamados</h2><div id="llamados" class="list"></div>
@@ -158,7 +230,7 @@ def guardia(sede: str, variedades: Iterable[str] = ()) -> str:
 <div id="resultadosProductor" class="list"></div><button id="manualProductor" class="secondary">No está en la lista</button>
 <button id="cancelarProductor" class="danger">Cancelar</button></section></main>
 <div id="velo" class="velo oculto" role="dialog" aria-modal="true"><div id="caja" class="caja"></div></div>"""
-    script = DIALOGOS_JS + f"""
+    script = DIALOGOS_JS + SONIDO_JS + QR_JS + f"""
 const sede='{sede}';let token=sessionStorage.getItem('guardia-token')||'';
 let H={{'content-type':'application/json','x-guardia-token':token}};
 const id=()=>crypto.randomUUID(),ahora=()=>new Date().toISOString();let datos={{pendientes:[],espera:[],llamados:[]}};
@@ -189,6 +261,7 @@ camaraPatente.onchange=async()=>{{const a=camaraPatente.files[0],viaje=fotoViaje
 function pintar(){{pintarOrganica();pendientes.innerHTML=datos.pendientes.map(x=>filaHtml(x,`<button onclick="confirmar(${{x.id}})">Confirmar</button><button class="danger" onclick="cerrar(${{x.id}},'rechazar')">Rechazar</button>`)).join('')||'<p class="muted">Ninguno.</p>';
  fila.innerHTML=datos.espera.map((x,i)=>filaHtml(x,`<span class="tag">${{['','Orgánico','Con turno','Espontáneo'][x.grupo]}}</span><button class="secondary" onclick="llamar(${{x.id}},${{i}})">Llamar</button><button class="danger" onclick="cerrar(${{x.id}},'cancelar')">Sacar de la fila</button>`)).join('')||'<p class="muted">Fila vacía.</p>';
  pintarRemitos();seccionMicro.classList.toggle('oculto',!(datos.recorridos||[]).length);
+ avisarLlamados(datos.llamados.map(x=>x.id));
  llamados.innerHTML=datos.llamados.map(x=>filaHtml(x,`<button onclick="accion(${{x.id}},'paso')">Pasó</button><button class="secondary" onclick="accion(${{x.id}},'no_vino')">No vino</button><button class="danger" onclick="cerrar(${{x.id}},'cancelar')">Cancelar</button>`)).join('')||'<p class="muted">Ninguno.</p>';}}
 function pintarRemitos(){{const xs=datos.remitos||[];seccionRemitos.classList.toggle('oculto',!xs.length);
  remitos.innerHTML=xs.map(r=>`<article class="row remito"><div><strong>Remito N.º ${{esc(r.numero)}}</strong> → ${{esc(r.destino)}}
@@ -215,6 +288,7 @@ async function llamar(viaje,pos){{let motivo=null;if(pos>0){{motivo=await elegir
 async function cerrar(viaje,accionCierre){{const motivo=await elegirMotivo(motivosCierre,accionCierre==='rechazar'?'Elegí por qué se rechaza':'Elegí por qué se saca de la fila');if(motivo)await accion(viaje,accionCierre,motivo)}}
 async function accion(viaje,a,motivo=null){{await enviar('/api/guardia/viajes/'+viaje+'/'+a,{{id_cliente:id(),momento_cliente:ahora(),motivo}})}}
 siguiente.onclick=()=>datos.espera[0]&&accion(datos.espera[0].id,'llamar');
+leerQr.onclick=()=>leerTicket();
 async function db(){{return new Promise((ok,no)=>{{const q=indexedDB.open('fila-offline',2);q.onupgradeneeded=()=>{{if(!q.result.objectStoreNames.contains('acciones'))q.result.createObjectStore('acciones',{{keyPath:'id'}});if(!q.result.objectStoreNames.contains('productores'))q.result.createObjectStore('productores',{{keyPath:'clientecuit'}})}};q.onsuccess=()=>ok(q.result);q.onerror=no}})}}
 async function copiarProductores(){{try{{const r=await fetch('/api/guardia/'+sede+'/productores-copia',{{headers:H}});if(!r.ok)return;const xs=await r.json(),d=await db(),tx=d.transaction('productores','readwrite'),s=tx.objectStore('productores');s.clear();xs.forEach(x=>s.put(x))}}catch{{}}}}
 async function buscarLocal(q){{const d=await db();return new Promise(ok=>{{const x=d.transaction('productores').objectStore('productores').getAll();x.onsuccess=()=>{{const ts=q.toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').split(/\\s+/).filter(t=>t.length>1);ok(ts.length?x.result.filter(p=>ts.every(t=>(p.busqueda||'').split(' ').includes(t))||p.codigos?.includes(q.toUpperCase())).slice(0,20):[])}}}})}}
@@ -228,9 +302,10 @@ addEventListener('online',sincronizar);navigator.serviceWorker?.register('/fila-
 
 
 def pantalla(sede: str) -> str:
-    cuerpo = f"""<main><p>Portón · {sede.title()}</p><h1>Próximos camiones</h1><div id="lista" class="pantalla-fila"></div></main>"""
-    script = f"""async function ver(){{const r=await fetch('/api/pantalla/{sede}?token='+encodeURIComponent(location.hash.slice(1)));
-if(!r.ok)return;const d=await r.json();lista.innerHTML=d.llamados.map(x=>`<div class="parpadea"><strong>${{x.numero_dia}} · ${{x.patente}}</strong> — PASE A BÁSCULA</div>`).join('')||'<p>Sin llamados.</p>'}}ver();setInterval(ver,5000)"""
+    cuerpo = f"""<main><p>Portón · {sede.title()}</p><h1>Próximos camiones</h1><div id="lista" class="pantalla-fila"></div></main>
+<button id="sonido" class="sonido" type="button" aria-pressed="true">Sonido prendido: tocá para apagarlo</button>"""
+    script = SONIDO_JS + f"""async function ver(){{const r=await fetch('/api/pantalla/{sede}?token='+encodeURIComponent(location.hash.slice(1)));
+if(!r.ok)return;const d=await r.json();avisarLlamados(d.llamados.map(x=>x.id));lista.innerHTML=d.llamados.map(x=>`<div class="parpadea"><strong>${{x.numero_dia}} · ${{x.patente}}</strong> — PASE A BÁSCULA</div>`).join('')||'<p>Sin llamados.</p>'}}ver();setInterval(ver,5000)"""
     return pagina("Pantalla de espera", cuerpo, script, "espera")
 
 
@@ -295,4 +370,4 @@ $('#formClave').addEventListener('submit',async e=>{e.preventDefault();$('#error
 
 MANIFEST = '{"name":"Fila Juviar","short_name":"Fila","start_url":"/guardia/chimbas","display":"standalone","background_color":"#f4f0e7","theme_color":"#12633d","icons":[]}'
 # La página del enlace para elegir la clave no se guarda en el teléfono: su dirección lleva el código.
-SERVICE_WORKER = """const C='fila-v3';self.addEventListener('install',e=>e.waitUntil(caches.open(C).then(c=>c.addAll(['/guardia/chimbas','/guardia/lavalle','/guardia/media-agua','/fila-manifest.json']))));self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(xs=>Promise.all(xs.filter(x=>x!==C).map(x=>caches.delete(x))))));self.addEventListener('fetch',e=>{if(new URL(e.request.url).pathname.startsWith('/guardia/clave'))return;if(e.request.method==='GET')e.respondWith(fetch(e.request).then(r=>{let x=r.clone();caches.open(C).then(c=>c.put(e.request,x));return r}).catch(()=>caches.match(e.request)))})"""
+SERVICE_WORKER = """const C='fila-v4';self.addEventListener('install',e=>e.waitUntil(caches.open(C).then(c=>c.addAll(['/guardia/chimbas','/guardia/lavalle','/guardia/media-agua','/fila-manifest.json','/fila-qr.js']))));self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(xs=>Promise.all(xs.filter(x=>x!==C).map(x=>caches.delete(x))))));self.addEventListener('fetch',e=>{if(new URL(e.request.url).pathname.startsWith('/guardia/clave'))return;if(e.request.method==='GET')e.respondWith(fetch(e.request).then(r=>{let x=r.clone();caches.open(C).then(c=>c.put(e.request,x));return r}).catch(()=>caches.match(e.request)))})"""
