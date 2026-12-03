@@ -6,7 +6,7 @@ import { Empresa, Perfil, perfiles } from "@/lib/acceso";
 import { normalizarCodigo } from "@/lib/codigos";
 import { api } from "@/lib/api";
 import { hoyLocal } from "@/lib/fechas";
-import { importeEscrito, prepararFoto } from "@/lib/foto-factura";
+import { esPdf, importeEscrito, prepararFoto, prepararPdf } from "@/lib/foto-factura";
 import { LectorQrFactura } from "./lector-qr-factura";
 
 // Pantallas para el celular: una tarea por pantalla, botones grandes y palabras simples.
@@ -394,7 +394,7 @@ function FirmarCapacitacion({ volver }: { volver: () => void }) {
 
 type EstadoArca = "ok" | "alerta" | "pendiente" | "no_aplica" | "sin_configurar" | "error" | "sin_correr";
 type ControlArca = { numero: number; nombre: string; estado: EstadoArca; estado_nombre: string; detalle: string };
-type FacturaArca = { id: string; empresa: string; cuit_emisor: string; razon_social: string; comprobante: string; fecha: string; importe_total: number; moneda?: string; importe_texto?: string; alerta: boolean; controles: ControlArca[] };
+type FacturaArca = { id: string; empresa: string; cuit_emisor: string; razon_social: string; comprobante: string; fecha: string; importe_total: number; moneda?: string; importe_texto?: string; alerta: boolean; controles: ControlArca[]; es_uva?: boolean };
 type DatosFactura = { empresa?: string | null; cuit_emisor: string | null; tipo_comprobante: number | null; punto_venta: number | null; numero: number | null; fecha: string | null; importe_total: number | null; autorizacion: string | null; codigo_autorizacion: string | null };
 // Con PIN, una factura que ya había cargado otra persona vuelve recortada: sin controles ni quién la cargó.
 type FacturaAjena = Pick<FacturaArca, "comprobante" | "empresa" | "cuit_emisor" | "fecha" | "importe_total" | "moneda" | "importe_texto">;
@@ -405,7 +405,8 @@ type Propuesta = { datos: DatosFactura; motor: string; texto_detectado: boolean;
 // Si el servidor encuentra el QR que el celular no pudo leer, contesta como /celular/qr y agrega el QR leído.
 type RespuestaLeer = Propuesta | (RespuestaFactura & { qr: string });
 type CatalogoArca = { empresas: string[]; tipos_comprobante: Record<string, string>; autorizaciones: Record<string, string>; monedas?: Record<string, string>; faltantes: string[]; lectura_ia_externa: boolean };
-type Foto = { qr: string; foto_base64: string; vista: string };
+// ``pdf``: nombre del archivo cuando la factura es el PDF que llegó por mail (no hay vista previa).
+type Foto = { qr: string; foto_base64: string; vista: string; pdf?: string };
 
 // Semáforo: verde bien, rojo alerta, amarillo no se pudo controlar, gris pendiente o no corresponde.
 const SEMAFORO: Record<EstadoArca, { color: string; simbolo: string }> = {
@@ -419,6 +420,8 @@ const pesosAR = (v: number) => v.toLocaleString("es-AR", { style: "currency", cu
 /** Misma pantalla para Gestión (`/factura`) y para quien entra con link + PIN (`/subir`, con `subida`). */
 export function ControlarFactura({ volver, subida }: { volver: () => void; subida?: { salir: () => void } }) {
   const entrada = useRef<HTMLInputElement>(null);
+  const archivo = useRef<HTMLInputElement>(null);
+  const [esUva, setEsUva] = useState(false); const [arrastrando, setArrastrando] = useState(false);
   const [catalogo, setCatalogo] = useState<CatalogoArca | null>(null);
   const [foto, setFoto] = useState<Foto | null>(null);
   const [ocupado, setOcupado] = useState(""); const [error, setError] = useState("");
@@ -429,7 +432,7 @@ export function ControlarFactura({ volver, subida }: { volver: () => void; subid
   const [enVivo, setEnVivo] = useState(false);
   const [qrServidor, setQrServidor] = useState(""); const [moneda, setMoneda] = useState("PES");
   useEffect(() => { api<CatalogoArca>("controles-arca/celular/catalogo").then(setCatalogo).catch(x => setError(mensaje(x, "No pudimos leer la configuración de los controles."))); }, []);
-  useEffect(() => () => { if (foto) URL.revokeObjectURL(foto.vista); }, [foto]);
+  useEffect(() => () => { if (foto?.vista) URL.revokeObjectURL(foto.vista); }, [foto]);
   function otra() { setFoto(null); setResultado(null); setAjena(null); setElegir(null); setPropuesta(null); setError(""); setQrServidor(""); setMoneda("PES"); }
   // Con PIN no hay menú de Gestión: «volver» lleva a la pantalla de la cámara.
   const inicio = subida ? otra : volver;
@@ -441,7 +444,7 @@ export function ControlarFactura({ volver, subida }: { volver: () => void; subid
   }
   async function conQr(f: Foto, empresa?: string) {
     setOcupado("Controlando en ARCA…"); setError("");
-    try { mostrar(await api<RespuestaFactura>("controles-arca/celular/qr", { method: "POST", body: JSON.stringify({ qr: f.qr, foto_base64: f.foto_base64, empresa }) })); }
+    try { mostrar(await api<RespuestaFactura>("controles-arca/celular/qr", { method: "POST", body: JSON.stringify({ qr: f.qr, foto_base64: f.foto_base64, empresa, es_uva: esUva }) })); }
     catch (x) { setError(mensaje(x, "No se pudo controlar la factura. Revisá la conexión y probá de nuevo.")); }
     finally { setOcupado(""); }
   }
@@ -457,7 +460,8 @@ export function ControlarFactura({ volver, subida }: { volver: () => void; subid
   async function sinQr(f: Foto) {
     // Primero el servidor busca el QR con más pasadas. Si no está, los datos se leen de la foto y la
     // persona los confirma: nunca se controla sin confirmar.
-    const iaExterna = Boolean(catalogo?.lectura_ia_externa);
+    // El PDF trae su texto: el servidor lo lee sin IA externa.
+    const iaExterna = Boolean(catalogo?.lectura_ia_externa) && !f.pdf;
     setOcupado("Buscando el QR en la foto…"); setError("");
     try {
       // Con IA externa, antes de pedir permiso para mandar la foto se busca sólo el QR (no sale nada).
@@ -475,14 +479,22 @@ export function ControlarFactura({ volver, subida }: { volver: () => void; subid
   }
   function leidaEnVivo(f: Foto) { setEnVivo(false); otra(); setFoto(f); void conQr(f); }
   function camaraEnVivo() { otra(); setEnVivo(true); }
-  async function elegida(archivo: File | undefined) {
-    if (!archivo) return;
-    otra(); setOcupado("Buscando el código QR…");
+  async function elegida(elegido: File | undefined) {
+    if (!elegido) return;
+    otra(); setOcupado(esPdf(elegido) ? "Leyendo el PDF…" : "Buscando el código QR…");
     try {
-      const f = await prepararFoto(archivo); setFoto(f);
+      if (esPdf(elegido)) { const f = await prepararPdf(elegido); setFoto(f); await sinQr(f); return; }
+      const f = await prepararFoto(elegido); setFoto(f);
       if (f.qr) await conQr(f); else await sinQr(f);
-    } catch (x) { setError(mensaje(x, "No se pudo abrir la foto. Sacala de nuevo.")); setOcupado(""); }
-    finally { if (entrada.current) entrada.current.value = ""; }
+    } catch (x) { setError(mensaje(x, "No se pudo abrir el archivo. Probá de nuevo.")); setOcupado(""); }
+    finally { if (entrada.current) entrada.current.value = ""; if (archivo.current) archivo.current.value = ""; }
+  }
+  function sacadaSinQr(f: Foto) { setEnVivo(false); otra(); setFoto(f); void sinQr(f); }
+  async function cambiarUva(fa: FacturaArca, valor: boolean) {
+    setOcupado("Controlando en ARCA…"); setError("");
+    try { mostrar(await api<RespuestaFactura>(`controles-arca/celular/facturas/${fa.id}/uva`, { method: "POST", body: JSON.stringify({ es_uva: valor }) })); }
+    catch (x) { setError(mensaje(x, "No se pudo cambiar.")); }
+    finally { setOcupado(""); }
   }
   async function confirmar(e: FormEvent<HTMLFormElement>) {
     e.preventDefault(); if (!foto) return;
@@ -493,6 +505,7 @@ export function ControlarFactura({ volver, subida }: { volver: () => void; subid
       importe_total: importeEscrito(String(f.get("importe_total"))), autorizacion, moneda,
       cotizacion: moneda === "PES" ? 1 : importeEscrito(String(f.get("cotizacion") ?? "")),
       codigo_autorizacion: autorizacion === "CF" ? "" : String(f.get("codigo_autorizacion") ?? "").replace(/\D/g, ""),
+      es_uva: Boolean(f.get("es_uva")),
     };
     setOcupado("Controlando en ARCA…"); setError("");
     try { mostrar(await api<RespuestaFactura>("controles-arca/celular/confirmar", { method: "POST", body: JSON.stringify({ factura, foto_base64: foto.foto_base64 }) })); }
@@ -500,7 +513,11 @@ export function ControlarFactura({ volver, subida }: { volver: () => void; subid
     finally { setOcupado(""); }
   }
 
-  const camara = <input ref={entrada} type="file" accept="image/*" capture="environment" hidden onChange={e => void elegida(e.target.files?.[0])} />;
+  const camara = <>
+    <input ref={entrada} type="file" accept="image/*" capture="environment" hidden onChange={e => void elegida(e.target.files?.[0])} />
+    <input ref={archivo} type="file" accept="application/pdf,.pdf,image/jpeg,image/png,image/webp" hidden onChange={e => void elegida(e.target.files?.[0])} />
+  </>;
+  const vistaPrevia = (f: Foto) => f.pdf ? <p className="cel-texto">📄 {f.pdf}</p> : <img className="cel-foto" src={f.vista} alt="Foto de la factura" />;
   const empresas = catalogo?.empresas ?? ["ENAV", "JUVIAR"];
 
   if (ajena) return <Pantalla titulo={ajena.comprobante} volver={inicio}>
@@ -515,7 +532,8 @@ export function ControlarFactura({ volver, subida }: { volver: () => void; subid
 
   if (resultado) { const fa = resultado.factura; return <Pantalla titulo={fa.comprobante} volver={inicio}>
     {resultado.ya_cargada && <p className="cel-aviso" role="status">Esta factura ya estaba cargada: estos son sus controles.</p>}
-    {fa.alerta ? <p className="cel-error" role="alert">Alerta: algún control dio mal. Revisala antes de pagar.</p> : <p className="cel-exito" role="status">✓ Factura guardada en Gestión con la foto.</p>}
+    {error && <p className="cel-error" role="alert">{error}</p>}
+    {fa.alerta ? <p className="cel-error" role="alert">Alerta: algún control dio mal. Revisala antes de pagar.</p> : <p className="cel-exito" role="status">✓ Factura guardada en Gestión{foto?.pdf ? " con el PDF" : " con la foto"}.</p>}
     <div className="cel-ficha"><dl>
       <div><dt>Proveedor</dt><dd>{fa.razon_social || `CUIT ${fa.cuit_emisor}`}</dd></div>
       <div><dt>Se le facturó a</dt><dd>{fa.empresa}</dd></div>
@@ -525,17 +543,18 @@ export function ControlarFactura({ volver, subida }: { volver: () => void; subid
       <span className="cel-luz" aria-hidden="true">{s.simbolo}</span>
       <span><strong>{c.nombre}</strong><em>{c.estado_nombre}</em>{c.detalle && <small>{c.detalle}</small>}</span>
     </li>; })}</ul>
+    <label className="cel-casilla"><input type="checkbox" checked={Boolean(fa.es_uva)} onChange={e => void cambiarUva(fa, e.target.checked)} /> Es factura de uva (controla la actividad del proveedor)</label>
     <p className="cel-pie">{subida ? "Administración ve los PDF de cada control y hace el control impositivo en Gestión." : "Los PDF de cada control y el control impositivo están en Gestión, en Controles ARCA."}</p>
     <button className="cel-boton" onClick={camaraEnVivo}>Otra factura</button>
     {!subida && <button className="cel-boton cel-secundario" onClick={volver}>Volver al inicio</button>}
   </Pantalla>; }
 
   if (enVivo) return <Pantalla titulo="Leer el QR de la factura" volver={() => setEnVivo(false)}>
-    <LectorQrFactura leida={leidaEnVivo} cancelar={() => setEnVivo(false)} />
+    <LectorQrFactura leida={leidaEnVivo} cancelar={() => setEnVivo(false)} sinQr={sacadaSinQr} />
   </Pantalla>;
 
   if (ocupado) return <Pantalla titulo="Controlar una factura" volver={inicio}>
-    {foto && <img className="cel-foto" src={foto.vista} alt="Foto de la factura" />}
+    {foto && vistaPrevia(foto)}
     <p className="cel-cargando" aria-busy="true">{ocupado}</p>
   </Pantalla>;
 
@@ -546,7 +565,7 @@ export function ControlarFactura({ volver, subida }: { volver: () => void; subid
   </Pantalla>;
 
   if (propuesta && foto) { const d = propuesta.datos; return <Pantalla titulo="Revisá los datos" volver={otra}>
-    <img className="cel-foto" src={foto.vista} alt="Foto de la factura" />
+    {vistaPrevia(foto)}
     <p className="cel-aviso">La factura no tiene QR (o no se pudo leer). {propuesta.mensaje} Se controla en ARCA recién cuando confirmes.</p>
     {error && <p className="cel-error" role="alert">{error}</p>}
     <form className="cel-form" onSubmit={confirmar}>
@@ -561,6 +580,7 @@ export function ControlarFactura({ volver, subida }: { volver: () => void; subid
       {moneda !== "PES" && <label>Cotización (pesos por unidad, la de la factura)<input name="cotizacion" inputMode="decimal" pattern="[0-9.,]+" required /></label>}
       <label>Autorización<select name="autorizacion" defaultValue={d.autorizacion ?? ""} required><option value="" disabled>CAE, CAEA, CAI o controlador fiscal</option>{Object.entries(catalogo?.autorizaciones ?? {}).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
       <label>Código de autorización (14 números; vacío si es controlador fiscal)<input name="codigo_autorizacion" inputMode="numeric" defaultValue={d.codigo_autorizacion ?? ""} pattern="[0-9]{14}" /></label>
+      <label className="cel-casilla"><input type="checkbox" name="es_uva" defaultChecked={esUva} /> Es factura de uva</label>
       <button className="cel-boton">Confirmar y controlar</button>
     </form>
     {camara}
@@ -569,11 +589,18 @@ export function ControlarFactura({ volver, subida }: { volver: () => void; subid
   </Pantalla>; }
 
   return <Pantalla titulo="Controlar una factura" volver={subida ? subida.salir : volver} textoVolver={subida ? "Salir" : undefined}>
-    <p className="cel-texto">Apuntá la cámara al código QR de la factura del proveedor: se lee solo, se controla en ARCA y queda guardada en Gestión con la imagen.</p>
+    <p className="cel-texto">Apuntá la cámara al código QR de la factura del proveedor, o subí el PDF que llegó por mail: se lee solo, se controla en ARCA y queda guardada en Gestión.</p>
     {catalogo?.faltantes.map(f => <p key={f} className="cel-aviso">{f}</p>)}
     {error && <p className="cel-error" role="alert">{error}</p>}
     {camara}
-    <button className="cel-boton" onClick={camaraEnVivo}>Leer el QR con la cámara</button>
-    <button className="cel-boton cel-secundario" onClick={() => entrada.current?.click()}>Sacar foto (factura sin QR)</button>
+    <label className="cel-casilla"><input type="checkbox" checked={esUva} onChange={e => setEsUva(e.target.checked)} /> Es factura de uva</label>
+    <div className={`cel-soltar${arrastrando ? " cel-soltar-activo" : ""}`} role="button" tabIndex={0}
+      onClick={() => archivo.current?.click()} onKeyDown={e => { if (e.key === "Enter" || e.key === " ") archivo.current?.click(); }}
+      onDragOver={e => { e.preventDefault(); setArrastrando(true); }} onDragLeave={() => setArrastrando(false)}
+      onDrop={e => { e.preventDefault(); setArrastrando(false); void elegida(e.dataTransfer.files?.[0]); }}>
+      <strong>Arrastrá acá el PDF de la factura</strong><span>o tocá para elegir el archivo (PDF o foto)</span>
+    </div>
+    <button className="cel-boton" onClick={camaraEnVivo}>Usar la cámara (celular o la de la compu)</button>
+    <button className="cel-boton cel-secundario" onClick={() => entrada.current?.click()}>Sacar foto con el celular (factura sin QR)</button>
   </Pantalla>;
 }

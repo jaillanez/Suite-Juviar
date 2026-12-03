@@ -1,15 +1,18 @@
-"""Facturas de proveedores, sus cinco controles de ARCA, los listados y el certificado."""
+"""Facturas de proveedores, sus seis controles de ARCA, los listados y el certificado."""
 
 from __future__ import annotations
 
+import io
 import logging
+import re
+import zipfile
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from threading import RLock
 from typing import Any
 from uuid import uuid4
 
-from ..domain.lectura import QRInvalido, extraer_datos, leer_qr, validar_foto
+from ..domain.lectura import PDF, QRInvalido, extraer_datos, leer_qr, validar_archivo
 from ..domain.modelos import (
     AMBIENTES,
     AUTORIZACIONES,
@@ -21,6 +24,7 @@ from ..domain.modelos import (
     NOMBRES_ESTADO,
     TIPOS_COMPROBANTE,
     AccesoARCA,
+    Constancia,
     Control,
     Credencial,
     ErrorARCA,
@@ -29,9 +33,11 @@ from ..domain.modelos import (
     Padron,
     Parametros,
     Resultado,
+    evaluar_actividad,
     evaluar_apocrifa,
     evaluar_constancia,
     evaluar_constatacion,
+    evaluar_reproweb,
     evaluar_rg18,
     nombre_pdf,
     validar_cuit,
@@ -44,6 +50,7 @@ from ..domain.puertos import (
     GeneradorPDF,
     LectorFacturas,
     LectorQR,
+    PaginasPDF,
     RepositorioControles,
 )
 
@@ -73,18 +80,24 @@ def _hora(momento: datetime) -> str:
 
 
 def _clave_foto(factura_id: str) -> str:
-    """La foto de la factura se guarda junto a los PDF de los controles."""
+    """La foto (o el PDF) de la factura se guarda junto a los PDF de los controles."""
     return f"{factura_id}:foto"
+
+
+def _periodo(momento: datetime) -> str:
+    """Período de Reproweb: el mes en curso (mm/aaaa), que es el que ARCA deja consultar."""
+    return momento.astimezone(HORA_ARGENTINA).strftime("%m/%Y")
 
 
 class GestionarControles:
     def __init__(self, repo: RepositorioControles, pdf: GeneradorPDF, descargas: DescargaPadrones,
                  conector: ConectorARCA | None = None, certificados: Certificados | None = None,
                  cifrador: Cifrador | None = None, reloj=_ahora, lector: LectorFacturas | None = None,
-                 lector_qr: LectorQR | None = None) -> None:
+                 lector_qr: LectorQR | None = None, paginas_pdf: PaginasPDF | None = None) -> None:
         self.repo = repo
         self.lector = lector
         self.lector_qr = lector_qr
+        self.paginas_pdf = paginas_pdf
         self.pdf = pdf
         self.descargas = descargas
         self.conector = conector
@@ -109,6 +122,8 @@ class GestionarControles:
             url_apocrifas=datos["url_apocrifas"], url_rg18=datos["url_rg18"],
             enlaces_impositivo=tuple(e.strip() for e in datos["enlaces_impositivo"] if e.strip()),
             actualizado_por=actor, actualizado_en=self._reloj(),
+            actividades_uva=tuple(datos.get("actividades_uva") or ()),
+            reproweb_automatico=bool(datos.get("reproweb_automatico", True)),
         )
         self.repo.parametros[PARAMETROS] = nuevos
         return nuevos
@@ -120,6 +135,7 @@ class GestionarControles:
             "ambiente": p.ambiente, "cuit_representante": p.cuit_representante, "cuit_empresas": dict(p.cuit_empresas),
             "url_apocrifas": p.url_apocrifas, "url_rg18": p.url_rg18, "enlaces_impositivo": list(p.enlaces_impositivo),
             "actualizado_por": p.actualizado_por, "actualizado_en": p.actualizado_en,
+            "actividades_uva": list(p.actividades_uva), "reproweb_automatico": p.reproweb_automatico,
         }
 
     def catalogo(self) -> dict[str, Any]:
@@ -160,6 +176,7 @@ class GestionarControles:
             "".join((datos.get("codigo_autorizacion") or "").split()), actor, self._reloj(),
             moneda=datos.get("moneda") or "PES",
             cotizacion=1.0 if datos.get("cotizacion") is None else float(datos["cotizacion"]),
+            es_uva=bool(datos.get("es_uva")),
         )
         with self._bloqueo:
             if any((f.empresa, f.cuit_emisor, f.tipo_comprobante, f.punto_venta, f.numero)
@@ -198,6 +215,9 @@ class GestionarControles:
             "codigo_autorizacion": factura.codigo_autorizacion, "cargada_por": factura.cargada_por,
             "cargada_en": factura.cargada_en, "alerta": factura.alerta, "controles": controles,
             "controlada": bool(factura.resultados), "tiene_foto": _clave_foto(factura.id) in self.repo.archivos,
+            "es_uva": factura.es_uva,
+            "archivo_factura": ("pdf" if (c := self.repo.archivos.get(_clave_foto(factura.id))) and c.startswith(b"%PDF-")
+                                else "foto" if c else ""),
         }
 
     # --- Controles -------------------------------------------------------
@@ -205,7 +225,8 @@ class GestionarControles:
         factura = self.obtener(factura_id)
         p = self.parametros()
         acceso, motivo = self._acceso(p)
-        resultados = tuple(self._correr_uno(c, factura, p, acceso, motivo, actor) for c in Control)
+        constancias: dict[str, Constancia] = {}  # una consulta por corrida para los controles 2 y 6
+        resultados = tuple(self._correr_uno(c, factura, p, acceso, motivo, actor, constancias) for c in Control)
         with self._bloqueo:
             actual = replace(self.obtener(factura_id), resultados=resultados)
             self.repo.facturas[actual.id] = actual
@@ -215,12 +236,19 @@ class GestionarControles:
         return Resultado(control, estado, detalle, fuente, self._reloj(), actor)
 
     def _correr_uno(self, control: Control, factura: Factura, p: Parametros, acceso: AccesoARCA | None,
-                    motivo: str, actor: str) -> Resultado:
+                    motivo: str, actor: str, constancias: dict[str, Constancia] | None = None) -> Resultado:
+        constancias = {} if constancias is None else constancias
         previo = factura.resultado(control)
         if int(control) not in p.controles_activos:
             return self._resultado(control, Estado.NO_APLICA, "Este control está apagado en Parámetros.", actor)
         if control is Control.IMPOSITIVO:
-            return self._manual(factura, previo, actor)
+            return self._impositivo(factura, previo, p, acceso, motivo, actor)
+        if control is Control.ACTIVIDAD:
+            if not factura.es_uva:
+                return self._resultado(control, Estado.NO_APLICA, "No es una factura de uva.", actor)
+            if not p.actividades_uva:
+                return self._resultado(control, Estado.SIN_CONFIGURAR,
+                                       "Faltan en Parámetros los códigos de actividad admitidos para uva.", actor)
         if control is Control.COMPROBANTE and factura.autorizacion == "CF":
             if p.excluir_controlador_fiscal:
                 return self._resultado(control, Estado.NO_APLICA,
@@ -231,7 +259,7 @@ class GestionarControles:
                                    "ARCA no constata por servicio web las facturas de controlador fiscal: "
                                    "controlala a mano y subí el PDF.", actor)
         try:
-            if control in {Control.INSCRIPCION, Control.COMPROBANTE}:
+            if control in {Control.INSCRIPCION, Control.COMPROBANTE, Control.ACTIVIDAD}:
                 cuit_empresa = p.cuit_empresas.get(factura.empresa, "")
                 if acceso is None or self.conector is None:
                     return self._resultado(control, Estado.SIN_CONFIGURAR, motivo, actor)
@@ -243,9 +271,13 @@ class GestionarControles:
                 # web a una persona, y ninguno de los dos exige ser la empresa. La empresa va como
                 # receptora de la factura en la constatación.
                 if control is Control.INSCRIPCION:
-                    estado, detalle = evaluar_constancia(
-                        self.conector.constancia(acceso, p.cuit_representante, factura.cuit_emisor))
+                    estado, detalle = evaluar_constancia(self._constancia(acceso, p, factura.cuit_emisor, constancias))
                     fuente = f"ARCA, constancia de inscripción (padrón A5), {ambiente}"
+                elif control is Control.ACTIVIDAD:
+                    estado, detalle = evaluar_actividad(self._constancia(acceso, p, factura.cuit_emisor, constancias),
+                                                        p.actividades_uva)
+                    fuente = (f"ARCA, actividades de la constancia de inscripción (padrón A5), {ambiente}; "
+                              f"códigos admitidos para uva: {', '.join(p.actividades_uva)}")
                 else:
                     estado, detalle = evaluar_constatacion(
                         self.conector.constatar(acceso, p.cuit_representante, factura, cuit_empresa),
@@ -268,7 +300,40 @@ class GestionarControles:
         resultado = self._resultado(control, estado, detalle, actor, fuente)
         return self._guardar_pdf(factura, resultado, p)
 
-    def _manual(self, factura: Factura, previo: Resultado | None, actor: str) -> Resultado:
+    def _constancia(self, acceso: AccesoARCA, p: Parametros, cuit: str, cache: dict[str, Constancia]) -> Constancia:
+        if cuit not in cache:
+            assert self.conector is not None
+            cache[cuit] = self.conector.constancia(acceso, p.cuit_representante, cuit)
+        return cache[cuit]
+
+    def _impositivo(self, factura: Factura, previo: Resultado | None, p: Parametros, acceso: AccesoARCA | None,
+                    motivo: str, actor: str) -> Resultado:
+        """Reproweb por servicio web con el CUIT de la empresa; si no se puede, a mano como antes."""
+        control = Control.IMPOSITIVO
+        if previo is not None and previo.archivo and previo.estado in {Estado.OK, Estado.ALERTA} \
+                and previo.fuente.startswith("ARCA con clave fiscal"):
+            return previo  # lo que se subió a mano no se pisa
+        cuit_empresa = p.cuit_empresas.get(factura.empresa, "")
+        if not p.reproweb_automatico:
+            return self._manual(factura, previo, actor)
+        if acceso is None or self.conector is None or not cuit_empresa:
+            falta = motivo if acceso is None or self.conector is None else \
+                f"Falta cargar en Parámetros el CUIT de {factura.empresa}."
+            return self._manual(factura, previo, actor, f"Reproweb automático: {falta}")
+        try:
+            calificacion = self.conector.reproweb(acceso, cuit_empresa, factura.cuit_emisor, _periodo(self._reloj()))
+        except ErrorARCA as exc:
+            _registro.warning("Reproweb de la factura %s: %s", factura.id, exc)
+            return self._manual(factura, previo, actor, str(exc)[:300])
+        except Exception:  # noqa: BLE001 - si falla, queda a mano como antes
+            _registro.exception("Reproweb de la factura %s falló.", factura.id)
+            return self._manual(factura, previo, actor, _FALLA_ARCA)
+        estado, detalle = evaluar_reproweb(calificacion)
+        fuente = (f"ARCA, Reproweb (servicio web wsagr, RG 4035), consulta de {factura.empresa} "
+                  f"(CUIT {cuit_empresa}), {AMBIENTES[p.ambiente]}")
+        return self._guardar_pdf(factura, self._resultado(control, estado, detalle, actor, fuente), p)
+
+    def _manual(self, factura: Factura, previo: Resultado | None, actor: str, motivo: str = "") -> Resultado:
         control = Control.IMPOSITIVO
         if previo is not None and previo.archivo and previo.estado in {Estado.OK, Estado.ALERTA}:
             return previo
@@ -282,8 +347,8 @@ class GestionarControles:
                 self.repo.archivos[f"{factura.id}:{int(control)}"] = contenido
                 return replace(r, detalle=f"{r.detalle} Constancia del día, subida con {otra.comprobante}.")
         return self._resultado(control, Estado.PENDIENTE,
-                               "Falta subir el PDF de ARCA (Reproweb, agente de retención y consulta puntual).",
-                               actor)
+                               "Falta subir el PDF de ARCA (Reproweb, consulta puntual)."
+                               + (f" {motivo}" if motivo else ""), actor)
 
     def _guardar_pdf(self, factura: Factura, r: Resultado, p: Parametros) -> Resultado:
         nombre = nombre_pdf(factura.cuit_emisor, r.control, _dia(r.fecha), factura.numero)
@@ -334,6 +399,31 @@ class GestionarControles:
             self.repo.facturas[actual.id] = actual
         return actual
 
+    def constancias_zip(self, factura_id: str) -> tuple[str, bytes]:
+        """Todas las constancias de la factura (y la factura misma) en un solo archivo."""
+        factura = self.obtener(factura_id)
+        salida = io.BytesIO()
+        with zipfile.ZipFile(salida, "w", zipfile.ZIP_DEFLATED) as zip_:
+            for r in factura.resultados:
+                if r.archivo and (contenido := self.repo.archivos.get(f"{factura.id}:{int(r.control)}")):
+                    zip_.writestr(f"{r.archivo}.pdf", contenido)
+            if original := self.repo.archivos.get(_clave_foto(factura.id)):
+                extension = {"application/pdf": "pdf", "image/png": "png", "image/webp": "webp"}.get(
+                    validar_archivo(original), "jpg")
+                zip_.writestr(f"factura_{factura.cuit_emisor}_{factura.punto_venta:05d}-{factura.numero:08d}.{extension}",
+                              original)
+        nombre = re.sub(r"[^A-Za-z0-9_-]", "_", f"constancias_{factura.cuit_emisor}_{factura.numero:08d}")
+        return f"{nombre}.zip", salida.getvalue()
+
+    def marcar_uva(self, factura_id: str, es_uva: bool, actor: str) -> Factura:
+        """Marca (o desmarca) la factura como de uva y vuelve a correr los controles."""
+        with self._bloqueo:
+            factura = self.obtener(factura_id)
+            if factura.es_uva == bool(es_uva):
+                return factura
+            self.repo.facturas[factura.id] = replace(factura, es_uva=bool(es_uva))
+        return self.correr(factura_id, actor)
+
     def archivo(self, factura_id: str, numero: int) -> tuple[str, bytes]:
         factura = self.obtener(factura_id)
         r = factura.resultado(Control(numero))
@@ -379,14 +469,15 @@ class GestionarControles:
         return {"estado": "listo", "ya_cargada": ya_cargada, "factura": self.vista(factura)}
 
     def cargar_desde_qr(self, texto_qr: str, foto: bytes, empresa: str | None, actor: str,
-                        empresas: tuple[str, ...] | None = None) -> dict[str, Any]:
+                        empresas: tuple[str, ...] | None = None, es_uva: bool = False) -> dict[str, Any]:
         """Con el QR de ARCA los datos son los autorizados: se da de alta y se controla sin más."""
-        validar_foto(foto)
+        validar_archivo(foto)
         qr = leer_qr(texto_qr)
         datos = {
             "cuit_emisor": qr.cuit_emisor, "razon_social": "", "tipo_comprobante": qr.tipo_comprobante,
             "punto_venta": qr.punto_venta, "numero": qr.numero, "fecha": qr.fecha, "importe_total": qr.importe_total,
             "moneda": qr.moneda, "cotizacion": qr.cotizacion, "autorizacion": qr.autorizacion, "codigo_autorizacion": qr.codigo_autorizacion,
+            "es_uva": es_uva,
         }
         receptora = self.empresa_de(qr.nro_doc_receptor) if qr.nro_doc_receptor else None
         elegida = receptora or empresa
@@ -404,11 +495,15 @@ class GestionarControles:
         """
         if self.lector_qr is None:
             return None
-        try:
-            textos = self.lector_qr.leer(foto)
-        except Exception:  # noqa: BLE001 - si el lector falla se sigue con la lectura del texto
-            _registro.exception("No se pudo buscar el QR de la foto en el servidor.")
-            return None
+        imagenes = [foto]
+        if foto.startswith(b"%PDF-"):
+            imagenes = self.paginas_pdf.imagenes(foto) if self.paginas_pdf is not None else []
+        textos: list[str] = []
+        for imagen in imagenes:
+            try:
+                textos += self.lector_qr.leer(imagen)
+            except Exception:  # noqa: BLE001 - si el lector falla se sigue con la lectura del texto
+                _registro.exception("No se pudo buscar el QR de la factura en el servidor.")
         for texto in textos:
             try:
                 leer_qr(texto)
@@ -426,7 +521,7 @@ class GestionarControles:
         respuesta trae además ``qr`` con el texto leído. Si no, se lee el texto de la foto (``modo``
         «todo» o «solo_texto») y se proponen los datos: no da de alta ni controla nada.
         """
-        tipo = validar_foto(foto)
+        tipo = validar_archivo(foto)
         if modo not in {"todo", "solo_qr", "solo_texto"}:
             raise ValueError("Modo de lectura desconocido.")
         if modo != "solo_texto" and (texto_qr := self.buscar_qr_en_foto(foto)):
@@ -436,7 +531,12 @@ class GestionarControles:
         if modo == "solo_qr":
             return {"datos": extraer_datos("", {}, _dia(self._reloj())), "motor": motor, "texto_detectado": False,
                     "mensaje": "No se encontró el QR en la foto."}
-        if self.lector is not None:
+        if tipo == PDF and self.paginas_pdf is not None:
+            # La factura electrónica en PDF trae el texto: se lee directo, sin OCR ni IA.
+            texto, motor = self.paginas_pdf.texto(foto), "pdf"
+            if not texto.strip() and (paginas := self.paginas_pdf.imagenes(foto)):
+                foto, tipo = paginas[0], "image/png"  # PDF escaneado: se lee la primera hoja como foto
+        if not texto.strip() and self.lector is not None and tipo != PDF:
             if self.lector.ia_externa:
                 _registro.info("Foto de factura enviada a IA externa por %s.", actor)
             try:
@@ -458,7 +558,7 @@ class GestionarControles:
     def cargar_confirmada(self, datos: dict[str, Any], foto: bytes, actor: str,
                           empresas: tuple[str, ...] | None = None) -> dict[str, Any]:
         """Datos sin QR que la persona ya revisó: se da de alta y se controla."""
-        validar_foto(foto)
+        validar_archivo(foto)
         return self._registrar(datos, foto, actor, empresas)
 
     def facturas_por_actor(self) -> dict[str, int]:
@@ -473,7 +573,7 @@ class GestionarControles:
         contenido = self.repo.archivos.get(_clave_foto(factura_id))
         if contenido is None:
             raise LookupError("Esa factura no tiene foto.")
-        return validar_foto(contenido), contenido
+        return validar_archivo(contenido), contenido
 
     # --- Listados completos de ARCA -------------------------------------
     def _padron(self, nombre: str) -> Padron:

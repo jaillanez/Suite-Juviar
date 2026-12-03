@@ -179,6 +179,23 @@ def validar_foto(contenido: bytes) -> str:
     return tipo
 
 
+MAXIMO_PDF_FACTURA = 10 * 1024 * 1024
+PDF = "application/pdf"
+
+
+def validar_archivo(contenido: bytes) -> str:
+    """Foto (JPG, PNG o WEBP de hasta 2 MB) o la factura en PDF (hasta 10 MB)."""
+    if contenido.startswith(b"%PDF-"):
+        if len(contenido) > MAXIMO_PDF_FACTURA:
+            raise ValueError("El PDF es muy grande: el máximo es 10 MB.")
+        if len(contenido) < 200 or b"%%EOF" not in contenido[-2048:]:
+            raise ValueError("El PDF está cortado o dañado: volvé a bajarlo del mail.")
+        return PDF
+    if contenido and tipo_imagen(contenido) is None:
+        raise ValueError("El archivo tiene que ser la factura en PDF o una foto JPG, PNG o WEBP.")
+    return validar_foto(contenido)
+
+
 # --- Lectura sin QR ---------------------------------------------------------
 
 _CUIT_TEXTO = re.compile(r"(?<!\d)(\d{2})[\s.-]?(\d{8})[\s.-]?(\d)(?!\d)")

@@ -75,7 +75,8 @@ def test_facturas_guardadas_antes_de_la_moneda_se_leen_en_pesos(tmp_path):
     El pickle sólo lo escribe y lo lee el propio servidor (MapaSQLite); acá se arma uno igual.
     """
     nueva = alta(servicio())
-    anteriores = [f.name for f in fields(Factura)][:-2]
+    nombres = [f.name for f in fields(Factura)]
+    anteriores = nombres[:nombres.index("resultados") + 1]
     assert anteriores[-1] == "resultados"
     estado_viejo = [getattr(nueva, nombre) for nombre in anteriores]
 
@@ -96,7 +97,7 @@ def test_facturas_guardadas_antes_de_la_moneda_se_leen_en_pesos(tmp_path):
     dolares = alta(servicio(), moneda="DOL", cotizacion=1524.5)
     assert pickle.loads(pickle.dumps(dolares)) == dolares
     with pytest.raises(ValueError):
-        object.__new__(Factura).__setstate__([*estado_viejo, "PES", 1.0, "de más"])
+        object.__new__(Factura).__setstate__([*estado_viejo, "PES", 1.0, False, "de más"])
 
 
 # --- QR en el servidor --------------------------------------------------------

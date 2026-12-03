@@ -14,7 +14,8 @@ function motivo(x: unknown) {
 }
 
 /** Cámara en vivo: lee cuadro por cuadro hasta encontrar el QR de ARCA y guarda ese cuadro como foto. */
-export function LectorQrFactura({ leida, cancelar }: { leida: (f: Leida) => void; cancelar: () => void }) {
+/** Con ``sinQr`` aparece «Sacar foto así»: para facturas sin QR (sirve también con la cámara de la compu). */
+export function LectorQrFactura({ leida, cancelar, sinQr }: { leida: (f: Leida) => void; cancelar: () => void; sinQr?: (f: Leida) => void }) {
   const video = useRef<HTMLVideoElement>(null);
   const alLeer = useRef(leida);
   useEffect(() => { alLeer.current = leida; }, [leida]);
@@ -53,6 +54,7 @@ export function LectorQrFactura({ leida, cancelar }: { leida: (f: Leida) => void
       <p className="cel-texto">Apuntá al código QR de la factura y acercate hasta que ocupe buena parte de la pantalla. Se lee solo.</p>
       {otroCodigo && <p className="cel-aviso">Ese código no es el QR de ARCA de la factura. Apuntá al que está abajo, junto al logo de ARCA.</p>}
     </>}
+    {sinQr && !error && <button className="cel-boton" onClick={() => { if (video.current) void fotoDesdeVideo(video.current, "").then(sinQr).catch(x => setError(x instanceof Error ? x.message : "No se pudo tomar la imagen.")); }}>Sacar foto así (factura sin QR)</button>}
     <button className="cel-boton cel-secundario" onClick={cancelar}>Cancelar</button>
   </div>;
 }

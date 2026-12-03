@@ -1,16 +1,19 @@
 """Controles fiscales de ARCA (ex AFIP) sobre cada factura de proveedor.
 
-Pedido de Administración: por cada factura se hacen cinco controles y cada constancia
+Pedido de Administración: por cada factura se hacen seis controles y cada constancia
 queda guardada en PDF.
 
-1. Control impositivo (Reproweb, agente de retención y consulta puntual): se hace con
-   clave fiscal en ARCA, no tiene servicio web. Queda pendiente hasta que alguien sube
-   el PDF que bajó de ARCA.
+1. Control impositivo (Reproweb, consulta puntual): servicio web ``wsagr`` (RG 4035), con el
+   CUIT de la empresa que recibió la factura. Hace falta que la empresa autorice ese servicio
+   en ARCA; mientras tanto (o si se apaga en Parámetros) queda pendiente hasta que alguien
+   sube el PDF que bajó de ARCA con clave fiscal.
 2. Constancia de inscripción: servicio web ``ws_sr_constancia_inscripcion`` (padrón A5).
 3. Facturas apócrifas: listado completo que publica ARCA, se cruza el CUIT.
 4. Autorización del comprobante (CAE, CAI o CAEA): servicio web ``wscdc``. Las facturas
    de controlador fiscal no se controlan (configurable: la normativa cambia).
 5. Agentes de retención (RG 18): listado completo que publica ARCA.
+6. Actividad del proveedor en facturas de uva: las actividades de la constancia de inscripción
+   tienen que estar entre los códigos admitidos para uva (Parámetros).
 
 Los nombres de los PDF siguen la costumbre de Administración:
 ``CUIT_N_DD-MM-AAAA`` y, para el control de la factura, ``CUIT_4_NNNNNNNN_DD-MM-AAAA``.
@@ -38,6 +41,7 @@ _HOSTS_ARCA = (".afip.gob.ar", ".afip.gov.ar", ".arca.gob.ar")
 _CUIT = re.compile(r"^\d{11}$")
 _CODIGO = re.compile(r"^\d{14}$")
 _MONEDA = re.compile(r"^[A-Z0-9]{3}$")
+_ACTIVIDAD = re.compile(r"^\d{1,10}$")
 _PESOS = (5, 4, 3, 2, 7, 6, 5, 4, 3, 2)
 
 
@@ -47,6 +51,7 @@ class Control(IntEnum):
     APOCRIFAS = 3
     COMPROBANTE = 4
     RG18 = 5
+    ACTIVIDAD = 6
 
 
 NOMBRES_CONTROL = {
@@ -55,15 +60,17 @@ NOMBRES_CONTROL = {
     Control.APOCRIFAS: "Facturas apócrifas",
     Control.COMPROBANTE: "Autorización de la factura",
     Control.RG18: "Agentes de retención (RG 18)",
+    Control.ACTIVIDAD: "Actividad del proveedor (uva)",
 }
 DESCRIPCION_CONTROL = {
-    Control.IMPOSITIVO: "Reproweb, agente de retención y consulta puntual, con clave fiscal en ARCA.",
+    Control.IMPOSITIVO: "Reproweb (consulta puntual): cómo está calificado el proveedor para retenerle.",
     Control.INSCRIPCION: "Que el proveedor esté inscripto y con la clave activa.",
     Control.APOCRIFAS: "Que el proveedor no figure en la base de facturas apócrifas.",
     Control.COMPROBANTE: "Que el CAE, CAI o CAEA de la factura sea válido para esos datos.",
     Control.RG18: "Si el proveedor figura como agente de retención.",
+    Control.ACTIVIDAD: "En facturas de uva, que la actividad del proveedor sea una de las admitidas.",
 }
-AUTOMATICOS = (Control.INSCRIPCION, Control.APOCRIFAS, Control.COMPROBANTE, Control.RG18)
+AUTOMATICOS = (Control.INSCRIPCION, Control.APOCRIFAS, Control.COMPROBANTE, Control.RG18, Control.ACTIVIDAD)
 
 
 class Estado(StrEnum):
@@ -216,9 +223,12 @@ class Factura:
     # El importe total está en esa moneda: así lo constata ARCA.
     moneda: str = PESOS
     cotizacion: float = 1.0
+    # Factura de uva: se controla la actividad del proveedor (control 6).
+    es_uva: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "empresa", normalizar_empresa(self.empresa))
+        object.__setattr__(self, "es_uva", bool(self.es_uva))
         if not isinstance(self.moneda, str) or not _MONEDA.match(self.moneda):
             raise ValueError("La moneda tiene que ser un código de ARCA de tres letras o números (PES, DOL, 060…).")
         if self.moneda == PESOS:
@@ -305,9 +315,17 @@ class Parametros:
     enlaces_impositivo: tuple[str, ...] = ENLACES_IMPOSITIVO
     actualizado_por: str = ""
     actualizado_en: datetime | None = None
+    # Códigos de actividad de ARCA admitidos para facturas de uva (control 6).
+    actividades_uva: tuple[str, ...] = ()
+    # Control 1 por el servicio web de Reproweb; apagado, queda a mano como antes.
+    reproweb_automatico: bool = True
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "cuit_empresas", normalizar_claves(self.cuit_empresas))
+        codigos = tuple(dict.fromkeys("".join(str(c).split()) for c in self.actividades_uva if str(c).strip()))
+        if len(codigos) > 30 or any(not _ACTIVIDAD.match(c) for c in codigos):
+            raise ValueError("Los códigos de actividad son números de ARCA (hasta 30 códigos, de hasta 10 números).")
+        object.__setattr__(self, "actividades_uva", codigos)
         if not self.controles_activos <= {int(c) for c in Control}:
             raise ValueError("Hay un control que no existe.")
         if self.ambiente not in AMBIENTES:
@@ -341,6 +359,10 @@ class Parametros:
             valor = campo.default_factory() if campo.default is MISSING else campo.default  # type: ignore[misc]
             object.__setattr__(self, campo.name, valor)
         object.__setattr__(self, "cuit_empresas", normalizar_claves(self.cuit_empresas))
+        # Los guardados antes del control 6 no lo tienen en la lista: arranca prendido (sin códigos
+        # cargados queda «Falta configurar», y en facturas que no son de uva, «No corresponde»).
+        if len(estado) <= [f.name for f in campos].index("actividades_uva"):
+            object.__setattr__(self, "controles_activos", frozenset(self.controles_activos) | {int(Control.ACTIVIDAD)})
 
 
 @dataclass(frozen=True, slots=True)
@@ -364,6 +386,20 @@ class Constancia:
     impuestos: tuple[str, ...] = ()
     monotributo: str = ""
     errores: tuple[str, ...] = ()
+    # (código, descripción) de cada actividad que figura en la constancia.
+    actividades: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class CalificacionReproweb:
+    """Respuesta de Reproweb (servicio web wsagr) para un proveedor en un período."""
+
+    periodo: str  # mm/aaaa
+    codigo: str  # código de respuesta de ARCA
+    descripcion: str = ""  # qué significa ese código, según ARCA
+    observacion: str = ""  # código y descripción de la observación, si hay
+    transaccion: str = ""  # número de transacción de ARCA (comprobante de la consulta)
+    fecha: str = ""  # fecha de la consulta según ARCA
 
 
 @dataclass(frozen=True, slots=True)
@@ -461,3 +497,28 @@ def evaluar_constatacion(constatacion: Constatacion, autorizacion: str) -> tuple
     if constatacion.resultado.upper() == "A":
         return Estado.OK, f"ARCA confirma el {autorizacion} con los datos de la factura." + (f" ({obs})" if obs else "")
     return Estado.ALERTA, f"ARCA no confirma el {autorizacion}: " + (obs or "los datos no coinciden.")
+
+
+def evaluar_reproweb(c: CalificacionReproweb) -> tuple[Estado, str]:
+    """Informativo, como en el control a mano: lo que dice ARCA del proveedor para ese período."""
+    que = f"{c.descripcion} (código {c.codigo})" if c.descripcion else f"código {c.codigo}"
+    partes = [f"Reproweb, período {c.periodo}: {que}."]
+    if c.observacion:
+        partes.append(f"Observación: {c.observacion}.")
+    if c.transaccion:
+        partes.append(f"Transacción de ARCA {c.transaccion}" + (f" del {c.fecha}." if c.fecha else "."))
+    return Estado.OK, " ".join(partes)[:600]
+
+
+def evaluar_actividad(constancia: Constancia, codigos: tuple[str, ...]) -> tuple[Estado, str]:
+    """Factura de uva: alguna actividad del proveedor tiene que estar entre las admitidas."""
+    if not constancia.encontrada:
+        return Estado.ALERTA, "ARCA no tiene registrado ese CUIT: no se pueden ver sus actividades."
+    if not constancia.actividades:
+        return Estado.ALERTA, "La constancia de inscripción no trae actividades del proveedor."
+    admitidas = [f"{d} ({c})" if d else c for c, d in constancia.actividades if c in codigos]
+    if admitidas:
+        return Estado.OK, "Actividad admitida para uva: " + "; ".join(admitidas)[:400] + "."
+    todas = "; ".join(f"{d} ({c})" if d else c for c, d in constancia.actividades)
+    return Estado.ALERTA, ("Ninguna actividad del proveedor está entre las admitidas para uva. "
+                           f"Figura con: {todas}"[:500] + ".")

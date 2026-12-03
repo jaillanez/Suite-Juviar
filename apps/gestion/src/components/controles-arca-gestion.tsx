@@ -11,6 +11,7 @@ type Factura = Record<string, unknown> & {
   id: string; empresa: string; cuit_emisor: string; razon_social: string; tipo_nombre: string; comprobante: string; fecha: string;
   importe_total: number; moneda: string; cotizacion: number; importe_pesos: number; importe_texto: string; autorizacion: string; autorizacion_nombre: string; codigo_autorizacion: string; cargada_por: string; cargada_en: string;
   alerta: boolean; controlada: boolean; tiene_foto: boolean; controles: ControlVista[];
+  es_uva: boolean; archivo_factura: "pdf" | "foto" | "";
 };
 type Padron = { nombre: string; titulo: string; descargado_en: string | null; generado: string; cuits: number };
 type Catalogo = {
@@ -66,6 +67,12 @@ function VentanaFactura({ inicial, catalogo, cerrar, cambio }: { inicial: Factur
     catch (x) { setError(mensaje(x, "No se pudieron correr los controles.")); }
     setOcupado(false);
   }
+  async function marcarUva(esUva: boolean) {
+    setOcupado(true); setError("");
+    try { actualizar(await api<Factura>(`controles-arca/facturas/${factura.id}/uva`, { method: "POST", body: JSON.stringify({ es_uva: esUva }) })); }
+    catch (x) { setError(mensaje(x, "No se pudo cambiar.")); }
+    setOcupado(false);
+  }
   async function bajar(c: ControlVista) {
     try { await descargarArchivo(`controles-arca/facturas/${factura.id}/controles/${c.numero}/pdf`, c.archivo); }
     catch (x) { setError(mensaje(x, "No se pudo bajar el PDF.")); }
@@ -81,11 +88,16 @@ function VentanaFactura({ inicial, catalogo, cerrar, cambio }: { inicial: Factur
       <div><dt>Autorización</dt><dd>{factura.autorizacion_nombre}{factura.codigo_autorizacion && ` ${factura.codigo_autorizacion}`}</dd></div>
       <div><dt>Cargada</dt><dd>{factura.cargada_por} · {fecha(factura.cargada_en)}</dd></div>
     </dl>
-    <div className="acciones">{factura.tiene_foto && <button onClick={() => abrirArchivo(`controles-arca/facturas/${factura.id}/foto`).catch(x => setError(mensaje(x, "No se pudo abrir la foto.")))}>Ver foto de la factura</button>}<button className="primario" disabled={ocupado} onClick={correr}>{ocupado ? "Consultando ARCA…" : factura.controlada ? "Volver a correr los controles" : "Correr controles"}</button></div>
+    <label className="casilla"><input type="checkbox" checked={factura.es_uva} disabled={ocupado} onChange={e => void marcarUva(e.target.checked)} /> Es factura de uva (se controla la actividad del proveedor, control 6)</label>
+    <div className="acciones">
+      {factura.tiene_foto && <button onClick={() => abrirArchivo(`controles-arca/facturas/${factura.id}/foto`).catch(x => setError(mensaje(x, "No se pudo abrir la factura.")))}>{factura.archivo_factura === "pdf" ? "Ver la factura (PDF)" : "Ver foto de la factura"}</button>}
+      {factura.controlada && <button onClick={() => descargarArchivo(`controles-arca/facturas/${factura.id}/constancias.zip`, `constancias_${factura.cuit_emisor}_${factura.comprobante.replace(/\W+/g, "_")}.zip`).catch(x => setError(mensaje(x, "No se pudieron bajar las constancias.")))}>Bajar todas las constancias</button>}
+      <button className="primario" disabled={ocupado} onClick={correr}>{ocupado ? "Consultando ARCA…" : factura.controlada ? "Volver a correr los controles" : "Correr controles"}</button>
+    </div>
     <ul className="controles-arca">{factura.controles.map(c => <li key={c.numero} className={`control-arca control-arca-${c.estado}`}>
       <div className="titulo-fila"><h3>{c.numero}. {c.nombre}</h3><span className={`estado estado-arca estado-arca-${c.estado}`}>{c.estado_nombre}</span></div>
       {c.detalle && <p>{c.detalle}</p>}
-      {c.estado === "pendiente" && c.numero === 1 && <p className="ayuda">Se hace en ARCA con clave fiscal: {catalogo.enlaces_impositivo.map((e, i) => <span key={e}>{i > 0 && " · "}<a href={e} target="_blank" rel="noreferrer noopener">{new URL(e).hostname}</a></span>)}</p>}
+      {c.estado === "pendiente" && c.numero === 1 && <p className="ayuda">Mientras Reproweb no esté autorizado para Suite Juviar, se hace en ARCA con clave fiscal: {catalogo.enlaces_impositivo.map((e, i) => <span key={e}>{i > 0 && " · "}<a href={e} target="_blank" rel="noreferrer noopener">{new URL(e).hostname}</a></span>)}</p>}
       {c.fecha && <p className="ayuda">{fecha(c.fecha)} · {c.actor}{c.fuente && ` · ${c.fuente}`}</p>}
       {(c.archivo || c.puede_subir) && <div className="acciones">
         {c.archivo && <button onClick={() => bajar(c)}>Bajar {c.archivo}</button>}
@@ -135,7 +147,8 @@ export function ControlesArcaGestion() {
       {catalogo && catalogo.faltantes.length > 0 && <p className="aviso-pendiente">Hay controles automáticos sin configurar: el detalle está en la pestaña «Listados de ARCA».</p>}
       <div className="acciones">
         <label className="casilla"><input type="checkbox" checked={soloAlertas} onChange={e => setSoloAlertas(e.target.checked)} /> Sólo las que tienen alerta</label>
-        <button className="primario" disabled={!catalogo} onClick={() => { setAutorizacion("CAE"); setMoneda("PES"); setAlta(true); }}>Cargar factura</button>
+        <a className="boton primario" href="/factura/">Cargar factura: PDF, foto o cámara</a>
+        <button disabled={!catalogo} onClick={() => { setAutorizacion("CAE"); setMoneda("PES"); setAlta(true); }}>Cargar a mano</button>
       </div>
       {facturas && (facturas.length ? <Tabla etiqueta="Facturas de proveedores" filas={facturas} alElegir={setElegida} claseFila={f => f.alerta ? "fila-alerta" : ""} columnas={[
         { clave: "alerta", titulo: "Estado", valor: f => f.alerta ? <span className="estado estado-arca estado-arca-alerta">Alerta</span> : f.controlada ? (f.controles.some(c => ["pendiente", "error", "sin_configurar"].includes(c.estado)) ? "Faltan controles" : "Controlada") : "Sin controlar" },
@@ -156,6 +169,7 @@ export function ControlesArcaGestion() {
         fecha: f.get("fecha"), importe_total: Number(f.get("importe_total")), autorizacion: f.get("autorizacion"),
         moneda, cotizacion: moneda === "PES" ? 1 : Number(f.get("cotizacion")),
         codigo_autorizacion: autorizacion === "CF" ? "" : String(f.get("codigo_autorizacion") ?? "").replace(/\D/g, ""),
+        es_uva: Boolean(f.get("es_uva")),
       }) });
       setAlta(false); void leer(); setElegida(nueva);
     }}>
@@ -172,6 +186,7 @@ export function ControlesArcaGestion() {
         {moneda !== "PES" && <label>Cotización (pesos por unidad)<input name="cotizacion" type="number" min="0.000001" step="any" required /></label>}
         <label>Autorización<select name="autorizacion" value={autorizacion} onChange={e => setAutorizacion(e.target.value)}>{Object.entries(catalogo.autorizaciones).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
         {autorizacion !== "CF" && <label>Código {autorizacion} (14 números)<input name="codigo_autorizacion" required inputMode="numeric" pattern="\d{14}" maxLength={14} /></label>}
+        <label className="casilla"><input type="checkbox" name="es_uva" /> Es factura de uva</label>
       </div>
     </Formulario>}
   </>;
@@ -180,13 +195,14 @@ export function ControlesArcaGestion() {
 type Parametros = {
   controles_activos: number[]; excluir_controlador_fiscal: boolean; ambiente: "homologacion" | "produccion"; cuit_representante: string;
   cuit_empresas: Record<string, string>; url_apocrifas: string; url_rg18: string; enlaces_impositivo: string[]; actualizado_por: string; actualizado_en: string | null;
+  actividades_uva: string[]; reproweb_automatico: boolean;
 };
 type EstadoCertificado = {
   ambiente: string; ambiente_nombre: string; cuit: string; servidor_listo: boolean;
   activo: { cuit: string; alias: string; sujeto: string; vence: string | null; vencido: boolean; cargado_por: string; cargado_en: string | null } | null;
   pedido: { cuit: string; alias: string; pedido_por: string; pedido_en: string } | null;
 };
-const CONTROLES = ["Control impositivo (a mano, con clave fiscal)", "Constancia de inscripción", "Facturas apócrifas", "Autorización de la factura (CAE/CAI/CAEA)", "Agentes de retención (RG 18)"];
+const CONTROLES = ["Control impositivo (Reproweb)", "Constancia de inscripción", "Facturas apócrifas", "Autorización de la factura (CAE/CAI/CAEA)", "Agentes de retención (RG 18)", "Actividad del proveedor (facturas de uva)"];
 
 function bajarTexto(texto: string, nombre: string) {
   const url = URL.createObjectURL(new Blob([texto], { type: "application/pkcs10" }));
@@ -222,7 +238,8 @@ function Certificado({ estado, cambio }: { estado: EstadoCertificado; cambio: (e
       <li>Tocá «Generar pedido de certificado». Se baja un archivo .csr; la clave privada queda guardada en el servidor y no sale nunca.</li>
       <li>En ARCA, con la clave fiscal de {estado.cuit}, entrá a «Administración de Certificados Digitales»{estado.ambiente === "homologacion" ? " (en homologación: «WSASS»)" : ""}, creá el alias y subí el .csr.</li>
       <li>Bajá el certificado (.crt) que te da ARCA y subilo acá.</li>
-      <li>En el «Administrador de Relaciones» asociá ese certificado a ws_sr_constancia_inscripcion y a wscdc. Las consultas salen con el CUIT {estado.cuit}: no hace falta que las empresas deleguen nada.</li>
+      <li>En el «Administrador de Relaciones» asociá ese certificado a ws_sr_constancia_inscripcion y a wscdc. Esas consultas salen con el CUIT {estado.cuit}: no hace falta que las empresas deleguen nada.</li>
+      <li>Para Reproweb (control 1): con la clave fiscal de cada empresa (ENAV y JUVIAR), en el «Administrador de Relaciones», autorizá el servicio «AGR - Reproweb (wsagr)» a {estado.cuit}, y después asocialo a este certificado. La consulta sale con el CUIT de la empresa que recibió la factura.</li>
     </ol>
     <div className="acciones">
       <button className="primario" disabled={ocupado || !estado.servidor_listo} onClick={generar}>Generar pedido de certificado</button>
@@ -249,6 +266,8 @@ export function ParametrosControlesArca() {
         cuit_empresas: { ENAV: String(f.get("cuit_ENAV") ?? "").replace(/\D/g, ""), JUVIAR: String(f.get("cuit_JUVIAR") ?? "").replace(/\D/g, "") },
         url_apocrifas: f.get("url_apocrifas"), url_rg18: f.get("url_rg18"),
         enlaces_impositivo: String(f.get("enlaces") ?? "").split("\n").map(e => e.trim()).filter(Boolean),
+        reproweb_automatico: Boolean(f.get("reproweb_automatico")),
+        actividades_uva: String(f.get("actividades_uva") ?? "").split(/[\s,;]+/).map(c => c.replace(/\D/g, "")).filter(Boolean),
       }) }));
       setCertificado(await api<EstadoCertificado>("controles-arca/certificado"));
       setAviso("Guardado.");
@@ -264,6 +283,11 @@ export function ParametrosControlesArca() {
       <fieldset className="franjas"><legend>Controles activos</legend>
         {CONTROLES.map((nombre, i) => <label key={nombre} className="casilla"><input type="checkbox" name={`control_${i + 1}`} defaultChecked={datos.controles_activos.includes(i + 1)} /> {i + 1}. {nombre}</label>)}
         <label className="casilla"><input type="checkbox" name="excluir_cf" defaultChecked={datos.excluir_controlador_fiscal} /> Las facturas de controlador fiscal no se controlan (control 4)</label>
+        <label className="casilla"><input type="checkbox" name="reproweb_automatico" defaultChecked={datos.reproweb_automatico} /> Reproweb automático por el servicio web de ARCA (control 1). Apagado, se sube el PDF a mano.</label>
+      </fieldset>
+      <fieldset className="franjas"><legend>Facturas de uva (control 6)</legend>
+        <label>Códigos de actividad de ARCA admitidos para uva (uno por renglón o separados por coma)<textarea name="actividades_uva" rows={3} defaultValue={datos.actividades_uva.join("\n")} placeholder="Por ejemplo: 11211" /></label>
+        <p className="ayuda">En cada factura marcada «de uva», alguna actividad de la constancia de inscripción del proveedor tiene que estar en esta lista. Si no, la factura queda en alerta.</p>
       </fieldset>
       <div className="campos-organica">
         <label>Ambiente de ARCA<select name="ambiente" defaultValue={datos.ambiente}><option value="homologacion">Homologación (pruebas)</option><option value="produccion">Producción</option></select></label>

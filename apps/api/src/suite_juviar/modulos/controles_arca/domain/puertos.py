@@ -5,6 +5,7 @@ from typing import Protocol
 
 from .modelos import (
     AccesoARCA,
+    CalificacionReproweb,
     Constancia,
     Constatacion,
     Credencial,
@@ -45,6 +46,11 @@ class ConectorARCA(Protocol):
     def constatar(self, acceso: AccesoARCA, cuit_representada: str, factura: Factura,
                   cuit_receptor: str) -> Constatacion: ...
 
+    def reproweb(self, acceso: AccesoARCA, cuit_consultante: str, cuit: str, periodo: str) -> CalificacionReproweb:
+        """Reproweb (wsagr, consulta puntual) de un proveedor para un período mm/aaaa, con el CUIT
+        de la empresa que consulta."""
+        ...
+
 
 class DescargaPadrones(Protocol):
     def descargar(self, nombre: str, url: str) -> tuple[str, dict[str, tuple[tuple[str, ...], ...]]]:
@@ -60,6 +66,14 @@ class LectorFacturas(Protocol):
     def leer(self, contenido: bytes, tipo: str) -> tuple[str, str]:
         """Devuelve (texto leído, motor usado)."""
         ...
+
+
+class PaginasPDF(Protocol):
+    """La factura en PDF (la que llegó por mail): sus primeras páginas como imágenes y su texto."""
+
+    def imagenes(self, contenido: bytes) -> list[bytes]: ...
+
+    def texto(self, contenido: bytes) -> str: ...
 
 
 class LectorQR(Protocol):
