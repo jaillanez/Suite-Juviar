@@ -2,11 +2,11 @@
 
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { normalizarCodigo } from "@/lib/codigos";
-import { api } from "@/lib/api";
+import { abrirArchivo, api } from "@/lib/api";
 import { hoyLocal } from "@/lib/fechas";
-import { Confirmacion, ErrorVisible, FormularioVentana as Formulario, Tabla, Vacio, Ventana } from "./compartidos";
+import { Confirmacion, ErrorVisible, FormularioVentana as Formulario, Pestanas, Tabla, Vacio, Ventana } from "./compartidos";
 import { LectorCamara } from "./lector-camara";
-import { RemitosGestion } from "./remitos-gestion";
+import { archivoParaEnviar, CamposArchivo, RemitosGestion } from "./remitos-gestion";
 import { dia, EditorRepuestos, PlanDelEquipo, PreventivoGestion, repuestosParaEnviar, type Repuesto, type RepuestoEditable } from "./preventivo-gestion";
 
 type Tipo = { id: string; nombre: string; prefijo: string };
@@ -22,7 +22,17 @@ type Equipo = Record<string, unknown> & {
 };
 type Lectura = { horas: number; fecha: string; actor: string; origen: string };
 type Movimiento = { tipo: string; fecha: string; actor: string; desde_sector: string; hacia_sector: string; detalle: string };
-type Reparacion = { id: string; taller: string; motivo: string; salida_en: string; regreso_en: string | null; costo: number | null; trabajo_realizado: string; empresa: string | null; repuestos: Repuesto[] };
+type Adjunto = { id: string; clase: "presupuesto" | "factura"; tipo: string; nombre: string; monto: number | null; numero: string; origen: string; cargado_por: string; cargado_en: string };
+type Reparacion = { id: string; ott: string; taller: string; motivo: string; salida_en: string; regreso_en: string | null; costo: number | null; trabajo_realizado: string; empresa: string | null; repuestos: Repuesto[]; adjuntos: Adjunto[] };
+type LineaGasto = { fecha: string; origen: "taller" | "mantenimiento"; ott: string; que: string; detalle: string; minutos: number | null; taller: number | null; repuestos: number; mano_de_obra: number | null; total: number; en_taller: boolean };
+type Gastos = {
+  codigo: string; descripcion: string; valor: number | null; taller: number; reparaciones: number; repuestos_taller: number; repuestos_propios: number;
+  mantenimientos: number; minutos: number; sin_tiempo: number; costo_hora: number | null; mano_de_obra: number | null; total: number;
+  porcentaje: number | null; evaluar_reemplazo: boolean; aviso_activo: boolean; porcentaje_aviso: number;
+  movimientos?: LineaGasto[]; por_anio?: Array<{ anio: number; total: number; minutos: number }>;
+};
+type ParaReemplazo = { aviso_activo: boolean; porcentaje_aviso: number; costo_hora: number | null; equipos: Gastos[]; sin_valor: Gastos[] };
+type ParametrosCostosDatos = { costo_hora: number | null; aviso_reemplazo: boolean; porcentaje_reemplazo: number; actualizado_por: string; actualizado_en: string | null };
 type Ficha = Equipo & { historial: Movimiento[]; detalle_reparaciones: Reparacion[]; lecturas_horometro: Lectura[] };
 
 const ESTADOS = { EN_PLANTA: "En planta", EN_TALLER: "En taller externo", DE_BAJA: "De baja" };
@@ -35,6 +45,45 @@ const pesos = (v: number) => v.toLocaleString("es-AR", { style: "currency", curr
 const mensaje = (x: unknown, defecto: string) => x instanceof Error ? x.message : defecto;
 const IMPORTANCIAS: Record<string, string> = { alta: "Alta: si se para, se para la planta", media: "Media", baja: "Baja" };
 const numeroHoras = (v: number) => v.toLocaleString("es-AR", { maximumFractionDigits: 1 });
+const duracion = (minutos: number) => { const h = Math.floor(minutos / 60), m = minutos % 60; return !minutos ? "Sin tiempo anotado" : [h && `${h} h`, m && `${m} min`].filter(Boolean).join(" "); };
+const CLASES_ADJUNTO: Record<Adjunto["clase"], string> = { presupuesto: "Presupuesto", factura: "Factura" };
+const textoAdjunto = (a: Adjunto) => `${CLASES_ADJUNTO[a.clase]}${a.numero ? ` ${a.numero}` : ""}${a.monto != null ? ` · ${pesos(a.monto)}` : ""}${a.tipo === "application/pdf" ? " (PDF)" : ""}`;
+
+/** Aviso de «¿reparar o comprar?» arriba de la ficha, en cualquier pestaña. */
+function AvisoReemplazo({ gastos, cargarValor }: { gastos: Gastos; cargarValor?: () => void }) {
+  if (gastos.evaluar_reemplazo && gastos.valor != null) return <div className="aviso-faltantes" role="alert">
+    <strong>¿Conviene repararlo o comprar uno nuevo?</strong> Lo gastado en este equipo ({pesos(gastos.total)}) ya es el {gastos.porcentaje} % de su valor ({pesos(gastos.valor)}). El aviso sale desde el {gastos.porcentaje_aviso} %, como se eligió en Parámetros. Antes de la próxima reparación, evaluá si sigue valiendo la pena.
+  </div>;
+  if (gastos.aviso_activo && gastos.valor == null && gastos.total > 0) return <p className="ayuda">Cargá el valor del equipo para comparar lo gastado ({pesos(gastos.total)}) con lo que vale.{cargarValor && <> <button className="boton-chico" onClick={cargarValor}>Cargar el valor</button></>}</p>;
+  return null;
+}
+
+/** Lo invertido en el equipo: talleres, repuestos y tiempo propio, con cada gasto y el total por año. */
+function GastosDelEquipo({ gastos }: { gastos: Gastos }) {
+  const tiempo = `${duracion(gastos.minutos)}${gastos.sin_tiempo ? ` (${gastos.sin_tiempo === 1 ? "un mantenimiento" : `${gastos.sin_tiempo} mantenimientos`} sin tiempo anotado)` : ""}`;
+  return <>
+    <dl className="ficha">
+      <div><dt>Talleres externos</dt><dd>{pesos(gastos.taller)} · {gastos.reparaciones === 1 ? "1 reparación" : `${gastos.reparaciones} reparaciones`}</dd></div>
+      <div><dt>Repuestos que cambió el taller</dt><dd>{pesos(gastos.repuestos_taller)} <small className="ayuda">(aparte de su factura)</small></dd></div>
+      <div><dt>Repuestos de mantenimientos en planta</dt><dd>{pesos(gastos.repuestos_propios)} · {gastos.mantenimientos === 1 ? "1 mantenimiento" : `${gastos.mantenimientos} mantenimientos`}</dd></div>
+      <div><dt>Tiempo de trabajo propio</dt><dd>{tiempo}{gastos.mano_de_obra != null ? ` · ${pesos(gastos.mano_de_obra)} (a ${pesos(gastos.costo_hora ?? 0)} la hora)` : gastos.minutos ? " · sin costo: el valor de la hora se carga en Parámetros" : ""}</dd></div>
+      <div><dt>Total invertido</dt><dd><strong>{pesos(gastos.total)}</strong></dd></div>
+      <div><dt>Valor del equipo</dt><dd>{gastos.valor != null ? pesos(gastos.valor) : "Sin cargar: cargá el valor del equipo para comparar"}</dd></div>
+      <div><dt>Lo invertido sobre el valor</dt><dd>{gastos.porcentaje != null ? `${gastos.porcentaje.toLocaleString("es-AR")} %${gastos.aviso_activo ? ` (el aviso sale desde el ${gastos.porcentaje_aviso} %)` : ""}` : "—"}</dd></div>
+      {!!gastos.por_anio?.length && <div><dt>Por año</dt><dd>{gastos.por_anio.map(a => `${a.anio}: ${pesos(a.total)}`).join(" · ")}</dd></div>}
+    </dl>
+    {gastos.movimientos?.length ? <Tabla etiqueta="Gastos del equipo" filas={gastos.movimientos as Array<LineaGasto & Record<string, unknown>>} columnas={[
+      { clave: "fecha", titulo: "Fecha", valor: x => dia(x.fecha) },
+      { clave: "que", titulo: "Qué", valor: x => <>{x.que}{x.ott && <><br /><small>{x.ott}</small></>}</> },
+      { clave: "detalle", titulo: "Detalle", valor: x => x.detalle || "—" },
+      { clave: "taller", titulo: "Taller", valor: x => x.origen !== "taller" ? "—" : x.taller == null ? "Todavía en el taller" : pesos(x.taller) },
+      { clave: "repuestos", titulo: "Repuestos", valor: x => x.repuestos ? pesos(x.repuestos) : "—" },
+      { clave: "minutos", titulo: "Tiempo", valor: x => x.minutos ? duracion(x.minutos) : "—" },
+      { clave: "mano_de_obra", titulo: "Mano de obra", valor: x => x.mano_de_obra != null ? pesos(x.mano_de_obra) : "—" },
+      { clave: "total", titulo: "Total", valor: x => pesos(x.total) },
+    ]} /> : <Vacio>Todavía no hay gastos anotados para este equipo.</Vacio>}
+  </>;
+}
 
 /** Datos de la ficha ampliada que salen de un formulario (todos opcionales). */
 function datosFicha(f: FormData) {
@@ -82,15 +131,17 @@ function SelectorSector({ sectores, nombre = "sector_id", excluir, etiqueta = "S
   </select></label>;
 }
 
-function VentanaEquipo({ codigo, sectores, perfil, cerrar, cambio }: { codigo: string; sectores: Sector[]; perfil: string; cerrar: () => void; cambio: () => void }) {
+function VentanaEquipo({ codigo, sectores, perfil, cerrar, cambio, vistaInicial = "datos" }: { codigo: string; sectores: Sector[]; perfil: string; cerrar: () => void; cambio: () => void; vistaInicial?: "datos" | "gastos" | "reparaciones" }) {
   const [ficha, setFicha] = useState<Ficha | null>(null); const [error, setError] = useState(""); const [aviso, setAviso] = useState("");
   const [accion, setAccion] = useState<"traslado" | "taller" | "regreso" | "editar" | "etiqueta" | "baja" | "horas" | null>(null);
-  const [vista, setVista] = useState<"datos" | "preventivo" | "reparaciones" | "historial">("datos");
+  const [vista, setVista] = useState<"datos" | "gastos" | "preventivo" | "reparaciones" | "historial">(vistaInicial);
+  const [gastos, setGastos] = useState<Gastos | null>(null); const [adjuntando, setAdjuntando] = useState<Reparacion | null>(null);
   const [repuestos, setRepuestos] = useState<RepuestoEditable[]>([]);
   const ruta = `activos/equipos/${encodeURIComponent(codigo)}`;
 
   async function cargar() {
     try { setFicha(await api<Ficha>(ruta)); setError(""); } catch (x) { setError(mensaje(x, "No se pudo leer el equipo.")); }
+    api<Gastos>(`${ruta}/gastos`).then(setGastos).catch(() => setGastos(null));
   }
   useEffect(() => { void cargar(); }, [codigo]);
 
@@ -105,6 +156,7 @@ function VentanaEquipo({ codigo, sectores, perfil, cerrar, cambio }: { codigo: s
         <span className={`estado estado-equipo-${ficha.estado.toLowerCase()}`}>{ESTADOS[ficha.estado]}</span>
         <span className="ayuda">{ficha.tipo} · {ubicacion(ficha)}</span>
       </div>
+      {gastos && ficha.estado !== "DE_BAJA" && <AvisoReemplazo gastos={gastos} cargarValor={() => { setAviso(""); setAccion("editar"); }} />}
       <div className="acciones acciones-ficha">
         {ficha.estado !== "DE_BAJA" && <>
           <button onClick={() => { setAviso(""); setAccion("etiqueta"); }}>Imprimir etiqueta</button>
@@ -118,8 +170,8 @@ function VentanaEquipo({ codigo, sectores, perfil, cerrar, cambio }: { codigo: s
         {ficha.estado === "EN_TALLER" && <button className="primario" onClick={() => { setAviso(""); setRepuestos([]); setAccion("regreso"); }}>Registrar regreso</button>}
       </div>
       <div className="pestanas pestanas-chicas">
-        {(["datos", "preventivo", "reparaciones", "historial"] as const).map(v => <button key={v} className={vista === v ? "activo" : ""} onClick={() => setVista(v)}>
-          {v === "datos" ? "Datos" : v === "preventivo" ? "Preventivo" : v === "reparaciones" ? `Reparaciones (${ficha.detalle_reparaciones.length})` : `Historial (${ficha.historial.length})`}</button>)}
+        {(["datos", "gastos", "preventivo", "reparaciones", "historial"] as const).map(v => <button key={v} className={vista === v ? "activo" : ""} onClick={() => setVista(v)}>
+          {v === "datos" ? "Datos" : v === "gastos" ? "Gastos" : v === "preventivo" ? "Preventivo" : v === "reparaciones" ? `Reparaciones (${ficha.detalle_reparaciones.length})` : `Historial (${ficha.historial.length})`}</button>)}
       </div>
       {vista === "datos" && <dl className="ficha">
         <div><dt>Tipo</dt><dd>{ficha.tipo}</dd></div>
@@ -144,8 +196,10 @@ function VentanaEquipo({ codigo, sectores, perfil, cerrar, cambio }: { codigo: s
         { clave: "origen", titulo: "Cargada en", valor: l => l.origen === "mantenimiento" ? "Un mantenimiento" : "La ficha" },
         { clave: "actor", titulo: "Usuario" },
       ]} /></>}
+      {vista === "gastos" && (gastos ? <GastosDelEquipo gastos={gastos} /> : <p className="ayuda">Cargando…</p>)}
       {vista === "preventivo" && <PlanDelEquipo codigo={ficha.codigo} perfil={perfil} cambio={() => { void cargar(); cambio(); }} />}
       {vista === "reparaciones" && (ficha.detalle_reparaciones.length ? <Tabla etiqueta="Reparaciones externas" filas={ficha.detalle_reparaciones as Array<Reparacion & Record<string, unknown>>} columnas={[
+        { clave: "ott", titulo: "Orden de taller", valor: r => r.ott || "—" },
         { clave: "taller", titulo: "Taller" },
         { clave: "motivo", titulo: "Motivo" },
         { clave: "salida_en", titulo: "Salió", valor: r => fecha(r.salida_en) },
@@ -154,6 +208,10 @@ function VentanaEquipo({ codigo, sectores, perfil, cerrar, cambio }: { codigo: s
         { clave: "empresa", titulo: "Factura a", valor: r => r.empresa ? EMPRESAS[r.empresa] ?? r.empresa : "—" },
         { clave: "trabajo_realizado", titulo: "Trabajo", valor: r => r.trabajo_realizado || "—" },
         { clave: "repuestos", titulo: "Repuestos", valor: r => r.repuestos?.length ? r.repuestos.map(x => `${x.cantidad} × ${x.descripcion}${x.costo != null ? ` (${pesos(x.costo)})` : ""}`).join(", ") : "—" },
+        { clave: "adjuntos", titulo: "Presupuesto y factura", valor: r => <span className="acciones">
+          {(r.adjuntos ?? []).map(a => <button key={a.id} className="boton-chico" title={`Cargado por ${a.cargado_por} · ${fecha(a.cargado_en)}${a.origen === "whatsapp" ? " · llegó por WhatsApp" : ""}`} onClick={() => void abrirArchivo(`activos/reparaciones/${r.id}/adjuntos/${a.id}`).catch(x => setError(mensaje(x, "No se pudo abrir.")))}>{textoAdjunto(a)}</button>)}
+          {ficha.estado !== "DE_BAJA" && (r.adjuntos ?? []).length < 10 && <button className="boton-chico" onClick={() => { setAviso(""); setAdjuntando(r); }}>Adjuntar</button>}
+        </span> },
       ]} /> : <Vacio>Nunca salió a un taller externo.</Vacio>)}
       {vista === "historial" && <Tabla etiqueta="Historial de movimientos" filas={ficha.historial as Array<Movimiento & Record<string, unknown>>} columnas={[
         { clave: "fecha", titulo: "Fecha", valor: m => fecha(m.fecha) },
@@ -172,12 +230,23 @@ function VentanaEquipo({ codigo, sectores, perfil, cerrar, cambio }: { codigo: s
         <label>Taller<input name="taller" required maxLength={120} autoFocus /></label>
         <label>Motivo<input name="motivo" required maxLength={300} /></label>
       </Formulario>}
-      {accion === "regreso" && <Formulario titulo="Regreso del taller" boton="Registrar regreso" cerrar={() => setAccion(null)} enviar={async f => { await enviar("/regreso", { costo: Number(f.get("costo")), empresa: f.get("empresa"), trabajo_realizado: f.get("trabajo"), sector_id: f.get("sector_id"), repuestos: repuestosParaEnviar(repuestos) }); await hecho("Regreso registrado."); }} tamano="ancha">
+      {accion === "regreso" && <Formulario titulo={`Regreso del taller${ficha.detalle_reparaciones.find(r => !r.regreso_en)?.ott ? ` · ${ficha.detalle_reparaciones.find(r => !r.regreso_en)?.ott}` : ""}`} boton="Registrar regreso" cerrar={() => setAccion(null)} enviar={async f => { await enviar("/regreso", { costo: Number(f.get("costo")), empresa: f.get("empresa"), trabajo_realizado: f.get("trabajo"), sector_id: f.get("sector_id"), repuestos: repuestosParaEnviar(repuestos), factura: await archivoParaEnviar(f) }); await hecho("Regreso registrado."); }} tamano="ancha">
         <label>Costo de la reparación ($)<input name="costo" type="number" min={0} step="0.01" required autoFocus /></label>
         <label>Empresa a la que va la factura<select name="empresa" required defaultValue=""><option value="" disabled>Elegí la empresa</option>{Object.entries(EMPRESAS).map(([id, n]) => <option key={id} value={id}>{n}</option>)}</select></label>
         <label>Trabajo realizado<input name="trabajo" maxLength={500} /></label>
         <SelectorSector sectores={sectores} etiqueta="Vuelve al sector" />
         <EditorRepuestos repuestos={repuestos} cambiar={setRepuestos} ayuda="Lo que cambió el taller, para tenerlo anotado. Si el repuesto ya está en la factura del taller, dejá el costo vacío para no contarlo dos veces." />
+        <CamposArchivo leyenda="Factura o remito valorizado del taller (opcional)" ayuda="Sacale una foto con la cámara o elegí el PDF que mandó el taller. Queda guardado con la reparación." />
+      </Formulario>}
+      {adjuntando && <Formulario titulo={`Adjuntar a ${adjuntando.ott || "la reparación"}`} boton="Adjuntar" tamano="ancha" cerrar={() => setAdjuntando(null)} enviar={async f => {
+        const archivo = await archivoParaEnviar(f);
+        if (!archivo) throw new Error("Elegí la foto o el PDF.");
+        await api(`activos/reparaciones/${adjuntando.id}/adjuntos`, { method: "POST", body: JSON.stringify({ clase: f.get("clase"), ...archivo }) });
+        setAdjuntando(null); await hecho("Papel adjuntado a la reparación.");
+      }}>
+        <p className="ayuda">{adjuntando.taller} · {adjuntando.motivo}</p>
+        <label>Qué es<select name="clase" required defaultValue={adjuntando.regreso_en ? "factura" : "presupuesto"}><option value="presupuesto">Presupuesto del proveedor</option><option value="factura">Factura o remito valorizado</option></select></label>
+        <CamposArchivo leyenda="Archivo" requerido ayuda="Una foto (JPG, PNG o WEBP) o un PDF de hasta 10 MB." />
       </Formulario>}
       {accion === "horas" && <Formulario titulo="Cargar horas del horómetro" boton="Guardar" cerrar={() => setAccion(null)} enviar={async f => { await enviar("/horometro", { horas: Number(f.get("horas")) }); await hecho("Horas cargadas."); }}>
         <p className="ayuda">Queda anotado con la fecha y quién lo cargó.{ficha.horas_actuales != null ? ` La última lectura fue ${numeroHoras(ficha.horas_actuales)} h.` : ""}</p>
@@ -239,7 +308,8 @@ export function ActivosGestion({ perfil }: { perfil: string }) {
   const [filtroTipo, setFiltroTipo] = useState(""); const [filtroSector, setFiltroSector] = useState(""); const [filtroBodega, setFiltroBodega] = useState("");
   const [error, setError] = useState(""); const [errorLectura, setErrorLectura] = useState("");
   const [abierto, setAbierto] = useState<string | null>(null); const [alta, setAlta] = useState(false);
-  const [camara, setCamara] = useState(false);
+  const [camara, setCamara] = useState(false); const [vistaAbierto, setVistaAbierto] = useState<"datos" | "gastos" | "reparaciones">("datos");
+  const [reemplazo, setReemplazo] = useState<ParaReemplazo | null>(null); const [subReparados, setSubReparados] = useState<"evaluar" | "mas">("evaluar");
   const lector = useRef<HTMLInputElement>(null);
 
   async function cargarCatalogos() {
@@ -260,6 +330,10 @@ export function ActivosGestion({ perfil }: { perfil: string }) {
   }
   useEffect(() => { void cargarCatalogos(); }, []);
   useEffect(() => { void cargarEquipos(); }, [filtroTipo, filtroSector, filtroBodega]);
+  useEffect(() => {
+    if (pestana === "reparados") api<ParaReemplazo>("activos/costos/para-reemplazo").then(setReemplazo).catch(x => setError(mensaje(x, "No se pudieron leer los gastos de los equipos.")));
+  }, [pestana]);
+  const abrirEn = (codigo: string, vista: "datos" | "gastos" | "reparaciones") => { setVistaAbierto(vista); setAbierto(codigo); };
 
   // Los lectores USB y los colectores Zebra escriben el código y mandan Enter, como un teclado.
   async function leer(e: FormEvent<HTMLFormElement>) {
@@ -268,14 +342,20 @@ export function ActivosGestion({ perfil }: { perfil: string }) {
     if (lector.current) lector.current.value = "";
   }
   async function abrir(leido: string) {
+    // «OTT-0003» (o «ott 3») abre el equipo de esa orden de taller, en sus reparaciones.
+    if (/^\s*ott/i.test(leido)) {
+      try { const r = await api<{ codigo: string }>(`activos/reparaciones/ott/${encodeURIComponent(leido.trim())}`); setVistaAbierto("reparaciones"); setAbierto(r.codigo); }
+      catch (x) { setErrorLectura(mensaje(x, "No se encontró esa orden de taller.")); }
+      return;
+    }
     const codigo = normalizarCodigo(leido);
     if (!codigo) return;
-    try { await api(`activos/equipos/${encodeURIComponent(codigo)}`); setAbierto(codigo); }
+    try { await api(`activos/equipos/${encodeURIComponent(codigo)}`); setVistaAbierto("datos"); setAbierto(codigo); }
     catch (x) { setErrorLectura(mensaje(x, "No se encontró el equipo.")); }
   }
 
   const faltaCatalogo = !tipos.length || !sectores.length;
-  const pestanas = [["equipos", "Equipos"], ["preventivo", "Preventivo"], ["remitos", "Remitos de salida"], ["tipos", "Tipos"], ["sectores", "Sectores"], ["reparados", "Más reparados"]] as const;
+  const pestanas = [["equipos", "Equipos"], ["preventivo", "Preventivo"], ["remitos", "Remitos de salida"], ["tipos", "Tipos"], ["sectores", "Sectores"], ["reparados", "Reparar o reemplazar"]] as const;
 
   return <>
     <div className="pestanas">
@@ -287,7 +367,7 @@ export function ActivosGestion({ perfil }: { perfil: string }) {
       <div className="titulo-fila"><div><h2>Equipos</h2><p className="ayuda">Tocá un equipo para ver su ficha, trasladarlo, mandarlo a taller o imprimir la etiqueta.</p></div>
         <button className="primario" disabled={faltaCatalogo} onClick={() => setAlta(true)}>Nuevo equipo</button></div>
       <div className="barra-filtros">
-        <form className="lector-codigo" onSubmit={leer}><label>Leer código<input ref={lector} name="codigo" autoFocus autoComplete="off" placeholder="Escaneá o escribí, ej. BOM-0001" /></label><button>Abrir</button><button type="button" onClick={() => { setErrorLectura(""); setCamara(true); }}>Leer con la cámara</button></form>
+        <form className="lector-codigo" onSubmit={leer}><label>Leer código<input ref={lector} name="codigo" autoFocus autoComplete="off" placeholder="Escaneá o escribí, ej. BOM-0001 u OTT-0001" /></label><button>Abrir</button><button type="button" onClick={() => { setErrorLectura(""); setCamara(true); }}>Leer con la cámara</button></form>
         <label>Tipo<select value={filtroTipo} onChange={e => setFiltroTipo(e.target.value)}><option value="">Todos</option>{tipos.map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}</select></label>
         <label>Bodega<select value={filtroBodega} onChange={e => { setFiltroBodega(e.target.value); setFiltroSector(""); }}><option value="">Todas</option>{Object.entries(BODEGAS).map(([id, n]) => <option key={id} value={id}>{n}</option>)}</select></label>
         <label>Sector<select value={filtroSector} onChange={e => setFiltroSector(e.target.value)}><option value="">Todos</option>{sectores.filter(s => !filtroBodega || s.bodega === filtroBodega).map(s => <option key={s.id} value={s.id}>{filtroBodega ? s.nombre : `${s.nombre} · ${s.bodega_nombre}`}</option>)}</select></label>
@@ -321,10 +401,26 @@ export function ActivosGestion({ perfil }: { perfil: string }) {
         <label>Bodega<select name="bodega" required defaultValue={s?.bodega ?? filtroBodegaSector}><option value="" disabled>Elegí la bodega</option>{Object.entries(BODEGAS).map(([id, n]) => <option key={id} value={id}>{n}</option>)}</select></label>
       </>} />}
 
-    {pestana === "reparados" && <section className="tarjeta">
+    {pestana === "reparados" && <Pestanas chica opciones={[["evaluar", "Equipos para evaluar reemplazo"], ["mas", "Más reparados"]] as const} activa={subReparados} cambiar={setSubReparados} />}
+    {pestana === "reparados" && subReparados === "evaluar" && <section className="tarjeta">
+      <h2>Equipos para evaluar reemplazo</h2>
+      <p className="ayuda">{reemplazo && !reemplazo.aviso_activo ? "El aviso está apagado en Parámetros." : `Los equipos en uso en los que ya se gastó${reemplazo ? ` el ${reemplazo.porcentaje_aviso} %` : ""} o más de lo que valen: talleres, repuestos${reemplazo?.costo_hora ? " y horas de trabajo propio" : ""}. El porcentaje y el costo de la hora se eligen en Parámetros.`}</p>
+      {!reemplazo ? <p className="ayuda">Cargando…</p> : reemplazo.equipos.length ? <Tabla etiqueta="Equipos para evaluar reemplazo" filas={reemplazo.equipos as Array<Gastos & Record<string, unknown>>} alElegir={e => abrirEn(e.codigo, "gastos")} columnas={[
+        { clave: "codigo", titulo: "Código" },
+        { clave: "descripcion", titulo: "Descripción" },
+        { clave: "valor", titulo: "Valor", valor: e => e.valor != null ? pesos(e.valor) : "—" },
+        { clave: "total", titulo: "Gastado", valor: e => pesos(e.total) },
+        { clave: "porcentaje", titulo: "Sobre el valor", valor: e => `${e.porcentaje?.toLocaleString("es-AR")} %` },
+      ]} /> : <Vacio>Ningún equipo pasó el límite.</Vacio>}
+      {reemplazo && reemplazo.sin_valor.length > 0 && <details className="mas-datos"><summary>{reemplazo.sin_valor.length === 1 ? "1 equipo con gastos no tiene" : `${reemplazo.sin_valor.length} equipos con gastos no tienen`} el valor cargado</summary>
+        <p className="ayuda">Cargá el valor del equipo para comparar lo gastado con lo que vale (en su ficha, «Editar datos»).</p>
+        <ul className="pasos-lista">{reemplazo.sin_valor.map(e => <li key={e.codigo}><button className="boton-chico" onClick={() => abrirEn(e.codigo, "gastos")}>{e.codigo}</button> {e.descripcion} · gastado {pesos(e.total)}</li>)}</ul>
+      </details>}
+    </section>}
+    {pestana === "reparados" && subReparados === "mas" && <section className="tarjeta">
       <h2>Equipos con más reparaciones</h2>
       <p className="ayuda">Los que más veces fueron a un taller externo y cuánto se gastó en total. Sirve para decidir si conviene reparar o comprar uno nuevo.</p>
-      {masReparados.length ? <Tabla etiqueta="Equipos con más reparaciones" filas={masReparados} alElegir={e => setAbierto(e.codigo)} columnas={[
+      {masReparados.length ? <Tabla etiqueta="Equipos con más reparaciones" filas={masReparados} alElegir={e => abrirEn(e.codigo, "reparaciones")} columnas={[
         { clave: "codigo", titulo: "Código" },
         { clave: "descripcion", titulo: "Descripción" },
         { clave: "reparaciones", titulo: "Reparaciones", valor: e => String(e.reparaciones) },
@@ -348,6 +444,35 @@ export function ActivosGestion({ perfil }: { perfil: string }) {
       <p className="ayuda">El código se genera solo y no se repite.</p>
     </Formulario>}
     {camara && <LectorCamara cerrar={() => setCamara(false)} leido={c => { setCamara(false); void abrir(c); }} />}
-    {abierto && <VentanaEquipo key={abierto} codigo={abierto} sectores={sectores} perfil={perfil} cerrar={() => { setAbierto(null); lector.current?.focus(); }} cambio={() => void cargarEquipos()} />}
+    {abierto && <VentanaEquipo key={abierto} codigo={abierto} sectores={sectores} perfil={perfil} vistaInicial={vistaAbierto} cerrar={() => { setAbierto(null); setVistaAbierto("datos"); lector.current?.focus(); }} cambio={() => void cargarEquipos()} />}
   </>;
+}
+
+/** Tarjeta de Parámetros: costo de la hora de mantenimiento y aviso de «¿reparar o comprar?». */
+export function ParametrosCostos() {
+  const [datos, setDatos] = useState<ParametrosCostosDatos | null>(null); const [error, setError] = useState(""); const [aviso, setAviso] = useState(""); const [ocupado, setOcupado] = useState(false);
+  const [activo, setActivo] = useState(true);
+  useEffect(() => { api<ParametrosCostosDatos>("activos/parametros-costos").then(d => { setDatos(d); setActivo(d.aviso_reemplazo); }).catch(x => setError(mensaje(x, "No se pudieron leer los parámetros de costos."))); }, []);
+  async function guardar(f: FormData) {
+    setOcupado(true); setError(""); setAviso("");
+    try {
+      const hora = String(f.get("costo_hora") || "").trim();
+      setDatos(await api<ParametrosCostosDatos>("activos/parametros-costos", { method: "PUT", body: JSON.stringify({ costo_hora: hora ? Number(hora) : null, aviso_reemplazo: activo, porcentaje_reemplazo: Number(f.get("porcentaje_reemplazo") || datos?.porcentaje_reemplazo || 60) }) }));
+      setAviso("Guardado.");
+    } catch (x) { setError(mensaje(x, "No se pudo guardar.")); }
+    setOcupado(false);
+  }
+  return <section className="tarjeta">
+    <h2>Costos de los equipos</h2>
+    {error && <ErrorVisible mensaje={error} />}
+    {datos && <form className="formulario-ventana" onSubmit={e => { e.preventDefault(); void guardar(new FormData(e.currentTarget)); }}>
+      <label>Costo de la hora de mantenimiento ($, opcional)<input name="costo_hora" type="number" min={0} step="0.01" defaultValue={datos.costo_hora ?? ""} placeholder="Sin cargar: sólo se muestra el tiempo" /></label>
+      <p className="ayuda">Con este valor, el tiempo que anota el personal en cada mantenimiento se suma a lo invertido en el equipo. Sin cargar, se muestran las horas y minutos, sin importe.</p>
+      <label className="tilde"><input type="checkbox" checked={activo} onChange={e => setActivo(e.target.checked)} /> Avisar cuando lo gastado en un equipo se acerque a lo que vale</label>
+      <label>Avisar cuando lo gastado pase este porcentaje del valor del equipo (%)<input name="porcentaje_reemplazo" type="number" min={1} max={1000} required disabled={!activo} defaultValue={datos.porcentaje_reemplazo} /></label>
+      <p className="ayuda">El aviso sale en la ficha del equipo y en «Equipos y activos → Reparar o reemplazar». Cuenta talleres externos, repuestos y, si está cargado, el costo de la hora. Un equipo sin valor cargado no se puede comparar.</p>
+      <div className="acciones"><button className="primario" disabled={ocupado}>Guardar</button>{aviso && <span className="ayuda">{aviso}</span>}</div>
+      {datos.actualizado_por && <p className="ayuda">Último cambio: {datos.actualizado_por}, {fecha(datos.actualizado_en)}.</p>}
+    </form>}
+  </section>;
 }

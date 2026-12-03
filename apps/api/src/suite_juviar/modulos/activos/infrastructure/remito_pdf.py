@@ -24,7 +24,9 @@ def _fecha(momento: datetime | None) -> str:
     return momento.astimezone(_ZONA).strftime("%d/%m/%Y %H:%M") if momento else ""
 
 
-def remito_pdf(remito: Remito) -> bytes:
+def remito_pdf(remito: Remito, ordenes: dict[str, str] | None = None) -> bytes:
+    """`ordenes`: la orden de taller (OTT) de cada equipo que ya salió, por código."""
+    ordenes = ordenes or {}
     estilos = getSampleStyleSheet()
     normal = ParagraphStyle("n", parent=estilos["Normal"], fontSize=10, leading=13)
     celda = ParagraphStyle("c", parent=normal, fontSize=9.5, leading=12)
@@ -35,11 +37,12 @@ def remito_pdf(remito: Remito) -> bytes:
          Spacer(1, 6),
          Paragraph(f"<b>Destino:</b> {e(remito.destino)}", normal),
          Paragraph(f"<b>Motivo:</b> {e(remito.motivo)}", normal), Spacer(1, 8)]
-    filas = [[Paragraph(t, blanca) for t in ("Código", "Descripción", "Cant.", "Volvió")]]
+    filas = [[Paragraph(t, blanca) for t in ("Código", "Orden de taller", "Descripción", "Cant.", "Volvió")]]
     for item in remito.items:
-        filas.append([Paragraph(e(item.codigo or "Sin código"), celda), Paragraph(e(item.descripcion), celda),
+        filas.append([Paragraph(e(item.codigo or "Sin código"), celda),
+                      Paragraph(e(ordenes.get(item.codigo or "", "")), celda), Paragraph(e(item.descripcion), celda),
                       Paragraph(str(item.cantidad), celda), Paragraph(_fecha(item.volvio_en), celda)])
-    tabla = Table(filas, colWidths=[30 * mm, 100 * mm, 15 * mm, 29 * mm], repeatRows=1)
+    tabla = Table(filas, colWidths=[28 * mm, 24 * mm, 80 * mm, 13 * mm, 29 * mm], repeatRows=1)
     tabla.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), _VERDE),
                                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#C9D6D0")),
                                ("VALIGN", (0, 0), (-1, -1), "TOP")]))

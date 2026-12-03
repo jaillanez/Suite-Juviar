@@ -162,6 +162,8 @@ class MensajeWhatsapp:
     # Lo que ya se reconoció y la persona confirmó por WhatsApp (salida a taller): codigos,
     # herramienta, bodega, destino y motivo. Con esto «Armar remito» sale completo.
     datos: dict[str, Any] | None = None
+    # La foto se usó como presupuesto del proveedor de esta reparación (al final: lo guardado antes carga igual).
+    reparacion_id: str | None = None
 
     __getstate__ = estado_guardado
     __setstate__ = leer_estado_guardado

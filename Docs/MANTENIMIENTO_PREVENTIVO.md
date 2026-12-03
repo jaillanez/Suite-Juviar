@@ -99,3 +99,15 @@ Para apagar los envíos automáticos en un servidor: `SJ_AVISOS_MANTENIMIENTO=0`
 
 No hace falta nada en las bases PostgreSQL: todo queda en la base local del módulo (SQLite),
 igual que los equipos.
+
+## Lo invertido en cada equipo y «¿reparar o comprar?» (Fase 1)
+
+La ficha del equipo tiene la pestaña **Gastos**: talleres externos, repuestos que cambió el taller
+(aparte de su factura), repuestos de los mantenimientos en planta y el tiempo de trabajo propio, con
+cada gasto y el total por año. El tiempo se convierte en importe sólo si en **Parámetros → Costos de
+equipos** se cargó el costo de la hora; si no, se muestran horas y minutos.
+
+En el mismo lugar se elige el porcentaje del valor del equipo a partir del cual se avisa (60 % si no
+se cambia; se puede apagar). La ficha muestra el aviso arriba y la lista **Equipos y activos → Reparar
+o reemplazar → Equipos para evaluar reemplazo** junta a todos. Sin valor cargado no se compara: se
+pide «cargá el valor del equipo para comparar».
