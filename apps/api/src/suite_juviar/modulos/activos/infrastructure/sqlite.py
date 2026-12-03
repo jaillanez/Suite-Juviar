@@ -18,6 +18,7 @@ class ActivosSQLite:
         self.sectores = MapaSQLite(base, "activos.sectores")
         self.activos = MapaSQLite(base, "activos.activos")
         self.reparaciones = MapaSQLite(base, "activos.reparaciones")
+        self.archivos = MapaSQLite(base, "activos.reparaciones_archivos")
         self.impresora = MapaSQLite(base, "activos.impresora")
         self._movimientos = ListaSQLite(base, "activos.movimientos")
         self._lecturas = ListaSQLite(base, "activos.lecturas_horometro")
@@ -43,6 +44,11 @@ class PreventivoSQLite:
         self.hechos = MapaSQLite(base, "activos.preventivo_hechos")
         self.parametros = MapaSQLite(base, "activos.preventivo_parametros")
         self.envios = MapaSQLite(base, "activos.preventivo_envios")
+
+
+class CostosSQLite:
+    def __init__(self, ruta: str | Path) -> None:
+        self.parametros = MapaSQLite(BaseColeccionesSQLite(ruta), "activos.parametros_costos")
 
 
 class RemitosSQLite:

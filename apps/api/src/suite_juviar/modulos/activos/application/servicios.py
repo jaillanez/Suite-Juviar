@@ -11,8 +11,10 @@ from uuid import uuid4
 
 from ..domain.modelos import (
     BODEGAS,
+    CLASES_ADJUNTO,
     EMPRESAS,
     Activo,
+    AdjuntoReparacion,
     EstadoActivo,
     LecturaHorometro,
     Movimiento,
@@ -22,6 +24,9 @@ from ..domain.modelos import (
     TipoActivo,
     TipoMovimiento,
     normalizar_codigo,
+    numero_ott,
+    texto_ott,
+    tipo_de_archivo,
 )
 from ..domain.puertos import RepositorioActivos
 
@@ -57,6 +62,72 @@ class GestionarActivos:
         self.repo = repo
         # Una sola escritura a la vez: el correlativo no se repite y no se borra un tipo o sector en uso.
         self._bloqueo = RLock()
+        self._numerar_reparaciones()
+
+    # --- Orden de trabajo de taller (OTT) ----------------------------------
+    def _numerar_reparaciones(self) -> None:
+        """Las reparaciones cargadas antes de la OTT reciben su número, por orden de salida (una sola vez)."""
+        with self._bloqueo:
+            sin_numero = sorted((r for r in self.repo.reparaciones.values() if not r.numero),
+                                key=lambda r: r.salida_en)
+            if not sin_numero:
+                return
+            siguiente = self._siguiente_ott()
+            for reparacion in sin_numero:
+                self.repo.reparaciones[reparacion.id] = replace(reparacion, numero=siguiente)
+                siguiente += 1
+
+    def _siguiente_ott(self) -> int:
+        return max((r.numero or 0 for r in self.repo.reparaciones.values()), default=0) + 1
+
+    def obtener_reparacion(self, reparacion_id: str) -> Reparacion:
+        try:
+            return self.repo.reparaciones[reparacion_id]
+        except KeyError:
+            raise LookupError("No existe esa reparación.") from None
+
+    def buscar_ott(self, texto: str) -> Reparacion:
+        numero = numero_ott(texto)
+        hallada = next((r for r in self.repo.reparaciones.values() if numero and r.numero == numero), None)
+        if hallada is None:
+            raise LookupError(f"No hay ninguna orden de taller {texto.strip().upper()}.")
+        return hallada
+
+    # --- Papeles de la reparación (presupuesto y factura) ------------------
+    def adjuntar(self, reparacion_id: str, clase: str, contenido: bytes, actor: str, *, nombre: str = "",
+                 monto: float | None = None, numero: str = "", origen: str = "gestion",
+                 solo_abierta: bool = False) -> Reparacion:
+        if clase not in CLASES_ADJUNTO:
+            raise ValueError("El papel tiene que ser un presupuesto o una factura.")
+        tipo = tipo_de_archivo(contenido)
+        with self._bloqueo:
+            reparacion = self.obtener_reparacion(reparacion_id)
+            if solo_abierta and not reparacion.abierta:
+                raise ValueError(f"La reparación {reparacion.ott} ya volvió del taller.")
+            adjunto = AdjuntoReparacion(str(uuid4()), clase, tipo, actor, _ahora(), nombre.strip()[:120], monto,
+                                        numero.strip()[:40], origen)
+            nueva = replace(reparacion, adjuntos=(*reparacion.adjuntos, adjunto))  # valida el máximo
+            self.repo.archivos[adjunto.id] = contenido
+            self.repo.reparaciones[nueva.id] = nueva
+            return nueva
+
+    def archivo(self, reparacion_id: str, adjunto_id: str) -> tuple[bytes, AdjuntoReparacion]:
+        reparacion = self.obtener_reparacion(reparacion_id)
+        adjunto = next((a for a in reparacion.adjuntos if a.id == adjunto_id), None)
+        contenido = self.repo.archivos.get(adjunto_id) if adjunto else None
+        if adjunto is None or contenido is None:
+            raise LookupError("Ese papel no está en la reparación.")
+        return contenido, adjunto
+
+    def vista_reparacion(self, reparacion: Reparacion) -> dict[str, Any]:
+        activo = self.repo.activos.get(reparacion.codigo)
+        return {**asdict(reparacion), "ott": reparacion.ott, "abierta": reparacion.abierta,
+                "descripcion": activo.descripcion if activo else ""}
+
+    def reparaciones_abiertas(self) -> list[dict[str, Any]]:
+        """Las que siguen en el taller: a una de ellas se le puede asignar un presupuesto que llegó por WhatsApp."""
+        return [self.vista_reparacion(r) for r in sorted(
+            (r for r in self.repo.reparaciones.values() if r.abierta), key=lambda r: r.numero or 0, reverse=True)]
 
     # --- Tipos de activo -------------------------------------------------
     def guardar_tipo(self, nombre: str, prefijo: str, tipo_id: str | None = None) -> TipoActivo:
@@ -213,17 +284,22 @@ class GestionarActivos:
             self._no_de_baja(activo)
             if activo.estado is EstadoActivo.EN_TALLER:
                 raise ValueError("El equipo ya figura en un taller externo.")
-            reparacion = Reparacion(str(uuid4()), activo.codigo, taller.strip(), motivo.strip(), _ahora(), actor)
+            reparacion = Reparacion(str(uuid4()), activo.codigo, taller.strip(), motivo.strip(), _ahora(), actor,
+                                    numero=self._siguiente_ott())
             self.repo.reparaciones[reparacion.id] = reparacion
             self.repo.activos[activo.codigo] = replace(activo, estado=EstadoActivo.EN_TALLER)
             self.repo.registrar_movimiento(Movimiento(activo.codigo, TipoMovimiento.SALIDA_TALLER, reparacion.salida_en,
                                                       actor, activo.sector_id, None,
-                                                      f"{reparacion.taller}: {reparacion.motivo}"))
+                                                      f"{reparacion.ott} · {reparacion.taller}: {reparacion.motivo}"))
             return reparacion
 
     def registrar_regreso(self, codigo: str, costo: float, trabajo_realizado: str, hacia_sector_id: str,
                           actor: str, empresa: str,
-                          repuestos: tuple[RepuestoCambiado, ...] | list[RepuestoCambiado] = ()) -> Reparacion:
+                          repuestos: tuple[RepuestoCambiado, ...] | list[RepuestoCambiado] = (),
+                          factura: dict[str, Any] | None = None) -> Reparacion:
+        """`factura`: la factura o el remito valorizado del taller (contenido, nombre, numero, monto), opcional."""
+        if factura is not None:
+            tipo_de_archivo(factura["contenido"])  # se controla antes de cerrar: si no sirve, no queda a medias
         with self._bloqueo:
             activo = self.obtener(codigo)
             self._sector(hacia_sector_id)
@@ -236,7 +312,12 @@ class GestionarActivos:
             self.repo.reparaciones[cerrada.id] = cerrada
             self.repo.activos[activo.codigo] = replace(activo, estado=EstadoActivo.EN_PLANTA, sector_id=hacia_sector_id)
             self.repo.registrar_movimiento(Movimiento(activo.codigo, TipoMovimiento.REGRESO_TALLER, cerrada.regreso_en,
-                                                      actor, None, hacia_sector_id, cerrada.trabajo_realizado))
+                                                      actor, None, hacia_sector_id,
+                                                      " · ".join(t for t in (cerrada.ott, cerrada.trabajo_realizado) if t)))
+            if factura is not None:
+                cerrada = self.adjuntar(cerrada.id, "factura", factura["contenido"], actor,
+                                        nombre=factura.get("nombre") or "", monto=factura.get("monto"),
+                                        numero=factura.get("numero") or "")
             return cerrada
 
     def dar_de_baja(self, codigo: str, motivo: str, actor: str) -> Activo:
@@ -278,12 +359,14 @@ class GestionarActivos:
             "costo_reparaciones": sum(r.costo or 0 for r in reparaciones),
             # Gasto en reparaciones según la empresa a la que fue cada factura.
             "costo_por_empresa": {e: sum(r.costo or 0 for r in reparaciones if r.empresa == e) for e in EMPRESAS},
+            "ordenes_taller": [r.ott for r in reparaciones if r.numero],
         }
 
     def listar(self, tipo_id: str | None = None, sector_id: str | None = None,
                texto: str | None = None, mas_reparados: bool = False,
                bodega: str | None = None) -> list[dict[str, Any]]:
         buscado = (texto or "").strip().casefold()
+        ott = texto_ott(numero_ott(texto or ""))  # «ott 3» encuentra el equipo de la OTT-0003
         filas = []
         for activo in self.repo.activos.values():
             if tipo_id and activo.tipo_id != tipo_id:
@@ -295,7 +378,7 @@ class GestionarActivos:
                 continue
             if buscado and buscado not in " ".join(
                 str(fila[c]) for c in ("codigo", "descripcion", "marca", "modelo", "numero_serie", "tipo", "sector", "bodega_nombre")
-            ).casefold():
+            ).casefold() and not (ott and ott in fila["ordenes_taller"]):
                 continue
             filas.append(fila)
         filas.sort(key=lambda f: f["codigo"])
@@ -314,6 +397,6 @@ class GestionarActivos:
         return {
             **self.vista(activo),
             "historial": sorted(historial, key=lambda m: m["fecha"], reverse=True),
-            "detalle_reparaciones": [asdict(r) for r in self._reparaciones_de(activo.codigo)],
+            "detalle_reparaciones": [self.vista_reparacion(r) for r in self._reparaciones_de(activo.codigo)],
             "lecturas_horometro": [asdict(x) for x in reversed(self.lecturas_de(activo.codigo))][:50],
         }

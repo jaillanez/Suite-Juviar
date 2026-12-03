@@ -211,7 +211,7 @@ def test_armar_remito_sin_equipo_reconocido_queda_sin_codigo_para_elegirlo_al_ed
     c.get("/activos/mensajes-whatsapp")
     armado = c.post("/activos/mensajes-whatsapp/1/remito").json()
     assert armado["items"] == [{"descripcion": "Amoladora Bosch", "codigo": None, "cantidad": 1, "volvio_en": None,
-                                "volvio_por": ""}]
+                                "volvio_por": "", "ott": "", "reparacion_id": None}]
     assert armado["bodega"] == "" and armado["destino"] == "Metalúrgica Gómez"
 
 

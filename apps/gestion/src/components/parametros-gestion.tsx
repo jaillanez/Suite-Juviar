@@ -5,6 +5,7 @@ import { api } from "@/lib/api";
 import { ErrorVisible, Pestanas } from "./compartidos";
 import { ParametrosMosto } from "./mosto-gestion";
 import { ParametrosRemitos } from "./remitos-gestion";
+import { ParametrosCostos } from "./activos-gestion";
 import { ParametrosPreventivo } from "./preventivo-gestion";
 import { ParametrosControlesArca } from "./controles-arca-gestion";
 
@@ -140,7 +141,7 @@ function MicroPersonal() {
   </section>;
 }
 
-const PESTANAS = [["correo", "Correo de RRHH"], ["remitos", "Remitos"], ["preventivo", "Mantenimiento preventivo"], ["mosto", "Mosto"], ["arca", "Controles ARCA"], ["micro", "Micro del personal"], ["impresora", "Impresora de etiquetas"]] as const;
+const PESTANAS = [["correo", "Correo de RRHH"], ["remitos", "Remitos"], ["preventivo", "Mantenimiento preventivo"], ["costos", "Costos de equipos"], ["mosto", "Mosto"], ["arca", "Controles ARCA"], ["micro", "Micro del personal"], ["impresora", "Impresora de etiquetas"]] as const;
 type Pestana = (typeof PESTANAS)[number][0];
 
 export function ParametrosGestion() {
@@ -150,6 +151,7 @@ export function ParametrosGestion() {
     {pestana === "correo" && <CorreosRrhh />}
     {pestana === "remitos" && <ParametrosRemitos />}
     {pestana === "preventivo" && <ParametrosPreventivo />}
+    {pestana === "costos" && <ParametrosCostos />}
     {pestana === "mosto" && <ParametrosMosto />}
     {pestana === "arca" && <ParametrosControlesArca />}
     {pestana === "micro" && <MicroPersonal />}

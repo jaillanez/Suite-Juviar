@@ -22,6 +22,7 @@ from suite_juviar.plataforma.identidad.api.dependencias import (
     usuarios_de_la_suite,
 )
 
+from ..application.costos import CostosDeEquipos
 from ..application.preventivo import EnviarCorreo, GestionarPreventivo, ListarUsuarios
 from ..application.remitos import GestionarRemitos
 from ..application.servicios import GestionarActivos
@@ -32,7 +33,13 @@ from ..domain.puertos import Impresora, PuertaGuardia
 from ..infrastructure import etiqueta, ia_mantenimiento, transcripcion
 from ..infrastructure.guardia_dmz import PuertaSinConfigurar
 from ..infrastructure.remito_pdf import remito_pdf
-from ..infrastructure.sqlite import ActivosSQLite, PreventivoSQLite, RemitosSQLite, TrabajosSQLite
+from ..infrastructure.sqlite import (
+    ActivosSQLite,
+    CostosSQLite,
+    PreventivoSQLite,
+    RemitosSQLite,
+    TrabajosSQLite,
+)
 from ..infrastructure.zebra import (
     PUERTO_ZEBRA,
     ConfiguracionEtiqueta,
@@ -153,12 +160,42 @@ class SalidaTallerEntrada(BaseModel):
     motivo: str = Field(min_length=1, max_length=300)
 
 
+class ArchivoEntrada(BaseModel):
+    contenido_base64: str = Field(min_length=4, max_length=14_000_000)  # hasta 10 MB
+    nombre: str = Field(default="", max_length=120)
+    numero: str = Field(default="", max_length=40)
+    monto: Costo | None = None
+
+    def dominio(self) -> dict:
+        try:
+            contenido = base64.b64decode(self.contenido_base64.split(",")[-1], validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("El archivo no llegó bien; elegilo de nuevo.") from None
+        return {"contenido": contenido, "nombre": self.nombre, "numero": self.numero, "monto": self.monto}
+
+
+class AdjuntoEntrada(ArchivoEntrada):
+    clase: Literal["presupuesto", "factura"]
+
+
+class PresupuestoWhatsappEntrada(BaseModel):
+    reparacion_id: str = Field(min_length=1, max_length=60)
+    monto: Costo | None = None
+
+
+class ParametrosCostosEntrada(BaseModel):
+    costo_hora: Costo | None = None
+    aviso_reemplazo: bool = True
+    porcentaje_reemplazo: int = Field(default=60, ge=1, le=1000)
+
+
 class RegresoTallerEntrada(BaseModel):
     costo: Costo
     trabajo_realizado: str = Field(default="", max_length=500)
     sector_id: str
     empresa: str
     repuestos: list[RepuestoEntrada] = Field(default=[], max_length=30)
+    factura: ArchivoEntrada | None = None  # factura o remito valorizado del taller (foto o PDF), opcional
 
 
 class BajaEntrada(BaseModel):
@@ -232,6 +269,7 @@ def crear_router(
     preventivo = GestionarPreventivo(
         PreventivoSQLite(ruta_base), servicio, listar_usuarios or _usuarios_de_la_suite, enviar_correo,
         dias_maximos_taller=lambda: remitos.parametros().dias_maximos_fuera)
+    costos = CostosDeEquipos(CostosSQLite(ruta_base), preventivo)
     # Trabajo hecho por WhatsApp (infra/047): la misma base de la fila que los remitos.
     trabajos = TrabajosPorWhatsapp(
         preventivo, TrabajosSQLite(ruta_base),
@@ -267,9 +305,9 @@ def crear_router(
             _registro.warning("No se pudo leer la guardia para los remitos.", exc_info=True)
 
     @app.get("/remitos", dependencies=operar)
-    def listar_remitos(estado: str | None = None):
+    def listar_remitos(estado: str | None = None, texto: str | None = None):
         sincronizar()
-        return remitos.listar(estado)
+        return remitos.listar(estado, texto)
 
     @app.post("/remitos", status_code=201, dependencies=operar)
     def crear_remito(entrada: RemitoEntrada, sesion: SesionActual):
@@ -312,12 +350,14 @@ def crear_router(
     def regreso_equipo(remito_id: str, codigo: str, entrada: RegresoTallerEntrada, sesion: SesionActual):
         return hacer(lambda: remitos.vista(remitos.regreso_equipo(
             remito_id, codigo, entrada.costo, entrada.trabajo_realizado, entrada.sector_id, entrada.empresa,
-            sesion.actor, [r.dominio() for r in entrada.repuestos])))
+            sesion.actor, [r.dominio() for r in entrada.repuestos],
+            entrada.factura.dominio() if entrada.factura else None)))
 
     @app.get("/remitos/{remito_id}/pdf", dependencies=operar)
     def pdf_remito(remito_id: str):
         remito = hacer(lambda: remitos.obtener(remito_id))
-        return Response(remito_pdf(remito), media_type="application/pdf", headers={
+        ordenes = {codigo: o["ott"] for codigo, o in remitos.ordenes_de(remito).items()}
+        return Response(remito_pdf(remito, ordenes), media_type="application/pdf", headers={
             "Content-Disposition": f'inline; filename="remito-{remito.numero:06d}.pdf"'})
 
     @app.get("/remitos/{remito_id}/foto", dependencies=operar)
@@ -342,6 +382,54 @@ def crear_router(
     @app.post("/mensajes-whatsapp/{mensaje_id}/remito", status_code=201, dependencies=operar)
     def remito_desde_mensaje(mensaje_id: str, sesion: SesionActual):
         return hacer(lambda: remitos.vista(remitos.armar_desde_mensaje(mensaje_id, sesion.actor)))
+
+    @app.post("/mensajes-whatsapp/{mensaje_id}/presupuesto", status_code=204, dependencies=operar)
+    def presupuesto_desde_mensaje(mensaje_id: str, entrada: PresupuestoWhatsappEntrada, sesion: SesionActual):
+        hacer(lambda: remitos.usar_como_presupuesto(mensaje_id, entrada.reparacion_id, entrada.monto, sesion.actor))
+
+    # --- Reparaciones: orden de taller (OTT) y sus papeles ---------------------
+    @app.get("/reparaciones", dependencies=operar)
+    def reparaciones_abiertas():
+        """Las que siguen en el taller (para asignarles un presupuesto)."""
+        return servicio.reparaciones_abiertas()
+
+    @app.get("/reparaciones/ott/{texto}", dependencies=operar)
+    def buscar_ott(texto: str):
+        return hacer(lambda: servicio.vista_reparacion(servicio.buscar_ott(texto)))
+
+    @app.post("/reparaciones/{reparacion_id}/adjuntos", status_code=201, dependencies=operar)
+    def adjuntar(reparacion_id: str, entrada: AdjuntoEntrada, sesion: SesionActual):
+        def accion():
+            archivo = entrada.dominio()
+            return servicio.vista_reparacion(servicio.adjuntar(
+                reparacion_id, entrada.clase, archivo["contenido"], sesion.actor, nombre=entrada.nombre,
+                monto=entrada.monto, numero=entrada.numero))
+        return hacer(accion)
+
+    @app.get("/reparaciones/{reparacion_id}/adjuntos/{adjunto_id}", dependencies=operar)
+    def ver_adjunto(reparacion_id: str, adjunto_id: str):
+        contenido, adjunto = hacer(lambda: servicio.archivo(reparacion_id, adjunto_id))
+        return Response(contenido, media_type=adjunto.tipo, headers={
+            "Content-Disposition": "inline", "X-Content-Type-Options": "nosniff"})
+
+    # --- Lo invertido en cada equipo ----------------------------------------
+    @app.get("/equipos/{codigo}/gastos", dependencies=operar)
+    def gastos_equipo(codigo: str):
+        return hacer(lambda: costos.de_equipo(codigo))
+
+    @app.get("/costos/para-reemplazo", dependencies=operar)
+    def para_reemplazo():
+        return costos.para_reemplazo()
+
+    @app.get("/parametros-costos", dependencies=operar)
+    def ver_parametros_costos():
+        return costos.vista_parametros()
+
+    @app.put("/parametros-costos", dependencies=administrar)
+    def guardar_parametros_costos(entrada: ParametrosCostosEntrada, sesion: SesionActual):
+        hacer(lambda: costos.guardar_parametros(entrada.costo_hora, entrada.aviso_reemplazo,
+                                                entrada.porcentaje_reemplazo, sesion.actor))
+        return costos.vista_parametros()
 
     @app.post("/mensajes-whatsapp/{mensaje_id}/descartar", status_code=204, dependencies=operar)
     def descartar_mensaje(mensaje_id: str, sesion: SesionActual):
@@ -474,16 +562,17 @@ def crear_router(
     @app.post("/equipos/{codigo}/taller", dependencies=operar)
     def enviar_a_taller(codigo: str, entrada: SalidaTallerEntrada, sesion: SesionActual):
         try:
-            return asdict(servicio.enviar_a_taller(codigo, entrada.taller, entrada.motivo, sesion.actor))
+            return servicio.vista_reparacion(servicio.enviar_a_taller(codigo, entrada.taller, entrada.motivo,
+                                                                      sesion.actor))
         except (ValueError, LookupError) as exc:
             raise _error(exc) from exc
 
     @app.post("/equipos/{codigo}/regreso", dependencies=operar)
     def registrar_regreso(codigo: str, entrada: RegresoTallerEntrada, sesion: SesionActual):
         try:
-            return asdict(servicio.registrar_regreso(codigo, entrada.costo, entrada.trabajo_realizado,
-                                                     entrada.sector_id, sesion.actor, entrada.empresa,
-                                                     [r.dominio() for r in entrada.repuestos]))
+            return servicio.vista_reparacion(servicio.registrar_regreso(
+                codigo, entrada.costo, entrada.trabajo_realizado, entrada.sector_id, sesion.actor, entrada.empresa,
+                [r.dominio() for r in entrada.repuestos], entrada.factura.dominio() if entrada.factura else None))
         except (ValueError, LookupError) as exc:
             raise _error(exc) from exc
 

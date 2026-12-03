@@ -1,19 +1,20 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { abrirArchivo, api } from "@/lib/api";
 import { normalizarCodigo } from "@/lib/codigos";
 import { ErrorVisible, FormularioVentana as Formulario, PanelFirma, Pestanas, Tabla, Vacio, Ventana } from "./compartidos";
 import { EditorRepuestos, repuestosParaEnviar, type RepuestoEditable } from "./preventivo-gestion";
 
-type Item = { descripcion: string; codigo: string | null; cantidad: number; volvio_en: string | null; volvio_por: string };
+type Item = { descripcion: string; codigo: string | null; cantidad: number; volvio_en: string | null; volvio_por: string; ott?: string; reparacion_id?: string | null };
 type Remito = Record<string, unknown> & {
   id: string; numero: number; bodega: string; bodega_nombre: string; destino: string; motivo: string; items: Item[];
   estado: "BORRADOR" | "AUTORIZADO" | "AFUERA" | "CERRADO" | "ANULADO"; creado_por: string; creado_en: string; origen: string;
   con_foto: boolean; firma: { modo: "celular" | "papel"; por: string; en: string } | null; salio_en: string | null; salio_por: string;
   anulado_motivo: string; afuera: number; dias_afuera: number | null; demorado: boolean;
 };
-type Mensaje = Record<string, unknown> & { id: string; nombre: string; texto: string; recibido_en: string; con_foto: boolean; remito_id: string | null; remito_numero: number | null; descartado: boolean; pendiente: boolean; identificado: string };
+type Mensaje = Record<string, unknown> & { id: string; nombre: string; texto: string; recibido_en: string; con_foto: boolean; remito_id: string | null; remito_numero: number | null; descartado: boolean; pendiente: boolean; identificado: string; reparacion_id: string | null; presupuesto_de: string; presupuesto_codigo: string };
+type ReparacionAbierta = { id: string; ott: string; codigo: string; descripcion: string; taller: string; salida_en: string };
 type Equipo = { codigo: string; descripcion: string; estado: string };
 type Sector = { id: string; nombre: string; bodega_nombre: string };
 type Parametros = { dias_maximos_fuera: number | null; modo_whatsapp: "revision" | "directo"; actualizado_por: string; actualizado_en: string | null };
@@ -24,6 +25,31 @@ const ESTADOS: Record<Remito["estado"], string> = { BORRADOR: "Falta firmar", AU
 const fecha = (v: string | null) => v ? new Date(v).toLocaleString("es-AR", { dateStyle: "short", timeStyle: "short" }) : "—";
 const mensaje = (x: unknown, defecto: string) => x instanceof Error ? x.message : defecto;
 const nuevoItem = (): Item => ({ descripcion: "", codigo: "", cantidad: 1, volvio_en: null, volvio_por: "" });
+/** Archivo elegido → base64 (sin el «data:…,» del principio). */
+export const aBase64 = (archivo: File) => new Promise<string>((ok, mal) => { const lector = new FileReader(); lector.onerror = mal; lector.onload = () => ok(String(lector.result).split(",")[1]); lector.readAsDataURL(archivo); });
+const ARCHIVO_MAXIMO = 10 * 1024 * 1024;
+
+/** Foto o PDF de un formulario (campo «archivo»), con número e importe opcionales; null si no se eligió ninguno. */
+export async function archivoParaEnviar(f: FormData): Promise<{ contenido_base64: string; nombre: string; numero: string; monto: number | null } | null> {
+  const archivo = f.get("archivo");
+  if (!(archivo instanceof File) || !archivo.size) return null;
+  if (archivo.size > ARCHIVO_MAXIMO) throw new Error("El archivo es muy grande: el máximo es 10 MB.");
+  const monto = String(f.get("monto_archivo") ?? "").trim();
+  return { contenido_base64: await aBase64(archivo), nombre: archivo.name.slice(0, 120), numero: String(f.get("numero_archivo") ?? "").trim(), monto: monto ? Number(monto) : null };
+}
+
+/** Campos para adjuntar una foto o un PDF (factura, remito valorizado o presupuesto). */
+export function CamposArchivo({ leyenda, ayuda, conNumero = true, requerido = false }: { leyenda: string; ayuda: string; conNumero?: boolean; requerido?: boolean }) {
+  return <fieldset className="franjas"><legend>{leyenda}</legend>
+    <p className="ayuda">{ayuda}</p>
+    <label>Foto o PDF<input name="archivo" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" required={requerido} /></label>
+    <div className="campos-en-linea">
+      {conNumero && <label>Número (opcional)<input name="numero_archivo" maxLength={40} placeholder="0003-00001234" /></label>}
+      <label>Importe ($, opcional)<input name="monto_archivo" type="number" min={0} step="0.01" /></label>
+    </div>
+  </fieldset>;
+}
+
 /** Lo que falta para poder firmar (el servidor lo vuelve a controlar). */
 const faltantes = (r: Remito) => [!r.bodega && "bodega de la que sale", !r.destino.trim() && "destino", !r.motivo.trim() && "motivo"].filter(Boolean) as string[];
 
@@ -118,6 +144,7 @@ function VentanaRemito({ id, sectores, puedeFirmar, cerrar, cambio }: { id: stri
       </dl>
       <Tabla etiqueta="Ítems del remito" porPagina={50} filas={remito.items.map((x, i) => ({ ...x, indice: i }))} columnas={[
         { clave: "codigo", titulo: "Código", valor: x => x.codigo || "Sin código" },
+        { clave: "ott", titulo: "Orden de taller", valor: x => x.ott || "—" },
         { clave: "descripcion", titulo: "Descripción" },
         { clave: "cantidad", titulo: "Cant." },
         { clave: "volvio_en", titulo: "Volvió", valor: x => x.volvio_en ? `${fecha(x.volvio_en)} · ${x.volvio_por}`
@@ -143,22 +170,42 @@ function VentanaRemito({ id, sectores, puedeFirmar, cerrar, cambio }: { id: stri
       }}>
         <label>Motivo<input name="motivo" required maxLength={300} autoFocus /></label>
       </Formulario>}
-      {regreso && <Formulario titulo={`Regreso de ${regreso}`} boton="Registrar regreso" cerrar={() => setRegreso(null)} enviar={async f => {
+      {regreso && <Formulario titulo={`Regreso de ${regreso}${ottDe(remito, regreso)}`} boton="Registrar regreso" cerrar={() => setRegreso(null)} enviar={async f => {
         hecho(await api<Remito>(`${ruta}/equipos/${encodeURIComponent(regreso)}/regreso`, { method: "POST", body: JSON.stringify({
-          costo: Number(f.get("costo")), empresa: f.get("empresa"), trabajo_realizado: f.get("trabajo"), sector_id: f.get("sector_id"), repuestos: repuestosParaEnviar(repuestos) }) }), "Regreso registrado.");
+          costo: Number(f.get("costo")), empresa: f.get("empresa"), trabajo_realizado: f.get("trabajo"), sector_id: f.get("sector_id"), repuestos: repuestosParaEnviar(repuestos), factura: await archivoParaEnviar(f) }) }), "Regreso registrado.");
       }} tamano="ancha">
         <label>Costo de la reparación ($)<input name="costo" type="number" min={0} step="0.01" required autoFocus /></label>
         <label>Empresa a la que va la factura<select name="empresa" required defaultValue=""><option value="" disabled>Elegí la empresa</option>{Object.entries(EMPRESAS).map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></label>
         <label>Trabajo realizado<input name="trabajo" maxLength={500} /></label>
         <label>Vuelve al sector<select name="sector_id" required defaultValue=""><option value="" disabled>Elegí el sector</option>{sectores.map(s => <option key={s.id} value={s.id}>{s.nombre} · {s.bodega_nombre}</option>)}</select></label>
         <EditorRepuestos repuestos={repuestos} cambiar={setRepuestos} ayuda="Lo que cambió el taller, para tenerlo anotado. Si el repuesto ya está en la factura del taller, dejá el costo vacío para no contarlo dos veces." />
+        <CamposArchivo leyenda="Factura o remito valorizado del taller (opcional)" ayuda="Sacale una foto con la cámara o elegí el PDF que mandó el taller. Queda guardado con la reparación." />
       </Formulario>}
     </>}
   </Ventana>;
 }
 
+const ottDe = (remito: Remito, codigo: string) => { const ott = remito.items.find(x => x.codigo === codigo)?.ott; return ott ? ` · ${ott}` : ""; };
+
+/** La foto de un mensaje es el presupuesto del proveedor de una reparación que sigue en el taller. */
+function FormularioPresupuesto({ mensaje: m, cerrar, hecho }: { mensaje: Mensaje; cerrar: () => void; hecho: () => void }) {
+  const [abiertas, setAbiertas] = useState<ReparacionAbierta[] | null>(null);
+  useEffect(() => { api<ReparacionAbierta[]>("activos/reparaciones").then(setAbiertas).catch(() => setAbiertas([])); }, []);
+  return <Formulario titulo="Usar la foto como presupuesto" boton="Guardar presupuesto" cerrar={cerrar} enviar={async f => {
+    const monto = String(f.get("monto") ?? "").trim();
+    await api(`activos/mensajes-whatsapp/${m.id}/presupuesto`, { method: "POST", body: JSON.stringify({ reparacion_id: f.get("reparacion_id"), monto: monto ? Number(monto) : null }) });
+    hecho();
+  }}>
+    <p className="ayuda">La foto que mandó {m.nombre} queda guardada como presupuesto del proveedor en la reparación que elijas. Se puede ver desde la ficha del equipo.</p>
+    <button type="button" onClick={() => void abrirArchivo(`activos/mensajes-whatsapp/${m.id}/foto`)}>Ver la foto</button>
+    {abiertas === null ? <p className="ayuda">Cargando…</p> : !abiertas.length ? <p className="aviso-faltantes">No hay ningún equipo en un taller externo ahora. El presupuesto se asigna a una reparación que todavía no volvió.</p> :
+      <label>Reparación<select name="reparacion_id" required defaultValue=""><option value="" disabled>Elegí el equipo que está en el taller</option>{abiertas.map(r => <option key={r.id} value={r.id}>{r.ott} · {r.codigo} {r.descripcion} · {r.taller}</option>)}</select></label>}
+    <label>Importe del presupuesto ($, opcional)<input name="monto" type="number" min={0} step="0.01" /></label>
+  </Formulario>;
+}
+
 function BandejaWhatsapp({ abrirRemito }: { abrirRemito: (id: string) => void }) {
-  const [mensajes, setMensajes] = useState<Mensaje[] | null>(null); const [error, setError] = useState("");
+  const [mensajes, setMensajes] = useState<Mensaje[] | null>(null); const [error, setError] = useState(""); const [presupuesto, setPresupuesto] = useState<Mensaje | null>(null);
   async function cargar() { try { setMensajes(await api<Mensaje[]>("activos/mensajes-whatsapp")); setError(""); } catch (x) { setMensajes([]); setError(mensaje(x, "No se pudieron leer los mensajes.")); } }
   useEffect(() => { void cargar(); }, []);
   async function usar(m: Mensaje) {
@@ -170,7 +217,7 @@ function BandejaWhatsapp({ abrirRemito }: { abrirRemito: (id: string) => void })
   }
   return <section className="tarjeta">
     <h2>Mensajes de WhatsApp</h2>
-    <p className="ayuda">Fotos y textos que mandó el personal de mantenimiento desde el celular. Cómo entran (para revisar o directo como remito) se elige en Parámetros.</p>
+    <p className="ayuda">Fotos y textos que mandó el personal de mantenimiento desde el celular. Cómo entran (para revisar o directo como remito) se elige en Parámetros. Si la foto es el presupuesto de un taller, tocá «Es un presupuesto» y elegí la reparación.</p>
     {error && <ErrorVisible mensaje={error} />}
     {!mensajes ? <p className="ayuda">Cargando…</p> : !mensajes.length ? <Vacio>Todavía no llegó ningún mensaje.</Vacio> :
       <Tabla etiqueta="Mensajes de WhatsApp" filas={mensajes} columnas={[
@@ -179,9 +226,11 @@ function BandejaWhatsapp({ abrirRemito }: { abrirRemito: (id: string) => void })
         { clave: "texto", titulo: "Texto", valor: m => <>{m.texto || "—"}{m.identificado && <><br /><small title="Lo confirmó la persona por WhatsApp">Confirmado: {m.identificado}</small></>}</> },
         { clave: "con_foto", titulo: "Foto", valor: m => m.con_foto ? <button onClick={() => void abrirArchivo(`activos/mensajes-whatsapp/${m.id}/foto`)}>Ver foto</button> : "—" },
         { clave: "pendiente", titulo: "Qué se hizo", valor: m => m.remito_id ? <button onClick={() => abrirRemito(m.remito_id!)}>Remito N.º {m.remito_numero}</button>
+          : m.reparacion_id ? `Presupuesto de ${m.presupuesto_de} (${m.presupuesto_codigo})`
           : m.descartado ? "Descartado"
-          : <span className="acciones"><button className="primario" onClick={() => void usar(m)}>Armar remito</button><button onClick={() => void descartar(m)}>Descartar</button></span> },
+          : <span className="acciones"><button className="primario" onClick={() => void usar(m)}>Armar remito</button>{m.con_foto && <button onClick={() => setPresupuesto(m)}>Es un presupuesto</button>}<button onClick={() => void descartar(m)}>Descartar</button></span> },
       ]} />}
+    {presupuesto && <FormularioPresupuesto mensaje={presupuesto} cerrar={() => setPresupuesto(null)} hecho={() => { setPresupuesto(null); void cargar(); }} />}
   </section>;
 }
 
@@ -189,12 +238,14 @@ export function RemitosGestion({ perfil, sectores }: { perfil: string; sectores:
   const puedeFirmar = perfil === "SUPERADMIN" || perfil === "ENCARGADO_MANTENIMIENTO";
   const [vista, setVista] = useState<"remitos" | "whatsapp">("remitos");
   const [remitos, setRemitos] = useState<Remito[] | null>(null); const [error, setError] = useState("");
-  const [filtro, setFiltro] = useState(""); const [abierto, setAbierto] = useState<string | null>(null); const [nuevo, setNuevo] = useState(false);
+  const [filtro, setFiltro] = useState(""); const [texto, setTexto] = useState(""); const [abierto, setAbierto] = useState<string | null>(null); const [nuevo, setNuevo] = useState(false);
   async function cargar() {
-    try { setRemitos(await api<Remito[]>(`activos/remitos${filtro ? `?estado=${filtro}` : ""}`)); setError(""); }
+    const filtros = new URLSearchParams(); if (filtro) filtros.set("estado", filtro); if (texto.trim()) filtros.set("texto", texto.trim());
+    try { setRemitos(await api<Remito[]>(`activos/remitos?${filtros}`)); setError(""); }
     catch (x) { setRemitos([]); setError(mensaje(x, "No se pudieron leer los remitos.")); }
   }
   useEffect(() => { void cargar(); }, [filtro]);
+  function buscar(e: FormEvent<HTMLFormElement>) { e.preventDefault(); void cargar(); }
   const demorados = (remitos ?? []).filter(r => r.demorado);
   return <>
     <Pestanas opciones={[["remitos", "Remitos"], ["whatsapp", "Mensajes de WhatsApp"]] as const} activa={vista} cambiar={setVista} />
@@ -203,7 +254,8 @@ export function RemitosGestion({ perfil, sectores }: { perfil: string; sectores:
       <div className="titulo-fila"><div><h2>Remitos de salida</h2><p className="ayuda">Nada sale de la planta sin un remito firmado por el Encargado de Mantenimiento. La guardia de la bodega lo ve en su consola y marca la salida.</p></div>
         <button className="primario" onClick={() => setNuevo(true)}>Nuevo remito</button></div>
       {demorados.length > 0 && <p className="aviso-error"><strong>{demorados.length === 1 ? "Hay un remito demorado" : `Hay ${demorados.length} remitos demorados`}:</strong> {demorados.map(r => `N.º ${r.numero} (${r.dias_afuera} días)`).join(", ")}.</p>}
-      <div className="barra-filtros"><label>Estado<select value={filtro} onChange={e => setFiltro(e.target.value)}><option value="">Todos</option>{Object.entries(ESTADOS).map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></label></div>
+      <div className="barra-filtros"><label>Estado<select value={filtro} onChange={e => setFiltro(e.target.value)}><option value="">Todos</option>{Object.entries(ESTADOS).map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select></label>
+        <form className="lector-codigo" onSubmit={buscar}><label>Buscar<input value={texto} onChange={e => setTexto(e.target.value)} maxLength={80} placeholder="N.º de remito, OTT-0001, taller o equipo" /></label><button>Buscar</button></form></div>
       {error && <ErrorVisible mensaje={error} />}
       {!remitos ? <p className="ayuda">Cargando…</p> : !remitos.length ? <Vacio>No hay remitos.</Vacio> :
         <Tabla etiqueta="Remitos de salida" filas={remitos} alElegir={r => setAbierto(r.id)} columnas={[
@@ -211,7 +263,7 @@ export function RemitosGestion({ perfil, sectores }: { perfil: string; sectores:
           { clave: "estado", titulo: "Estado", valor: r => <span className={`estado estado-remito-${r.demorado ? "demorado" : r.estado.toLowerCase()}`}>{r.demorado ? `Demorado (${r.dias_afuera} días)` : ESTADOS[r.estado]}</span> },
           { clave: "bodega_nombre", titulo: "Bodega", valor: r => r.bodega_nombre || "—" },
           { clave: "destino", titulo: "Destino", valor: r => r.destino || "—" },
-          { clave: "items", titulo: "Lleva", valor: r => r.items.map(x => x.codigo || x.descripcion).join(", ") },
+          { clave: "items", titulo: "Lleva", valor: r => r.items.map(x => x.codigo ? `${x.codigo}${x.ott ? ` (${x.ott})` : ""}` : x.descripcion).join(", ") },
           { clave: "afuera", titulo: "Afuera", valor: r => r.salio_en ? `${r.afuera} de ${r.items.length}` : "—" },
           { clave: "creado_en", titulo: "Cargado", valor: r => fecha(r.creado_en) },
         ]} />}

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
 
+from .costos import ParametrosCostos
 from .modelos import Activo, LecturaHorometro, Movimiento, Reparacion, Sector, TipoActivo
 from .preventivo import (
     AjusteTarea,
@@ -21,6 +22,7 @@ class RepositorioActivos(Protocol):
     sectores: MutableMapping[str, Sector]
     activos: MutableMapping[str, Activo]
     reparaciones: MutableMapping[str, Reparacion]
+    archivos: MutableMapping[str, bytes]  # papeles de las reparaciones, por id del adjunto
 
     def registrar_movimiento(self, movimiento: Movimiento) -> None: ...
 
@@ -37,6 +39,10 @@ class RepositorioPreventivo(Protocol):
     hechos: MutableMapping[str, MantenimientoHecho]
     parametros: MutableMapping[str, ParametrosPreventivo]
     envios: MutableMapping[str, EnvioAviso]
+
+
+class RepositorioCostos(Protocol):
+    parametros: MutableMapping[str, ParametrosCostos]
 
 
 class Impresora(Protocol):

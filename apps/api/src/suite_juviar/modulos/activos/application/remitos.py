@@ -10,7 +10,7 @@ from threading import RLock
 from typing import Any
 from uuid import uuid4
 
-from ..domain.modelos import BODEGAS, EstadoActivo, normalizar_codigo
+from ..domain.modelos import BODEGAS, EstadoActivo, normalizar_codigo, numero_ott, texto_ott
 from ..domain.puertos import PuertaGuardia, RepositorioRemitos
 from ..domain.remitos import (
     EstadoRemito,
@@ -191,14 +191,26 @@ class GestionarRemitos:
             return nuevo
 
     def regreso_equipo(self, remito_id: str, codigo: str, costo: float, trabajo: str, sector_id: str,
-                       empresa: str, actor: str, repuestos: tuple | list = ()) -> Remito:
+                       empresa: str, actor: str, repuestos: tuple | list = (),
+                       factura: dict[str, Any] | None = None) -> Remito:
         with self._bloqueo:
             remito = self.obtener(remito_id)
             codigo = normalizar_codigo(codigo)
             if remito.estado is not EstadoRemito.AFUERA or not any(i.codigo == codigo and i.afuera for i in remito.items):
                 raise ValueError(f"{codigo} no figura afuera en este remito.")
-            self.activos.registrar_regreso(codigo, costo, trabajo, sector_id, actor, empresa, repuestos)
+            self.activos.registrar_regreso(codigo, costo, trabajo, sector_id, actor, empresa, repuestos, factura)
             return self._conciliar(remito)
+
+    def ordenes_de(self, remito: Remito) -> dict[str, dict[str, str]]:
+        """La orden de taller (OTT) de cada equipo del remito, una vez que salió: código → id y número."""
+        if remito.salio_en is None:
+            return {}
+        codigos = {i.codigo for i in remito.items if i.codigo}
+        ordenes: dict[str, dict[str, str]] = {}
+        for r in sorted(self.activos.repo.reparaciones.values(), key=lambda r: r.salida_en):
+            if r.codigo in codigos and r.codigo not in ordenes and r.numero and r.salida_en >= remito.salio_en:
+                ordenes[r.codigo] = {"id": r.id, "ott": r.ott}
+        return ordenes
 
     def _conciliar(self, remito: Remito) -> Remito:
         """Un equipo cuyo regreso se cargó desde su ficha también vuelve en el remito."""
@@ -307,17 +319,33 @@ class GestionarRemitos:
             self.repo.mensajes[mensaje.id] = mensaje
             return remito
 
+    def usar_como_presupuesto(self, mensaje_id: str, reparacion_id: str, monto: float | None, actor: str) -> None:
+        """La foto que llegó por WhatsApp es el presupuesto del proveedor de una reparación que sigue en el taller."""
+        with self._bloqueo:
+            mensaje = self.obtener_mensaje(mensaje_id)
+            if mensaje.remito_id or mensaje.descartado_por or mensaje.reparacion_id:
+                raise ValueError("Ese mensaje ya se usó o se descartó.")
+            if mensaje.foto is None:
+                raise ValueError("Ese mensaje no trae foto.")
+            self.activos.adjuntar(reparacion_id, "presupuesto", mensaje.foto, actor, monto=monto,
+                                  nombre=f"WhatsApp de {mensaje.nombre}", origen="whatsapp", solo_abierta=True)
+            self.repo.mensajes[mensaje.id] = replace(mensaje, reparacion_id=reparacion_id)
+
     def mensajes(self) -> list[dict[str, Any]]:
         return [self._vista_mensaje(m) for m in sorted(self.repo.mensajes.values(), key=lambda m: m.recibido_en,
                                                        reverse=True)]
 
     def _vista_mensaje(self, m: MensajeWhatsapp) -> dict[str, Any]:
         remito = self.repo.remitos.get(m.remito_id or "")
+        reparacion = self.activos.repo.reparaciones.get(m.reparacion_id or "") if m.reparacion_id else None
         return {"id": m.id, "nombre": m.nombre, "texto": m.texto, "recibido_en": m.recibido_en,
                 "con_foto": m.foto is not None, "remito_id": m.remito_id,
                 "identificado": self._identificado(m.datos) if m.datos else "",
                 "remito_numero": remito.numero if remito else None,
-                "descartado": bool(m.descartado_por), "pendiente": not m.remito_id and not m.descartado_por}
+                "reparacion_id": m.reparacion_id, "presupuesto_de": reparacion.ott if reparacion else "",
+                "presupuesto_codigo": reparacion.codigo if reparacion else "",
+                "descartado": bool(m.descartado_por),
+                "pendiente": not m.remito_id and not m.descartado_por and not m.reparacion_id}
 
     def _identificado(self, datos: dict[str, Any]) -> str:
         """«BOM-0003 · Chimbas → Taller Pérez»: lo que la persona ya confirmó por WhatsApp."""
@@ -333,7 +361,7 @@ class GestionarRemitos:
     def armar_desde_mensaje(self, mensaje_id: str, actor: str) -> Remito:
         with self._bloqueo:
             mensaje = self.obtener_mensaje(mensaje_id)
-            if mensaje.remito_id or mensaje.descartado_por:
+            if mensaje.remito_id or mensaje.descartado_por or mensaje.reparacion_id:
                 raise ValueError("Ese mensaje ya se usó o se descartó.")
             remito = self._remito_desde(mensaje, actor)
             self.repo.mensajes[mensaje.id] = replace(mensaje, remito_id=remito.id)
@@ -344,18 +372,23 @@ class GestionarRemitos:
             mensaje = self.obtener_mensaje(mensaje_id)
             if mensaje.remito_id:
                 raise ValueError("Ese mensaje ya tiene un remito.")
+            if mensaje.reparacion_id:
+                raise ValueError("Ese mensaje ya se usó como presupuesto.")
             self.repo.mensajes[mensaje.id] = replace(mensaje, descartado_por=actor)
 
     # --- Consultas -------------------------------------------------------
     def vista(self, remito: Remito) -> dict[str, Any]:
         remito = self._conciliar(remito)
+        ordenes = self.ordenes_de(remito)
         limite = self.parametros().dias_maximos_fuera
         demorado = bool(limite and remito.estado is EstadoRemito.AFUERA and remito.salio_en
                         and self._reloj() - remito.salio_en > timedelta(days=limite))
         return {
             "id": remito.id, "numero": remito.numero, "bodega": remito.bodega,
             "bodega_nombre": BODEGAS.get(remito.bodega, ""), "destino": remito.destino, "motivo": remito.motivo,
-            "items": [asdict(i) for i in remito.items], "estado": remito.estado.value,
+            "items": [{**asdict(i), "ott": ordenes.get(i.codigo or "", {}).get("ott", ""),
+                       "reparacion_id": ordenes.get(i.codigo or "", {}).get("id")} for i in remito.items],
+            "estado": remito.estado.value,
             "creado_por": remito.creado_por, "creado_en": remito.creado_en, "origen": remito.origen,
             "con_foto": remito.foto is not None,
             "firma": ({"modo": remito.firma.modo.value, "por": remito.firma.por, "en": remito.firma.en}
@@ -367,8 +400,22 @@ class GestionarRemitos:
             "demorado": demorado,
         }
 
-    def listar(self, estado: str | None = None) -> list[dict[str, Any]]:
+    def listar(self, estado: str | None = None, texto: str | None = None) -> list[dict[str, Any]]:
         filas = [self.vista(r) for r in self.repo.remitos.values()]
         if estado:
             filas = [f for f in filas if f["estado"] == estado]
+        if texto and texto.strip():
+            filas = [f for f in filas if self._coincide(f, texto)]
         return sorted(filas, key=lambda f: (not f["demorado"], -f["numero"]))
+
+    @staticmethod
+    def _coincide(fila: dict[str, Any], texto: str) -> bool:
+        """Busca por número de remito, orden de taller (OTT), destino, motivo y lo que lleva."""
+        buscado = texto.strip().casefold()
+        ott = texto_ott(numero_ott(texto))
+        if ott:
+            return any(i["ott"] == ott for i in fila["items"])
+        if buscado.lstrip("n.º° ").isdigit() and int(buscado.lstrip("n.º° ")) == fila["numero"]:
+            return True
+        return buscado in " ".join([fila["destino"], fila["motivo"], fila["bodega_nombre"],
+                                    *(f"{i['codigo'] or ''} {i['descripcion']}" for i in fila["items"])]).casefold()

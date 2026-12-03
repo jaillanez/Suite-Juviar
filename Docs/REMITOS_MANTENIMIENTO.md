@@ -99,3 +99,18 @@ Aplicar `infra/041_remitos_mantenimiento.sql` en la base de la fila antes de ins
 Plan por tipo de equipo, vencimientos, registro de lo hecho con repuestos y avisos por mail:
 ver `MANTENIMIENTO_PREVENTIVO.md`. Al registrar el regreso de un equipo también se pueden anotar
 los repuestos que cambió el taller.
+
+## Orden de taller (OTT), presupuesto y factura (Fase 1)
+
+- Cada salida a un taller externo lleva un número correlativo **OTT-0001, OTT-0002…** (uno solo para
+  todo el grupo, igual que los remitos). Las reparaciones cargadas antes reciben su número la primera
+  vez que arranca el sistema, por orden de salida. Se ve en la ficha del equipo (Reparaciones e
+  Historial), en el remito (pantalla y PDF, columna «Orden de taller») y se busca escribiendo
+  «OTT-0003» u «ott 3» en «Leer código» o en el buscador de remitos.
+- **Presupuesto del proveedor:** a una reparación se le adjuntan fotos o PDF marcados «Presupuesto»
+  (importe opcional), desde la ficha (Reparaciones → Adjuntar) o desde la bandeja de WhatsApp: en un
+  mensaje con foto, «Es un presupuesto» y se elige una reparación que siga en el taller.
+- **Factura al volver:** en «Registrar regreso» (ficha o remito) se puede adjuntar la factura o el
+  remito valorizado (foto o PDF, número e importe opcionales). También se agrega después desde la ficha.
+- Archivos: JPG, PNG, WEBP o PDF de hasta 10 MB; un PDF cortado (sin `%%EOF` al final) no se acepta.
+  Se guardan aparte de la reparación (`activos.reparaciones_archivos`). No hace falta migración SQL.

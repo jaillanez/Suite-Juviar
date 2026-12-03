@@ -18,6 +18,48 @@ def normalizar_codigo(texto: str) -> str:
     hallado = _CODIGO_ESCRITO.match(limpio)
     return f"{hallado.group(1)}-{int(hallado.group(2)):04d}" if hallado else limpio
 
+
+# Orden de trabajo de taller (OTT): número correlativo de cada salida a un taller externo.
+_OTT_ESCRITA = re.compile(r"^OTT[\s\-_.]*0*(\d{1,6})$")
+
+
+def texto_ott(numero: int | None) -> str:
+    """12 → «OTT-0012»; sin número, vacío."""
+    return f"OTT-{numero:04d}" if numero else ""
+
+
+def numero_ott(texto: str) -> int | None:
+    """«ott 12», «OTT12» u «OTT-0012» → 12; si no es una OTT, None."""
+    hallado = _OTT_ESCRITA.match((texto or "").strip().upper())
+    return int(hallado.group(1)) if hallado and int(hallado.group(1)) > 0 else None
+
+
+# Papeles de una reparación: presupuesto del proveedor y factura o remito valorizado.
+CLASES_ADJUNTO = {"presupuesto": "Presupuesto del proveedor", "factura": "Factura o remito valorizado"}
+ARCHIVO_MAXIMO = 10 * 1024 * 1024
+ADJUNTOS_MAXIMOS = 10
+PDF = "application/pdf"
+
+
+def tipo_de_archivo(contenido: bytes) -> str:
+    """Foto (JPG, PNG o WEBP) o PDF, de hasta 10 MB; un PDF cortado o dañado no se acepta."""
+    if not contenido:
+        raise ValueError("No llegó el archivo: elegilo de nuevo.")
+    if len(contenido) > ARCHIVO_MAXIMO:
+        raise ValueError("El archivo es muy grande: el máximo es 10 MB.")
+    if contenido.startswith(b"%PDF-"):
+        if len(contenido) < 200 or b"%%EOF" not in contenido[-2048:]:
+            raise ValueError("El PDF está cortado o dañado: volvé a bajarlo o sacale una foto.")
+        return PDF
+    if contenido.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if contenido.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if contenido[:4] == b"RIFF" and contenido[8:12] == b"WEBP":
+        return "image/webp"
+    raise ValueError("El archivo tiene que ser una foto (JPG, PNG o WEBP) o un PDF.")
+
+
 # El grupo es uno solo; lo que importa es en qué bodega está cada equipo.
 BODEGAS = {"chimbas": "Chimbas", "media-agua": "Media Agua", "lavalle": "Lavalle"}
 # A qué empresa del grupo se imputa la factura de una reparación.
@@ -179,6 +221,30 @@ class Movimiento:
 
 
 @dataclass(frozen=True, slots=True)
+class AdjuntoReparacion:
+    """Un papel de la reparación. El archivo se guarda aparte (por su id) para no cargarlo en cada consulta."""
+
+    id: str
+    clase: str  # presupuesto | factura
+    tipo: str  # image/jpeg | image/png | image/webp | application/pdf
+    cargado_por: str
+    cargado_en: datetime
+    nombre: str = ""
+    monto: float | None = None
+    numero: str = ""  # número de la factura o del remito valorizado
+    origen: str = "gestion"  # gestion | whatsapp
+
+    __getstate__ = estado_guardado
+    __setstate__ = leer_estado_guardado
+
+    def __post_init__(self) -> None:
+        if self.clase not in CLASES_ADJUNTO:
+            raise ValueError("El papel tiene que ser un presupuesto o una factura.")
+        if self.monto is not None and not 0 <= self.monto < 1e10:
+            raise ValueError("El importe no puede ser negativo.")
+
+
+@dataclass(frozen=True, slots=True)
 class Reparacion:
     """Una salida a taller externo; queda abierta hasta que el equipo vuelve."""
 
@@ -194,6 +260,9 @@ class Reparacion:
     trabajo_realizado: str = ""
     empresa: str | None = None  # a quién va la factura; se carga al volver del taller
     repuestos: tuple[RepuestoCambiado, ...] = ()  # lo que cambió el taller, sólo registro
+    # Al final: las guardadas antes cargan igual (sin número hasta que se les asigna uno, sin papeles).
+    numero: int | None = None  # OTT correlativa
+    adjuntos: tuple[AdjuntoReparacion, ...] = ()
 
     __getstate__ = estado_guardado
 
@@ -210,7 +279,13 @@ class Reparacion:
         _obligatorio("El motivo", self.motivo)
         if self.costo is not None and self.costo < 0:
             raise ValueError("El costo no puede ser negativo.")
+        if len(self.adjuntos) > ADJUNTOS_MAXIMOS:
+            raise ValueError(f"Una reparación puede tener hasta {ADJUNTOS_MAXIMOS} papeles adjuntos.")
 
     @property
     def abierta(self) -> bool:
         return self.regreso_en is None
+
+    @property
+    def ott(self) -> str:
+        return texto_ott(self.numero)
