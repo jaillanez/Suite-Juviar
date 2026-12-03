@@ -112,11 +112,18 @@ class ClienteMeta:
         return self._enviar_mensaje(cuerpo_opciones(telefono, cuerpo, opciones, desde))
 
     def enviar_plantilla(self, telefono: str, nombre: str, idioma: str, parametros: list[str],
-                         boton_url: str | None = None) -> str:
+                         boton_url: str | None = None, documento: tuple[str, str] | None = None) -> str:
         """Plantilla aprobada (sale aunque la persona no haya escrito en las últimas 24 h).
-        ``boton_url``: el final variable del enlace del botón, si la plantilla lo tiene."""
+        ``boton_url``: el final variable del enlace del botón, si la plantilla lo tiene.
+        ``documento``: (dirección, nombre del archivo) del PDF de arriba, si la plantilla lo lleva."""
         plantilla: dict = {"name": nombre, "language": {"code": idioma}}
         componentes: list[dict] = []
+        if documento:
+            url, archivo = documento
+            componentes.append({
+                "type": "header",
+                "parameters": [{"type": "document", "document": {"link": url, "filename": archivo}}],
+            })
         if parametros:
             componentes.append({
                 "type": "body",

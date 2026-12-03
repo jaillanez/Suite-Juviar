@@ -78,3 +78,19 @@ Aplicar `infra/038_ofertas_uva.sql` en la DMZ antes de desplegar el bot y Gesti�
   celular (1280 px, JPEG) y se guarda en `fila.foto_patente` (hasta 3 MB, se reconoce por
   su contenido). Gestión la muestra con «Ver foto de la patente» en el tablero. Hace falta
   conexión para sacarla.
+
+## Fase 1: QR del ticket, aviso al chofer y sonido (infra/050)
+
+- **Leer QR del ticket** (consola de la guardia): el ticket del chofer (`/t/<ticket>`) muestra un
+  QR con su dirección. «Leer QR del ticket» abre la cámara de la tablet (lector del navegador o
+  ZXing servido en `/fila-qr.js`, guardado para usar sin señal), reconoce el camión por la huella
+  del ticket (SHA-256, nunca el ticket) y lo confirma igual que a mano, por la misma cola offline.
+  Hace falta entrar por https. La lectura de la patente no está incluida.
+- **Aviso al chofer**: al llamarlo (consola o Gestión) se encola un WhatsApp «Pasá a báscula» al
+  celular que dejó en el portón (plantilla `camion_llamado`). No sale pasados 20 minutos ni si el
+  camión ya no está llamado; un segundo llamado en 2 minutos no lo repite.
+- **Sonido**: la consola y `/pantalla/<sede>` suenan cuando aparece un camión llamado. El botón
+  «Sonido» lo apaga en ese equipo. El navegador sólo deja sonar después del primer toque.
+
+Aplicar `infra/050_fase1_fila_dmz.sql` en la DMZ y `infra/050_fase1_fila_suite.sql` en Suite antes
+de desplegar. La fila instala `segno` (QR del ticket) desde su `pyproject.toml`.

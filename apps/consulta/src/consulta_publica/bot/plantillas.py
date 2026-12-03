@@ -11,6 +11,10 @@ saltos de línea ni más de cuatro espacios seguidos (``parametros_limpios``).
 
 Algunas llevan un botón con un enlace (``BotonUrl``): la dirección queda fija en Meta y sólo
 cambia el final (``{{1}}`` del botón), que viaja como último parámetro del aviso.
+
+Otras llevan un PDF arriba (``documento``): el archivo se manda en cada envío. Para registrarlas
+Meta pide un PDF de ejemplo ya subido (``header_handle``), así que ``registrar_plantillas`` no las
+crea solas: se cargan a mano en el Administrador de WhatsApp con el mismo nombre y texto.
 """
 
 from __future__ import annotations
@@ -39,6 +43,7 @@ class Plantilla:
     categoria: str = CATEGORIA
     idioma: str = IDIOMA
     boton: BotonUrl | None = None
+    documento: bool = False  # lleva un PDF arriba del texto (se manda en cada envío)
 
     @property
     def variables(self) -> int:
@@ -53,11 +58,17 @@ class Plantilla:
         """Los del cuerpo y, si tiene botón con enlace, uno más (el final del enlace)."""
         return self.variables + (1 if self.boton else 0)
 
-    def para_registrar(self) -> dict:
-        """Cuerpo de ``POST /{cuenta}/message_templates``."""
-        componentes: list[dict] = [
-            {"type": "BODY", "text": self.cuerpo, "example": {"body_text": [list(self.ejemplos)]}}
-        ]
+    def para_registrar(self, ejemplo_documento: str | None = None) -> dict:
+        """Cuerpo de ``POST /{cuenta}/message_templates``. Con ``documento``, Meta pide el
+        ``header_handle`` de un PDF de ejemplo ya subido (``ejemplo_documento``)."""
+        componentes: list[dict] = []
+        if self.documento:
+            if not ejemplo_documento:
+                raise ValueError(f"{self.nombre} lleva un PDF: hace falta un PDF de ejemplo subido a Meta")
+            componentes.append({"type": "HEADER", "format": "DOCUMENT",
+                                "example": {"header_handle": [ejemplo_documento]}})
+        componentes.append(
+            {"type": "BODY", "text": self.cuerpo, "example": {"body_text": [list(self.ejemplos)]}})
         if self.boton:
             componentes.append({"type": "BUTTONS", "buttons": [{
                 "type": "URL", "text": self.boton.texto, "url": self.boton.url,
@@ -139,9 +150,39 @@ ENLACE_CLAVE_GUARDIA = Plantilla(
     boton=BotonUrl("Configurar", "https://bot.juviar-enav.com.ar/guardia/clave?t={{1}}", _EJEMPLO_CODIGO),
 )
 
+# Fase 1 de la fila (infra/050). Todavía NO están enviadas a Meta: hasta que se aprueben, el
+# aviso sale como texto (llega si la persona escribió en las últimas 24 h).
+INVITACION_CONTACTO = Plantilla(
+    nombre="invitacion_contacto",
+    cuerpo=("Hola. {{1}} te sumó como contacto suyo en este WhatsApp de la bodega: vas a recibir los "
+            "avisos de turnos y los comprobantes de descarga. Si estás de acuerdo, respondé «Sí» a este mensaje."),
+    ejemplos=("Pérez Juan",),
+    descripcion=("Al celular de un chofer o contratista, cuando quien administra los contactos de un "
+                 "productor lo invita desde «Mis contactos» del bot. Queda agregado sólo si contesta «Sí»."),
+)
+
+CAMION_LLAMADO = Plantilla(
+    nombre="camion_llamado",
+    cuerpo="Pasá a báscula: el camión {{1}} ya puede entrar en {{2}}. Acercate al portón.",
+    ejemplos=("AB123CD", "Chimbas"),
+    descripcion=("Al celular que dejó el chofer en el portón, cuando la guardia (o Báscula) llama a su "
+                 "camión. No sale pasados 20 minutos ni si el camión ya no está llamado."),
+)
+
+COMPROBANTE_DESCARGA = Plantilla(
+    nombre="comprobante_descarga",
+    cuerpo=("Hola, {{1}}. Te mandamos el comprobante de la descarga CIU {{2}} del {{3}} en {{4}}: "
+            "{{5}} netos. También lo podés pedir desde el menú de este WhatsApp."),
+    ejemplos=("Pérez Juan", "17377", "10/02/2026", "Chimbas", "12.340 kg"),
+    descripcion=("A los celulares con «ver informes» de un productor, una sola vez por descarga, cuando la "
+                 "descarga aparece en el sistema. Lleva el PDF del Comprobante de Ingreso de Uva."),
+    documento=True,
+)
+
 CATALOGO: dict[str, Plantilla] = {
     p.nombre: p for p in (TURNOS_ASIGNADOS, OFERTA_POSTERGADA, MOSTO_VIRGEN_DEMORADO, LLEGADA_MICRO,
-                          MANTENIMIENTO_SEMANAL, ENLACE_CLAVE_GESTION, ENLACE_CLAVE_GUARDIA)
+                          MANTENIMIENTO_SEMANAL, ENLACE_CLAVE_GESTION, ENLACE_CLAVE_GUARDIA,
+                          INVITACION_CONTACTO, CAMION_LLAMADO, COMPROBANTE_DESCARGA)
 }
 
 

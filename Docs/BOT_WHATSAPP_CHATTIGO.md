@@ -233,3 +233,23 @@ Instalación:
    el worker de Recepción vuelve a publicar las descargas de los últimos 3 años con
    los datos nuevos (de a 5000 por vuelta). Hasta que termine, el comprobante sale
    con el código de la cuenta del bot y la patente sólo se busca en la fila.
+
+
+## Mis contactos y comprobante automático (infra/050)
+
+- **Mis contactos**: quien administra los contactos de un productor ve sus celulares, invita a un
+  chofer o contratista y puede quitarlo (nunca a otro administrador: eso lo hace la bodega). El
+  invitado recibe un mensaje (plantilla `invitacion_contacto`) y queda agregado **sólo si contesta
+  «Sí»** desde ese celular (la invitación vence a los 7 días; hasta 10 por día por productor).
+  Queda con «ver informes» y recibe los avisos de turnos y los comprobantes. El publicador de
+  contactos de Suite trae cada cambio a Gestión (origen «Lo sumó el productor por WhatsApp»).
+- **Comprobante automático**: cuando Recepción publica una descarga nueva («descargado», de los
+  últimos 2 días), el bot manda el Comprobante de Ingreso de Uva a cada celular del productor con
+  «ver informes», una sola vez por CIU (`consulta.comprobante_automatico`). Espera el azúcar hasta
+  2 horas. Plantilla `comprobante_descarga` (lleva el PDF arriba). Se apaga con
+  `BOT_COMPROBANTE_AUTOMATICO=0`.
+
+Plantillas nuevas, **todavía sin enviar a Meta**: `invitacion_contacto`, `camion_llamado` (las crea
+`registrar_plantillas`) y `comprobante_descarga` (lleva un PDF de ejemplo: se carga a mano en el
+Administrador de WhatsApp con el mismo nombre y texto). Hasta que Meta las apruebe, sale el texto
+o el PDF solo, que llega si la persona escribió en las últimas 24 h.

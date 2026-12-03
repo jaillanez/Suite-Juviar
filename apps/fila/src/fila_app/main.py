@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import hmac
+import re
 import logging
 import os
 import threading
 import time
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
+from pathlib import Path as Ruta
 from typing import Annotated
 
 import psycopg
@@ -151,9 +153,25 @@ def pagina_porton(sede: SedeEnRuta) -> str:
     return porton(sede, variedades_sugeridas())
 
 
+def qr_del_ticket(direccion: str) -> str:
+    """El QR (SVG) con la dirección del ticket, para que la guardia lo lea con la tablet. Sin la
+    librería instalada, la página sale igual sin el QR."""
+    try:
+        import segno
+    except ImportError:
+        return ""
+    svg = segno.make(direccion, error="m").svg_inline(scale=6, border=2, dark="#17221c", omitsize=True)
+    return svg if svg.startswith("<svg") else ""
+
+
 @app.get("/t/{token}", response_class=HTMLResponse)
-def pagina_ticket(token: TicketEnRuta) -> str:
-    return ticket(token)
+def pagina_ticket(token: TicketEnRuta, request: Request) -> str:
+    # Detrás del proxy la app ve http: el QR lleva la dirección pública (https).
+    esquema = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip()
+    anfitrion = request.headers.get("host", request.url.netloc)
+    if esquema not in {"http", "https"} or not re.fullmatch(r"[A-Za-z0-9.:-]{1,253}", anfitrion):
+        esquema, anfitrion = request.url.scheme, request.url.netloc
+    return ticket(token, qr_del_ticket(f"{esquema}://{anfitrion}/t/{token}"))
 
 
 # Va antes que /guardia/{sede}: «clave» también tendría forma de nombre de sede.
@@ -188,6 +206,17 @@ def pagina_turnos() -> str:
 @app.get("/fila-manifest.json")
 def manifest() -> Response:
     return Response(MANIFEST, media_type="application/manifest+json")
+
+
+ZXING = Ruta(__file__).parent / "estatico" / "zxing-library-0.23.0.min.js"
+
+
+@app.get("/fila-qr.js")
+def lector_qr() -> Response:
+    """ZXing (Apache 2.0, ver estatico/ZXING-LICENSE) para leer el QR del ticket en tablets cuyo
+    navegador no trae lector propio. Se sirve desde acá: sin depender de otro sitio."""
+    return Response(ZXING.read_bytes(), media_type="application/javascript",
+                    headers={"Cache-Control": "public, max-age=604800"})
 
 
 @app.get("/fila-sw.js")

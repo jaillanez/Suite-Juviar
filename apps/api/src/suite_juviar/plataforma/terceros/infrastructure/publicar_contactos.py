@@ -6,6 +6,7 @@ import logging
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from ..busqueda import normalizar
 
@@ -25,6 +26,96 @@ def encolar(cn, clientecuit: str, telefono: str) -> None:
              pendiente_desde=now(),publicado_en=NULL,ultimo_error=NULL""",
         (clientecuit, telefono),
     )
+
+
+# Qué quedó en la invitación de Suite según cómo terminó la del bot (infra/050).
+_ESTADO_INVITACION = {"aceptada": "consumida", "rechazada": "anulada", "anulada": "anulada",
+                      "vencida": "vencida"}
+TAREAS_INVITADO = ("ver_informes", "pedir_turnos")
+
+
+def aplicar_contacto_bot(cn, fila: dict) -> bool:
+    """Lleva a Suite una invitación cerrada o un celular quitado desde «Mis contactos» del bot
+    (consulta.contacto_bot de la DMZ). Idempotente: si ya se aplicó, no hace nada.
+    Devuelve True si cambió el contacto (hay que volver a publicarlo)."""
+    origen = str(fila["id"])
+    if cn.execute(
+        "SELECT 1 FROM terceros.contacto_evento WHERE detalle->>'contacto_bot_id' = %s LIMIT 1",
+        (origen,),
+    ).fetchone():
+        return False
+    cuit, telefono = fila["clientecuit"], fila["telefono"]
+    actor = f"whatsapp:{fila['pedido_por']}"
+    detalle = {"contacto_bot_id": origen, "motivo": "desde «Mis contactos» del WhatsApp"}
+    tareas = [t for t in fila["tareas"] if t in TAREAS_INVITADO] or ["ver_informes"]
+    if fila["tipo"] == "baja":
+        actual = cn.execute(
+            """SELECT tareas FROM terceros.contacto_whatsapp
+               WHERE clientecuit=%s AND telefono=%s AND activo FOR UPDATE""",
+            (cuit, telefono),
+        ).fetchone()
+        cambia = bool(actual) and "administrar_contactos" not in actual["tareas"]
+        if cambia:
+            cn.execute(
+                "UPDATE terceros.contacto_whatsapp SET activo=false WHERE clientecuit=%s AND telefono=%s",
+                (cuit, telefono),
+            )
+        cn.execute(
+            """INSERT INTO terceros.contacto_evento
+               (clientecuit,telefono,tipo,actor,antes,detalle,momento)
+               VALUES (%s,%s,'baja',%s,%s,%s,%s)""",
+            (cuit, telefono, actor, actual["tareas"] if actual else None,
+             Jsonb({**detalle, "aplicada": cambia}), fila["cerrada_en"]),
+        )
+        return cambia
+    cn.execute(
+        """INSERT INTO terceros.invitacion_contacto
+           (clientecuit,telefono_invitado,codigo_hash,tareas,invitado_por,creada_en,estado,cerrada_en)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+        # Sin código: el invitado prueba que el número es suyo escribiendo desde él al bot.
+        (cuit, telefono, f"whatsapp:{origen}", tareas, actor, fila["creada_en"],
+         _ESTADO_INVITACION.get(fila["estado"], "anulada"), fila["cerrada_en"]),
+    )
+    cn.execute(
+        """INSERT INTO terceros.contacto_evento (clientecuit,telefono,tipo,actor,despues,detalle,momento)
+           VALUES (%s,%s,'invitado',%s,%s,%s,%s)""",
+        (cuit, telefono, actor, tareas, Jsonb(detalle), fila["creada_en"]),
+    )
+    if fila["estado"] != "aceptada":
+        cn.execute(
+            """INSERT INTO terceros.contacto_evento (clientecuit,telefono,tipo,actor,detalle,momento)
+               VALUES (%s,%s,'invitacion_anulada',%s,%s,%s)""",
+            (cuit, telefono, actor, Jsonb({**detalle, "estado": fila["estado"]}), fila["cerrada_en"]),
+        )
+        return False
+    antes = cn.execute(
+        """SELECT activo,tareas FROM terceros.contacto_whatsapp
+           WHERE clientecuit=%s AND telefono=%s FOR UPDATE""",
+        (cuit, telefono),
+    ).fetchone()
+    if antes and antes["activo"]:
+        nuevas = sorted(set(antes["tareas"]) | set(tareas))
+        cn.execute(
+            "UPDATE terceros.contacto_whatsapp SET tareas=%s WHERE clientecuit=%s AND telefono=%s",
+            (nuevas, cuit, telefono),
+        )
+    else:
+        nuevas = tareas
+        cn.execute(
+            """INSERT INTO terceros.contacto_whatsapp (telefono,clientecuit,tareas,origen,alta_por,activo)
+               VALUES (%s,%s,%s,'invitacion',%s,true)
+               ON CONFLICT (telefono,clientecuit) DO UPDATE SET
+                 tareas=EXCLUDED.tareas,activo=true,origen='invitacion',
+                 alta_por=EXCLUDED.alta_por,alta_en=now()""",
+            (telefono, cuit, nuevas, actor),
+        )
+    cn.execute(
+        """INSERT INTO terceros.contacto_evento (clientecuit,telefono,tipo,actor,antes,despues,detalle,momento)
+           VALUES (%s,%s,'validado',%s,%s,%s,%s,%s)""",
+        (cuit, telefono, f"whatsapp:{telefono}", antes["tareas"] if antes and antes["activo"] else None,
+         nuevas, Jsonb(detalle), fila["cerrada_en"]),
+    )
+    return True
 
 
 class PublicadorContactos:
@@ -74,6 +165,34 @@ class PublicadorContactos:
                     )
                     log.warning("contacto pendiente de publicar: %s", exc)
         return publicados
+
+    def traer_del_bot(self, limite: int = 100) -> int:
+        """Lo que el productor hizo en «Mis contactos» del bot (infra/050): se aplica en Suite,
+        se vuelve a publicar y recién entonces se marca en la DMZ como traído."""
+        with psycopg.connect(self.dsn_dmz, row_factory=dict_row) as dmz:
+            filas = dmz.execute(
+                """SELECT id,clientecuit,telefono,tipo,tareas,pedido_por,estado,creada_en,cerrada_en
+                   FROM consulta.contacto_bot
+                   WHERE en_suite_en IS NULL AND estado <> 'pendiente'
+                   ORDER BY id LIMIT %s""",
+                (limite,),
+            ).fetchall()
+        traidos = 0
+        for fila in filas:
+            try:
+                with psycopg.connect(self.dsn_suite, row_factory=dict_row) as suite:
+                    aplicar_contacto_bot(suite, fila)
+                    encolar(suite, fila["clientecuit"], fila["telefono"])
+                with psycopg.connect(self.dsn_dmz) as dmz:
+                    dmz.execute(
+                        "UPDATE consulta.contacto_bot SET en_suite_en=now() WHERE id=%s", (fila["id"],)
+                    )
+                traidos += 1
+            except psycopg.Error as exc:
+                log.warning("contacto del bot pendiente de traer (%s): %s", fila["id"], exc)
+        if traidos:
+            self.publicar()
+        return traidos
 
     def publicar_productores(self) -> int:
         """Reconstruye diariamente la copia mínima; los upserts son idempotentes."""

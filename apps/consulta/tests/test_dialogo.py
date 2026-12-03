@@ -78,7 +78,14 @@ def test_volver_desde_el_periodo():
 
 
 def test_contactos_solo_para_administradores():
-    assert r("4", estado=Estado(MENU, "20-1"), puede_administrar=True).accion == CONTACTOS
+    from consulta_publica.bot.contactos import ContactoVinculado
+
+    class Uno:
+        def listar(self, cuit):
+            return [ContactoVinculado("5492640000001", frozenset({"administrar_contactos"}))]
+
+    con_permiso = r("4", estado=Estado(MENU, "20-1"), puede_administrar=True, contactos=Uno())
+    assert con_permiso.estado.paso == CONTACTOS and "Agregar un celular" in con_permiso.opciones
     sin_permiso = r("4", estado=Estado(MENU, "20-1"), puede_administrar=False)
     assert sin_permiso.accion is None and "administra" in sin_permiso.texto
 

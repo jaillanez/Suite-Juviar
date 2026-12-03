@@ -22,6 +22,16 @@ from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Protocol
 
+from .contactos import (
+    TAREA_ADMINISTRAR,
+    ContactoRechazado,
+    Contactos,
+    ContactoVinculado,
+    mostrar_celular,
+    normalizar_celular,
+    que_puede,
+)
+from .contactos import motivo_en_palabras as motivo_contacto
 from .periodos import Periodo, cosecha_de, interpretar
 from .turnos import (
     KG_MAX_OFERTA,
@@ -48,6 +58,14 @@ TAREA_TURNOS = "pedir_turnos"
 COMPROBANTE, SALIR = "comprobante", "salir"
 IDENTIFICAR, ELEGIR_VINCULO = "identificar", "elegir_vinculo"
 VINCULAR, DESVINCULAR = "vincular", "desvincular"
+# «Mis contactos» (infra/050). El celular en curso viaja en Estado.pedido y los que se pueden
+# quitar, en Estado.candidatas (en ese orden se muestran).
+CONTACTO_NUMERO, CONTACTO_CONFIRMAR = "contacto_numero", "contacto_confirmar"
+CONTACTO_QUITAR, CONTACTO_QUITAR_CONFIRMAR = "contacto_quitar", "contacto_quitar_confirmar"
+PASOS_CONTACTOS = {CONTACTOS, CONTACTO_NUMERO, CONTACTO_CONFIRMAR, CONTACTO_QUITAR, CONTACTO_QUITAR_CONFIRMAR}
+INVITAR = "invitar"
+AGREGAR_CELULAR, QUITAR_CELULAR, VOLVER = "Agregar un celular", "Quitar un celular", "Volver"
+SOLO_ADMINISTRA = "Sólo quien administra los contactos puede agregarlos o quitarlos."
 
 NO_REGISTRADO = (
     "Este número no está registrado para consultar entregas.\n"
@@ -134,6 +152,8 @@ class Respuesta:
     cuenta: Cuenta | None = None
     ciu: str | None = None                 # comprobante pedido (None: el de la última descarga)
     desde: int = 0                         # «Ver más…» de una lista de Meta: desde qué opción
+    invitado: str | None = None            # celular al que hay que mandarle la invitación
+    productor: str | None = None           # nombre del productor para el mensaje al invitado
 
     def con_botones(self) -> str:
         if not self.opciones:
@@ -151,6 +171,7 @@ class _Contexto:
     turnos: Turnos | None
     hoy_turnos: date
     abierta: bool = False  # vínculo por cuenta, CUIT o patente (sin alta de la bodega)
+    contactos: Contactos | None = None
 
     def menu(self) -> list[str]:
         if self.abierta:
@@ -225,19 +246,21 @@ def responder(
     sesion_abierta: bool = False,
     identificar: Identificador | None = None,
     candidatas: list[Cuenta] | None = None,
+    contactos: Contactos | None = None,
 ) -> Respuesta:
     """``hoy`` es la fecha de las estadísticas (puede estar simulada);
     ``hoy_turnos`` es la fecha real de San Juan, la única que vale para ofertas y turnos.
 
     ``sesion_abierta``: ``cuentas`` es la única cuenta vinculada por cuenta, CUIT o patente.
     ``identificar``: un número sin cuentas puede vincularse; sin él, sigue «no registrado».
-    ``candidatas``: las cuentas de ``estado.candidatas``, ya leídas."""
+    ``candidatas``: las cuentas de ``estado.candidatas``, ya leídas.
+    ``contactos``: «Mis contactos» de quien administra (sin él, el menú sólo avisa)."""
     pagina = _pagina(texto)
     if pagina is not None:
         # «Ver más…» de una lista: se repite la misma pregunta desde esa opción.
         respuesta = responder(
             None, cuentas, estado, hoy, puede_ver_informes, puede_administrar, puede_pedir_turnos,
-            turnos, hoy_turnos, sesion_abierta, identificar, candidatas,
+            turnos, hoy_turnos, sesion_abierta, identificar, candidatas, contactos,
         )
         respuesta.desde = pagina if pagina < len(respuesta.opciones) else 0
         return respuesta
@@ -261,7 +284,7 @@ def responder(
         cuentas = cuentas_turno
     ctx = _Contexto(
         cuentas, cuentas_turno, puede_ver_informes, puede_administrar, turnos,
-        hoy_turnos or hoy, sesion_abierta,
+        hoy_turnos or hoy, sesion_abierta, None if sesion_abierta else contactos,
     )
 
     t = _normalizar(texto)
@@ -302,6 +325,11 @@ def responder(
         if estado.turno is None:
             return _pedir_sede(elegida)
         return _paso_oferta(texto, t, elegida, estado.paso, estado.turno, ctx)
+
+    if estado.paso in PASOS_CONTACTOS:
+        if not _administra(elegida, ctx):
+            return _menu(elegida, ctx)
+        return _paso_contactos(texto, t, elegida, estado, ctx)
 
     if estado.paso == PERIODO and estado.pedido and ctx.informes:
         periodo = interpretar(texto, hoy)
@@ -347,12 +375,9 @@ def responder(
     if clave == MIS_TURNOS and cuentas_turno:
         return _mis_turnos(elegida, ctx)
     if clave == CONTACTOS and not ctx.abierta:
-        return Respuesta(
-            texto=("Mis contactos" if puede_administrar else
-                   "Sólo quien administra los contactos puede agregarlos o quitarlos."),
-            estado=Estado(MENU, elegida.clientecuit),
-            accion=CONTACTOS if puede_administrar else None,
-        )
+        if not _administra(elegida, ctx):
+            return _menu(elegida, ctx, SOLO_ADMINISTRA)
+        return _mis_contactos(elegida, ctx)
     if clave == CAMBIAR_CUENTA and len(cuentas) > 1:
         return _pedir_cuenta(cuentas)
     return _menu(elegida, ctx)
@@ -734,3 +759,153 @@ def _mis_turnos(elegida: Cuenta, ctx: _Contexto) -> Respuesta:
             lineas.append(linea)
         partes.append("Tus próximos días:\n" + "\n".join(lineas))
     return _menu(elegida, ctx, "\n\n".join(partes))
+
+
+# --- Mis contactos (infra/050) ---------------------------------------------------------
+
+
+def _administra(cuenta: Cuenta, ctx: _Contexto) -> bool:
+    """Administra los contactos de esta cuenta (no alcanza con administrar los de otra)."""
+    return (ctx.administrar and ctx.contactos is not None and not ctx.abierta
+            and (not cuenta.tareas or TAREA_ADMINISTRAR in cuenta.tareas))
+
+
+def _se_pueden_quitar(contactos: list[ContactoVinculado]) -> list[ContactoVinculado]:
+    return [c for c in contactos if c.invitado or not c.administra]
+
+
+def _mis_contactos(cuenta: Cuenta, ctx: _Contexto, aviso: str = "") -> Respuesta:
+    assert ctx.contactos is not None
+    contactos = ctx.contactos.listar(cuenta.clientecuit)
+    lineas = "\n".join(f"• {mostrar_celular(c.telefono)} — {que_puede(c)}" for c in contactos)
+    texto = (f"Celulares de {_nombre(cuenta)} en este WhatsApp:\n{lineas or '• Ninguno'}\n\n"
+             "Podés sumar a un chofer o a un contratista: va a recibir los avisos de turnos y los "
+             "comprobantes de descarga, y va a poder ver los informes.")
+    opciones = [AGREGAR_CELULAR] + ([QUITAR_CELULAR] if _se_pueden_quitar(contactos) else []) + [VOLVER]
+    return Respuesta(texto=_con_aviso(aviso, texto), opciones=opciones,
+                     estado=Estado(CONTACTOS, cuenta.clientecuit))
+
+
+def _pedir_celular(cuenta: Cuenta, aviso: str = "") -> Respuesta:
+    return Respuesta(
+        texto=_con_aviso(aviso, "Escribí el celular que querés sumar, con el código de área y sin el 0 "
+                                "ni el 15. Por ejemplo: 264 412 3456."),
+        opciones=[VOLVER],
+        estado=Estado(CONTACTO_NUMERO, cuenta.clientecuit),
+    )
+
+
+def _paso_contactos(texto: str | None, t: str, cuenta: Cuenta, estado: Estado, ctx: _Contexto) -> Respuesta:
+    assert ctx.contactos is not None
+    if t in {"cancelar", "salir", "no, cancelar"} or (t == _normalizar(VOLVER)):
+        return _mis_contactos(cuenta, ctx) if estado.paso != CONTACTOS else _menu(cuenta, ctx)
+
+    if estado.paso == CONTACTOS:
+        contactos = ctx.contactos.listar(cuenta.clientecuit)
+        opciones = [AGREGAR_CELULAR] + ([QUITAR_CELULAR] if _se_pueden_quitar(contactos) else []) + [VOLVER]
+        indice = _opcion_elegida(t, opciones)
+        elegido = opciones[indice] if indice is not None else (
+            AGREGAR_CELULAR if ("agregar" in t or "sumar" in t) else QUITAR_CELULAR if "quitar" in t else None)
+        if elegido == AGREGAR_CELULAR:
+            return _pedir_celular(cuenta)
+        if elegido == QUITAR_CELULAR and _se_pueden_quitar(contactos):
+            return _pedir_cual_quitar(cuenta, _se_pueden_quitar(contactos))
+        if elegido == VOLVER:
+            return _menu(cuenta, ctx)
+        return _mis_contactos(cuenta, ctx, "No entendí qué querés hacer." if t else "")
+
+    if estado.paso == CONTACTO_NUMERO:
+        celular = normalizar_celular(texto)
+        if celular is None:
+            return _pedir_celular(cuenta, "Ese número no parece un celular." if t else "")
+        return Respuesta(
+            texto=(f"¿Sumo el celular {mostrar_celular(celular)} como contacto de {_nombre(cuenta)}?\n"
+                   "Le va a llegar un mensaje por WhatsApp y tiene que contestar «Sí» para quedar agregado."),
+            opciones=["Sí, invitar", "No, cancelar"],
+            estado=Estado(CONTACTO_CONFIRMAR, cuenta.clientecuit, celular),
+        )
+
+    if estado.paso == CONTACTO_CONFIRMAR and estado.pedido:
+        indice = _opcion_elegida(t, ["Sí, invitar", "No, cancelar"])
+        if indice == 1 or t in _NO:
+            return _mis_contactos(cuenta, ctx, "Listo, no invité a nadie.")
+        if indice != 0 and t not in _SI:
+            return Respuesta(
+                texto=f"Respondé 1 para invitar al {mostrar_celular(estado.pedido)} o 2 para cancelar.",
+                opciones=["Sí, invitar", "No, cancelar"], estado=estado)
+        try:
+            invitacion = ctx.contactos.invitar(cuenta.clientecuit, estado.pedido)
+        except ContactoRechazado as exc:
+            return _mis_contactos(cuenta, ctx, f"No pude invitarlo: {motivo_contacto(str(exc))}")
+        respuesta = _menu(cuenta, ctx, (
+            f"Listo. Le mandamos un mensaje al {mostrar_celular(estado.pedido)}: cuando conteste «Sí» "
+            "queda agregado. Si no le llega, pedile que escriba «hola» a este WhatsApp."))
+        respuesta.accion = INVITAR
+        respuesta.invitado = estado.pedido
+        respuesta.productor = invitacion.productor
+        return respuesta
+
+    if estado.paso == CONTACTO_QUITAR and estado.candidatas:
+        celulares = list(estado.candidatas)
+        indice = _opcion_elegida(t, [mostrar_celular(c) for c in celulares])
+        if indice is None and (escrito := normalizar_celular(texto)) in celulares:
+            indice = celulares.index(escrito)
+        if indice is None:
+            return _mis_contactos(cuenta, ctx, "No entendí cuál.")
+        celular = celulares[indice]
+        return Respuesta(
+            texto=(f"¿Quitás el celular {mostrar_celular(celular)} de {_nombre(cuenta)}?\n"
+                   "Deja de recibir los avisos y los comprobantes, y de ver los informes."),
+            opciones=["Sí, quitar", "No, cancelar"],
+            estado=Estado(CONTACTO_QUITAR_CONFIRMAR, cuenta.clientecuit, celular),
+        )
+
+    if estado.paso == CONTACTO_QUITAR_CONFIRMAR and estado.pedido:
+        indice = _opcion_elegida(t, ["Sí, quitar", "No, cancelar"])
+        if indice != 0 and t not in _SI:
+            return _mis_contactos(cuenta, ctx, "Listo, no quité a nadie.")
+        try:
+            resultado = ctx.contactos.quitar(cuenta.clientecuit, estado.pedido)
+        except ContactoRechazado as exc:
+            return _mis_contactos(cuenta, ctx, f"No pude quitarlo: {motivo_contacto(str(exc))}")
+        hecho = ("Listo, anulé la invitación" if resultado == "invitacion_anulada" else "Listo, quité el celular")
+        return _mis_contactos(cuenta, ctx, f"{hecho} {mostrar_celular(estado.pedido)}.")
+
+    return _mis_contactos(cuenta, ctx)
+
+
+def _pedir_cual_quitar(cuenta: Cuenta, contactos: list[ContactoVinculado]) -> Respuesta:
+    return Respuesta(
+        texto="¿Qué celular querés quitar?",
+        opciones=[mostrar_celular(c.telefono) for c in contactos],
+        estado=Estado(CONTACTO_QUITAR, cuenta.clientecuit, candidatas=tuple(c.telefono for c in contactos)),
+    )
+
+
+# --- Respuesta de quien fue invitado ------------------------------------------------------
+
+ACEPTAR_INVITACION, RECHAZAR_INVITACION = "Sí, acepto", "No, gracias"
+
+
+def pregunta_invitacion(productor: str, aviso: str = "") -> Respuesta:
+    return Respuesta(
+        texto=_con_aviso(aviso, (
+            f"{productor.strip().rstrip('.')} te invitó a este WhatsApp de la bodega como contacto suyo: "
+            "vas a recibir los avisos de turnos y los comprobantes de descarga, y vas a poder ver sus "
+            "informes.\n¿Aceptás?")),
+        opciones=[ACEPTAR_INVITACION, RECHAZAR_INVITACION],
+    )
+
+
+def respuesta_invitacion(texto: str | None) -> bool | None:
+    """True si acepta, False si no, None si escribió otra cosa (se le vuelve a preguntar)."""
+    t = _normalizar(_sin_prefijo(texto))
+    indice = _opcion_elegida(t, [ACEPTAR_INVITACION, RECHAZAR_INVITACION])
+    if indice is not None:
+        return indice == 0
+    primera = re.sub(r"[^\w]+", " ", t).split()[:1]
+    if t in _SI or primera in (["si"], ["acepto"]):
+        return True
+    if t in _NO or primera == ["no"]:
+        return False
+    return None

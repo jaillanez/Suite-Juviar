@@ -26,6 +26,7 @@ from psycopg.types.json import Jsonb
 
 from .guardias import MAX_FALLOS, Sesion, hash_token, hashear, nuevo_token, vencimiento, verificar
 
+HUELLA = "left(encode(sha256(convert_to(ticket,'UTF8')),'hex'),32) ticket_huella,"
 ZONA_OPERATIVA = ZoneInfo("America/Argentina/San_Juan")
 DIAS_MAXIMOS_TURNO = 60
 MOTIVOS_CIERRE = {
@@ -309,7 +310,8 @@ class RepositorioFila:
         self.expirar()
         with self.conexion() as cn:
             pendientes = cn.execute(
-                """SELECT id,patente,productor_texto,variedad_declarada,registrado_en,
+                # ticket_huella: la consola reconoce el QR del ticket sin recibir el ticket.
+                f"""SELECT id,patente,productor_texto,variedad_declarada,registrado_en,{HUELLA}
                           EXISTS (SELECT 1 FROM fila.foto_patente f WHERE f.viaje_id=v.id) foto
                    FROM fila.viaje v
                    WHERE sede=%s AND estado='pendiente' ORDER BY registrado_en""",
@@ -319,9 +321,9 @@ class RepositorioFila:
             por_id = {
                 f["id"]: dict(f)
                 for f in cn.execute(
-                    """SELECT id,numero_dia,patente,productor_texto,variedad_declarada,
+                    f"""SELECT id,numero_dia,patente,productor_texto,variedad_declarada,
                               confirmado_en,clientecuit,declara_organica,
-                              (turno_id IS NOT NULL) con_turno,
+                              (turno_id IS NOT NULL) con_turno,{HUELLA}
                               EXISTS (SELECT 1 FROM fila.foto_patente f WHERE f.viaje_id=v.id) foto
                        FROM fila.viaje v WHERE sede=%s AND estado='en_espera'""",
                     (sede,),
@@ -337,8 +339,8 @@ class RepositorioFila:
                 )
                 espera.append(dato)
             llamados = cn.execute(
-                """SELECT id,numero_dia,patente,productor_texto,variedad_declarada,llamado_en,
-                          recibida_como,
+                f"""SELECT id,numero_dia,patente,productor_texto,variedad_declarada,llamado_en,
+                          recibida_como,{HUELLA}
                           EXISTS (SELECT 1 FROM fila.foto_patente f WHERE f.viaje_id=v.id) foto
                    FROM fila.viaje v
                    WHERE sede=%s AND estado='llamado' ORDER BY llamado_en""",

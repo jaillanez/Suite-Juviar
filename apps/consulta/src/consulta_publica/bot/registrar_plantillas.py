@@ -70,6 +70,11 @@ def registrar(cliente: ClienteMeta, listar: bool = False, salida=print, actualiz
         if estado is not None or listar:
             salida(f"{plantilla.nombre}: {estado or 'no está en la cuenta'}")
             continue
+        if plantilla.documento:
+            # Meta pide un PDF de ejemplo ya subido: se carga a mano en el Administrador de WhatsApp.
+            salida(f"{plantilla.nombre}: lleva un PDF; cargala a mano en el Administrador de WhatsApp "
+                   "con el mismo nombre y texto")
+            continue
         try:
             respuesta = cliente.crear_plantilla(plantilla.para_registrar())
         except ErrorMeta as exc:

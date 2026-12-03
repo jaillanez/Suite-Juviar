@@ -24,11 +24,13 @@ const etiquetas: Record<string, string> = {
   pedir_turnos: "Pedir turnos",
   administrar_contactos: "Administrar contactos",
 };
-const ORIGENES: Record<string, string> = { importacion_bodega: "Cargado desde la planilla de contactos de la bodega", alta_manual: "Cargado a mano", prueba: "Prueba" };
+const ORIGENES: Record<string, string> = { importacion_bodega: "Cargado desde la planilla de contactos de la bodega", alta_manual: "Cargado a mano", invitacion: "Lo sumó el productor por WhatsApp", prueba: "Prueba" };
 const TIPOS_EVENTO: Record<string, string> = { importacion_bodega: "Cargado desde la planilla", alta: "Celular agregado", alta_reactivada: "Celular habilitado de nuevo",
+  invitado: "Invitado por WhatsApp", validado: "Aceptó la invitación", invitacion_anulada: "Invitación sin aceptar",
   baja: "Celular dado de baja", tareas: "Cambio de permisos", reemplazo: "Celular reemplazado", reemplazo_alta: "Celular nuevo (reemplazo)", reemplazo_baja: "Celular reemplazado" };
 const SUCURSALES: Record<string, string> = { CH: "Chimbas", "M.A": "Media Agua", MA: "Media Agua", LV: "Lavalle", L: "Lavalle" };
-const quien = (actor: string) => actor.startsWith("cruce exacto") || actor === "importacion bodega" ? "la planilla de la bodega" : actor.replace(" (por Claude)", "");
+const quien = (actor: string) => actor.startsWith("cruce exacto") || actor === "importacion bodega" ? "la planilla de la bodega"
+  : actor.startsWith("whatsapp:") ? `el celular ${celularLegible(actor.slice(9))} por WhatsApp` : actor.replace(" (por Claude)", "");
 const CASOS = [["listo", "Listos para vincular"], ["elegir", "Elegir productor"], ["sin_entregas", "Sin entregas todavía"], ["sin_numero", "Sin número"]] as const;
 const AYUDA_CASO: Record<Caso, string> = {
   listo: "El nombre de la planilla coincide con un solo productor. Revisá y vinculalos todos juntos, o de a uno.",

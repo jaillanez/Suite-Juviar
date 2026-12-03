@@ -11,6 +11,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from .archivos import Archivo
+from .contactos import ContactoRechazado, ContactoVinculado, Invitacion
 from .dialogo import MINUTOS_SESION, Cuenta, Estado, IdentificacionBloqueada
 from .meta import MensajeEntrante
 from .turnos import Borrador, OfertaRechazada, OfertaVigente, TurnoVigente
@@ -244,6 +245,40 @@ class RepositorioBot:
 
     def turnos(self, telefono: str) -> TurnosBot:
         return TurnosBot(self._dsn, telefono)
+
+    # --- Mis contactos (infra/050) ---------------------------------------------------------
+
+    def contactos(self, telefono: str) -> ContactosBot:
+        return ContactosBot(self._dsn, telefono)
+
+    def invitaciones(self, telefono: str) -> list[Invitacion]:
+        """Invitaciones sin contestar de este celular. Sin infra/050 todavía: ninguna."""
+        try:
+            with self._conexion() as conexion:
+                filas = conexion.execute(
+                    "SELECT id, clientecuit, productor FROM consulta.bot_invitaciones(%s)", (telefono,)
+                ).fetchall()
+        except psycopg.errors.UndefinedFunction:
+            return []
+        return [Invitacion(f["id"], f["clientecuit"], f["productor"]) for f in filas]
+
+    def responder_invitacion(self, telefono: str, invitacion_id: int, acepta: bool) -> tuple[str, str | None]:
+        """(estado final, quién lo invitó). La base sólo acepta si contesta el mismo celular."""
+        fila = self._funcion("SELECT * FROM consulta.bot_responder_invitacion(%s, %s, %s)",
+                             (telefono, invitacion_id, acepta))
+        return fila["estado"], fila["pedido_por"]
+
+    # --- Comprobante automático (infra/050) --------------------------------------------------
+
+    def tomar_comprobantes(self, lote: int = 10) -> list[dict]:
+        with self._conexion() as conexion:
+            return conexion.execute("SELECT * FROM consulta.tomar_comprobantes(%s)", (lote,)).fetchall()
+
+    def marcar_comprobante(self, sede: str, ciu: str, telefono: str, wamid: str | None, error: str | None,
+                           nota: str | None = None) -> None:
+        with self._conexion() as conexion:
+            conexion.execute("SELECT consulta.marcar_comprobante(%s, %s, %s, %s, %s, %s)",
+                             (sede, ciu, telefono, wamid, error, nota))
 
     def guardar_archivo(self, archivo: Archivo, telefono: str) -> None:
         with self._conexion() as conexion:
@@ -487,6 +522,37 @@ def max_identificaciones_hora() -> int:
     if not 1 <= valor <= 50:
         raise RuntimeError("BOT_MAX_IDENTIFICACIONES_HORA tiene que estar entre 1 y 50")
     return valor
+
+
+class ContactosBot:
+    """«Mis contactos» de un celular que administra los contactos de un productor. La base
+    vuelve a controlar que lo administre (``consulta._exigir_administrador``)."""
+
+    def __init__(self, dsn: str, telefono: str) -> None:
+        self._dsn = dsn
+        self._telefono = telefono
+
+    def _consultar(self, consulta: str, parametros: tuple) -> list[dict]:
+        try:
+            with psycopg.connect(self._dsn, row_factory=dict_row, autocommit=True) as conexion:
+                return conexion.execute(consulta, parametros).fetchall()
+        except psycopg.errors.RaiseException as exc:
+            raise ContactoRechazado(exc.diag.message_primary or "") from exc
+
+    def listar(self, clientecuit: str) -> list[ContactoVinculado]:
+        filas = self._consultar("SELECT * FROM consulta.bot_contactos(%s, %s)", (self._telefono, clientecuit))
+        return [ContactoVinculado(f["telefono"], frozenset(f["tareas"] or ()), f["estado"] == "invitado")
+                for f in filas]
+
+    def invitar(self, clientecuit: str, telefono: str) -> Invitacion:
+        [fila] = self._consultar("SELECT * FROM consulta.bot_invitar_contacto(%s, %s, %s)",
+                                 (self._telefono, clientecuit, telefono))
+        return Invitacion(fila["id"], clientecuit, fila["productor"])
+
+    def quitar(self, clientecuit: str, telefono: str) -> str:
+        [fila] = self._consultar("SELECT consulta.bot_quitar_contacto(%s, %s, %s) AS resultado",
+                                 (self._telefono, clientecuit, telefono))
+        return fila["resultado"]
 
 
 class TurnosBot:

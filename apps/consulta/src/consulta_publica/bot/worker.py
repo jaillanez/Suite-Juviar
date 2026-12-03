@@ -19,20 +19,25 @@ from .chattigo import ErrorChattigo
 from .conversacion import ZONA
 from .conversacion import intencion as intencion_legacy
 from .conversacion import responder as responder_legacy
+from .contactos import mostrar_celular
 from .dialogo import (
     CADUCADO,
     COMPROBANTE,
     DESVINCULAR,
     ESTADISTICAS,
+    INVITAR,
     REPORTE,
     VINCULAR,
+    pregunta_invitacion,
+    respuesta_invitacion,
     responder,
 )
 from .estadisticas import formatear_kg, resumir
 from .graficos import generar as generar_grafico
-from .plantillas import LLEGADA_MICRO, MANTENIMIENTO_SEMANAL, armar
+from .plantillas import COMPROBANTE_DESCARGA, INVITACION_CONTACTO, LLEGADA_MICRO, MANTENIMIENTO_SEMANAL, armar
+from .reporte_pdf import Comprobante, generar_comprobante, nombre_comprobante
 from .reporte_pdf import generar as generar_reporte
-from .reporte_pdf import generar_comprobante, nombre_comprobante
+from .turnos import NOMBRE_SEDE
 from .repositorio import RepositorioBot
 
 log = logging.getLogger("bot.worker")
@@ -305,6 +310,8 @@ def procesar_una_vez(bot: RepositorioBot, consultas, salida, maximo_hora: int = 
                 continue
             bot.cerrar(pendiente.id, "respondido", respuesta=texto, wamid_salida=wamid)
             continue
+        if not _con_archivo(pendiente) and atender_invitacion(bot, salida, pendiente):
+            continue
         cuentas = bot.cuentas(pendiente.telefono)
         # Un número sin alta puede estar vinculado a una cuenta por cuenta, CUIT o patente.
         vinculada = bot.vinculo(pendiente.telefono) if not cuentas and hasattr(bot, "vinculo") else None
@@ -356,6 +363,8 @@ def procesar_una_vez(bot: RepositorioBot, consultas, salida, maximo_hora: int = 
                 sesion_abierta=abierta,
                 identificar=identificar,
                 candidatas=candidatas,
+                contactos=(bot.contactos(pendiente.telefono)
+                           if hasattr(bot, "contactos") and cuentas and not abierta else None),
             )
             if caducada:
                 respuesta.texto = f"{CADUCADO}\n\n{respuesta.texto}"
@@ -384,7 +393,150 @@ def procesar_una_vez(bot: RepositorioBot, consultas, salida, maximo_hora: int = 
             log.warning("envío falló (intento %s): %s", pendiente.intentos + 1, exc)
             continue
         bot.cerrar(pendiente.id, "respondido", respuesta=texto, wamid_salida=wamid)
-    return len(pendientes) + enviar_avisos(bot, salida) + enviar_avisos_personal(bot, salida)
+    return (len(pendientes) + enviar_avisos(bot, salida) + enviar_avisos_personal(bot, salida)
+            + enviar_comprobantes_automaticos(bot, salida, base_archivos))
+
+
+# --- «Mis contactos»: la respuesta de quien fue invitado (infra/050) -----------------------
+
+def atender_invitacion(bot, salida, pendiente) -> bool:
+    """Si este celular tiene una invitación sin contestar, el mensaje es la respuesta (o se le
+    pregunta). True si lo atendió (el mensaje queda cerrado)."""
+    if not hasattr(bot, "invitaciones"):
+        return False
+    try:
+        invitaciones = bot.invitaciones(pendiente.telefono)
+    except psycopg.Error as exc:  # no frena el resto del bot
+        log.warning("no se pudieron leer las invitaciones: %s", exc.__class__.__name__)
+        return False
+    if not invitaciones:
+        return False
+    invitacion = invitaciones[0]
+    acepta = respuesta_invitacion(pendiente.texto)
+    try:
+        if acepta is None:
+            respuesta = pregunta_invitacion(invitacion.productor)
+            texto, wamid = enviar_respuesta(salida, pendiente.telefono, respuesta)
+            bot.cerrar(pendiente.id, "respondido", respuesta=texto, wamid_salida=wamid)
+            return True
+        estado, invito = bot.responder_invitacion(pendiente.telefono, invitacion.id, acepta)
+    except (psycopg.Error, ValueError, OSError) as exc:
+        bot.reintentar(pendiente.id, str(exc), MAX_INTENTOS)
+        log.warning("invitación (intento %s): %s", pendiente.intentos + 1, exc)
+        return True
+    except (ErrorChattigo, transporte.ErrorTransporte, RuntimeError) as exc:
+        bot.reintentar(pendiente.id, str(exc), MAX_INTENTOS)
+        return True
+    nombre = invitacion.productor.strip().rstrip(".")
+    if estado == "aceptada":
+        texto = (f"¡Listo! Quedaste como contacto de {nombre}. Te van a llegar los avisos de turnos y los "
+                 "comprobantes de descarga. Escribí «hola» para ver el menú.")
+        aviso_admin = f"El celular {mostrar_celular(pendiente.telefono)} aceptó: ya es contacto de {nombre}."
+    elif estado == "rechazada":
+        texto = "Listo, no te agregamos. Si fue un error, pedile que te invite de nuevo."
+        aviso_admin = f"El celular {mostrar_celular(pendiente.telefono)} no aceptó ser contacto de {nombre}."
+    else:
+        texto, aviso_admin = "Esa invitación ya no está vigente. Pedile que te invite de nuevo.", None
+    try:
+        wamid = salida.enviar_texto(pendiente.telefono, texto)
+    except (ErrorChattigo, transporte.ErrorTransporte, RuntimeError, ValueError, OSError) as exc:
+        # Ya quedó registrado: reintentar lo contestaría dos veces. Se cierra sin respuesta.
+        bot.cerrar(pendiente.id, "error", respuesta=texto, error=f"registrado; falló la respuesta: {exc}")
+        return True
+    bot.cerrar(pendiente.id, "respondido", respuesta=texto, wamid_salida=wamid)
+    if aviso_admin and invito:
+        try:  # quien invitó suele estar dentro de las 24 h; si no le llega, igual lo ve en el menú
+            salida.enviar_texto(invito, aviso_admin)
+        except (ErrorChattigo, transporte.ErrorTransporte, RuntimeError, ValueError, OSError) as exc:
+            log.warning("no se pudo avisar a quien invitó: %s", exc)
+    return True
+
+
+def invitar(salida, telefono: str, productor: str) -> None:
+    """Mensaje al celular invitado. Si no sale, quien invitó ya sabe que puede pedirle que escriba."""
+    texto = INVITACION_CONTACTO.texto([productor.strip().rstrip(".")])
+    try:
+        _, nota = enviar_aviso(salida, telefono, texto, INVITACION_CONTACTO.nombre,
+                               [productor.strip().rstrip(".")])
+        if nota:
+            log.info("invitación: %s", nota)
+    except (ErrorChattigo, transporte.ErrorTransporte, RuntimeError, ValueError, OSError) as exc:
+        log.warning("no salió la invitación: %s", exc)
+
+
+# --- Comprobante DDJJ automático (infra/050) -------------------------------------------------
+
+def comprobante_automatico_activo() -> bool:
+    return os.environ.get("BOT_COMPROBANTE_AUTOMATICO", "1").strip() != "0"
+
+
+def _fecha_corta(fecha) -> str:
+    return f"{fecha:%d/%m/%Y}" if fecha else ""
+
+
+def enviar_documento_aviso(salida, telefono: str, url: str, nombre: str, texto: str,
+                           parametros: list[str]) -> tuple[str, str | None]:
+    """(wamid, nota). Por Meta, la plantilla comprobante_descarga con el PDF arriba; si Meta no
+    la acepta (todavía no está aprobada) sale el PDF con su texto, que llega dentro de las 24 h."""
+    armada = armar(COMPROBANTE_DESCARGA.nombre, parametros) if hasattr(salida, "enviar_plantilla") else None
+    if armada is not None:
+        plantilla, valores = armada
+        try:
+            return salida.enviar_plantilla(telefono, plantilla.nombre, plantilla.idioma, valores,
+                                           documento=(url, nombre)), None
+        except ErrorChattigo as exc:
+            codigo = getattr(exc, "codigo", None)
+            log.warning("plantilla %s no salió (%s): sale el PDF solo", plantilla.nombre, codigo)
+            nota = f"plantilla {plantilla.nombre} rechazada ({codigo}); salió el PDF solo"
+            return salida.enviar_documento(telefono, url, nombre, texto), nota
+    return salida.enviar_documento(telefono, url, nombre, texto), None
+
+
+def enviar_comprobantes_automaticos(bot, salida, base_archivos: str) -> int:
+    """Cuando aparece una descarga nueva, el comprobante le llega solo a cada celular del productor
+    con «ver informes», una vez por CIU (la base lo anota y no lo repite). Devuelve cuántos salieron."""
+    if not comprobante_automatico_activo() or not hasattr(bot, "tomar_comprobantes"):
+        return 0
+    try:
+        filas = bot.tomar_comprobantes()
+    except psycopg.Error as exc:  # base sin infra/050 todavía: no frena las respuestas
+        log.warning("no se pudieron leer los comprobantes: %s", exc.__class__.__name__)
+        return 0
+    enviados = 0
+    for fila in filas:
+        wamid, nota, error = None, None, None
+        try:
+            comprobante = Comprobante(
+                ciu=fila["ciu"], fecha=fila["fecha"], sede=fila["sede"] or "", cuenta=fila["codigo"],
+                titular=fila["titular"], variedad=fila["variedad"], neto=fila["neto"],
+                azucar=float(fila["azucar"]) if fila["azucar"] is not None else None,
+            )
+            nombre = nombre_comprobante(comprobante)
+            archivo = preparar(generar_comprobante(comprobante), "pdf", nombre, datetime.now(UTC))
+            bot.guardar_archivo(archivo, fila["telefono"])
+            bodega = NOMBRE_SEDE.get(fila["sede"], (fila["sede"] or "").replace("-", " ").title())
+            texto = (f"DDJJ – Comprobante de Ingreso de Uva\nCIU {comprobante.ciu} · {bodega} · "
+                     f"{formatear_kg(comprobante.neto)}")
+            parametros = [comprobante.titular.strip().rstrip(".") or comprobante.cuenta, comprobante.ciu.lstrip("0") or "0",
+                          _fecha_corta(comprobante.fecha), bodega, formatear_kg(comprobante.neto)]
+            wamid, nota = enviar_documento_aviso(salida, fila["telefono"], archivo.url(base_archivos), nombre,
+                                                 texto, parametros)
+            enviados += 1
+        except (ErrorChattigo, transporte.ErrorTransporte, psycopg.Error, RuntimeError, ValueError,
+                OSError) as exc:
+            error = str(exc) or exc.__class__.__name__
+            log.warning("comprobante %s/%s no salió: %s", fila["sede"], fila["ciu"], error)
+        try:
+            bot.marcar_comprobante(fila["sede"], fila["ciu"], fila["telefono"], wamid, error, nota)
+        except psycopg.Error as exc:
+            log.warning("no se pudo marcar el comprobante %s/%s: %s", fila["sede"], fila["ciu"],
+                        exc.__class__.__name__)
+        if error is None:
+            try:
+                _registrar(bot, fila["clientecuit"], "whatsapp:comprobante_automatico", 1, None)
+            except psycopg.Error:
+                pass
+    return enviados
 
 
 def enviar_con_opciones(salida, telefono: str, texto: str, opciones: list[str] | None) -> tuple[str, str]:
@@ -451,6 +603,9 @@ def ejecutar(bot, consultas, salida, telefono: str, respuesta, base_archivos: st
         return enviar_respuesta(salida, telefono, respuesta)
     if respuesta.accion == DESVINCULAR:
         bot.desvincular(telefono)
+        return enviar_respuesta(salida, telefono, respuesta)
+    if respuesta.accion == INVITAR and respuesta.invitado:
+        invitar(salida, respuesta.invitado, respuesta.productor or "Un productor")
         return enviar_respuesta(salida, telefono, respuesta)
     if respuesta.accion == COMPROBANTE:
         texto, wamid = enviar_comprobante(bot, consultas, salida, telefono, respuesta.cuenta, respuesta.ciu,

@@ -7,6 +7,7 @@ dependencies = [
     "uvicorn[standard]>=0.37",
     "psycopg[binary]>=3.2",
     "pydantic-settings>=2.10",
+    "segno>=1.6,<2",  # QR del ticket del chofer (SVG en la página, sin archivos)
 ]
 
 [tool.ruff]
