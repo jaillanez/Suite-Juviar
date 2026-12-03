@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from base64 import b64decode, b64encode
 from dataclasses import asdict
+from html import escape
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
@@ -24,6 +25,10 @@ class AdjuntoEntrada(BaseModel):
     contenido_base64: str = Field(min_length=1)
 
 
+class CorreoEntrada(BaseModel):
+    correo: str | None = Field(default=None, max_length=200)
+
+
 class BajaAdjuntoEntrada(BaseModel):
     motivo: str = Field(min_length=1)
 
@@ -35,9 +40,12 @@ def crear_router(servicio: GestionarLegajo, entorno: str = "prueba") -> APIRoute
 
     @app.get("/personas", dependencies=[Depends(exigir_permiso("legajo.leer"))])
     def buscar(apellido: str | None = None, legajo: str | None = None,
-               sector: str | None = None, empresa: str | None = None):
+               sector: str | None = None, empresa: str | None = None,
+               texto: str | None = None, dni: str | None = None):
+        """`texto` es el cuadro único: DNI, CUIL (con guiones o sin ellos), apellido o legajo."""
         return [asdict(p) for p in servicio.buscar(
-            apellido=apellido, legajo=legajo, sector=sector, empresa=empresa
+            apellido=apellido, legajo=legajo, sector=sector, empresa=empresa,
+            texto=texto or None, dni=dni or None,
         )]
 
     @app.get("/personas/{legajo}", dependencies=[Depends(exigir_permiso("legajo.leer"))])
@@ -48,6 +56,16 @@ def crear_router(servicio: GestionarLegajo, entorno: str = "prueba") -> APIRoute
         return {**datos, "fuente_simulada": servicio.legajos.simulada,
                 "marca": marca_prueba(MARCA_SIMULADA, servicio.legajos.simulada)}
 
+    @app.put("/personas/{legajo}/correo",
+             dependencies=[Depends(exigir_permiso("legajo.adjuntos.gestionar"))])
+    def cambiar_correo(legajo: str, entrada: CorreoEntrada) -> dict[str, str | None]:
+        try:
+            return {"legajo": legajo, "correo": servicio.cambiar_correo(legajo, entrada.correo)}
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
     @app.get("/personas/{legajo}/formato", response_class=HTMLResponse,
              dependencies=[Depends(exigir_permiso("legajo.leer"))])
     def formato(legajo: str) -> str:
@@ -56,12 +74,13 @@ def crear_router(servicio: GestionarLegajo, entorno: str = "prueba") -> APIRoute
             raise HTTPException(404, "Legajo inexistente")
         aviso = marca_prueba(MARCA_SIMULADA, servicio.legajos.simulada)
         marca = f'<div class="simulada">{aviso}</div>' if aviso else ""
+        dni = f" · DNI {escape(datos['dni'])}" if datos.get("dni") else ""
         titulo = "Ficha de personal ENAV" if datos["formato"] == "FICHA_ENAV" else "Ficha de personal Juviar"
         return (
             "<style>.simulada{background:#b00020;color:#fff;padding:16px;font-weight:bold}"
             "@media print{.simulada{display:block}}</style>"
             f"{marca}<h1>{titulo}</h1><p>{datos['nombre_completo']}</p>"
-            f"<p>Legajo {datos['legajo']} · {datos['empresa']} · {datos['sector']} · {datos['puesto']}</p>"
+            f"<p>Legajo {datos['legajo']}{dni} · {datos['empresa']} · {datos['sector']} · {datos['puesto']}</p>"
             "<p>Datos provenientes de Nexus · sólo lectura</p>"
         )
 

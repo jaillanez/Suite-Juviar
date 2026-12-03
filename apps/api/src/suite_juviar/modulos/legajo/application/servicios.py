@@ -2,16 +2,32 @@ from __future__ import annotations
 
 from uuid import uuid4
 
-from ..domain.modelos import Adjunto
-from ..domain.puertos import FuenteLegajos, RepositorioAdjuntos
+from ..domain.modelos import Adjunto, normalizar_correo
+from ..domain.puertos import FuenteLegajos, RepositorioAdjuntos, RepositorioCorreos
 
 
 class GestionarLegajo:
-    def __init__(self, legajos: FuenteLegajos, adjuntos: RepositorioAdjuntos):
+    def __init__(self, legajos: FuenteLegajos, adjuntos: RepositorioAdjuntos,
+                 correos: RepositorioCorreos | None = None):
         self.legajos = legajos
         self.adjuntos = adjuntos
+        self.correos: RepositorioCorreos = correos if correos is not None else {}
 
-    def ficha(self, legajo: str) -> dict[str, str] | None:
+    def correo_de(self, legajo: str) -> str | None:
+        """Correo de contacto cargado por RRHH; None si la persona no tiene."""
+        return self.correos.get(legajo)
+
+    def cambiar_correo(self, legajo: str, correo: str | None) -> str | None:
+        if self.legajos.obtener(legajo) is None:
+            raise LookupError("El legajo no existe en la fuente maestra.")
+        valor = normalizar_correo(correo)
+        if valor is None:
+            self.correos.pop(legajo, None)
+        else:
+            self.correos[legajo] = valor
+        return valor
+
+    def ficha(self, legajo: str) -> dict[str, str | bool | None] | None:
         persona = self.legajos.obtener(legajo)
         if persona is None:
             return None
@@ -22,6 +38,8 @@ class GestionarLegajo:
             "empresa": persona.empresa,
             "sector": persona.sector,
             "puesto": persona.puesto,
+            "dni": persona.dni,
+            "correo": self.correo_de(persona.legajo),
             "formato": formato,
             "origen": "Nexus",
             "solo_lectura": True,

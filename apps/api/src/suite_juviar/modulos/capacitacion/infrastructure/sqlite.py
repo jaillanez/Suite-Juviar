@@ -21,3 +21,4 @@ class CapacitacionSQLite(CapacitacionEnMemoria):
         self.anulaciones = MapaSQLite(base, "capacitacion.anulaciones")
         self.planillas = MapaSQLite(base, "capacitacion.planillas")
         self.archivos_planillas = MapaSQLite(base, "capacitacion.planillas_archivos")
+        self.invitaciones = MapaSQLite(base, "capacitacion.invitaciones")

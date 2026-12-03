@@ -34,7 +34,7 @@ from suite_juviar.modulos.legajo.application.servicios import GestionarLegajo
 from suite_juviar.modulos.legajo.infrastructure.simulados import (
     FuenteLegajosDesdePuerto,
 )
-from suite_juviar.modulos.legajo.infrastructure.sqlite import AdjuntosCifradosSQLite
+from suite_juviar.modulos.legajo.infrastructure.sqlite import AdjuntosCifradosSQLite, correos_sqlite
 from suite_juviar.modulos.mosto.api.app import crear_router as crear_mosto
 from suite_juviar.modulos.mosto.application.servicios import GestionarMosto
 from suite_juviar.modulos.mosto.infrastructure import avisos as avisos_mosto
@@ -96,6 +96,7 @@ def construir_routers(rrhh):
     legajo = GestionarLegajo(
         fuente_legajos,
         AdjuntosCifradosSQLite(clave_adjuntos, ruta_modulos),
+        correos_sqlite(ruta_modulos),
     )
     configurar_personal_bot(legajo.buscar, legajo.legajos.obtener)
     salud = GestionarSalud(
@@ -145,7 +146,8 @@ def construir_routers(rrhh):
         "turnos": crear_turnos(turnos, entorno),
         "seleccion": crear_seleccion(perfiles_seleccion, entorno, ruta_modulos),
         "capacitaciones": crear_capacitacion(
-            configuracion_capacitacion, entorno, ruta_modulos, fuente_legajos
+            # La invitación a cada dictado sale por la casilla de RRHH al correo cargado en el legajo.
+            configuracion_capacitacion, entorno, ruta_modulos, fuente_legajos, correo_de=legajo.correo_de,
         ),
         "activos": crear_activos(
             entorno, ruta_modulos, puerta=PuertaDMZ(dsn_fila) if dsn_fila else None,

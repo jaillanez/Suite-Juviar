@@ -2,7 +2,15 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from .modelos import AnulacionAsistencia, Asistencia, Dictado, FilaPlanilla, PlanillaEscaneada, Tema
+from .modelos import (
+    AnulacionAsistencia,
+    Asistencia,
+    Dictado,
+    EnvioInvitacion,
+    FilaPlanilla,
+    PlanillaEscaneada,
+    Tema,
+)
 
 
 class RepositorioCapacitacion(Protocol):
@@ -77,3 +85,9 @@ class LectorPlanillas(Protocol):
     def leer(self, nombre: str, contenido: bytes, esperados: list[FilaPlanilla]) -> tuple[list[FilaPlanilla], str, str]:
         """Devuelve (filas leídas, motor usado, mensaje para quien revisa)."""
         ...
+
+
+class RegistroInvitaciones(Protocol):
+    def guardar_invitacion(self, envio: EnvioInvitacion) -> None: ...
+
+    def ultima_invitacion(self, dictado_id: str) -> EnvioInvitacion | None: ...

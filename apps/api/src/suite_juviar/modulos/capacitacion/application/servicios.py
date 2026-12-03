@@ -312,13 +312,15 @@ class AnularAsistencia:
         return anulacion
 
 
-def planilla_imprimible(tema: str, fecha: date, personas: list[tuple[str, str]] = ()) -> str:
+def planilla_imprimible(tema: str, fecha: date, personas: list[tuple[str, str]] = (),
+                        horario: str | None = None) -> str:
     """Planilla para firmar a mano; con los convocados ya impresos para poder leerla al escanearla."""
     marca = marca_prueba("DOCUMENTO DE PRUEBA - SIN VALIDEZ LEGAL")
     filas = "".join(f"{legajo} | {nombre} | | \n" for legajo, nombre in personas)
     return (
         (f"{marca}\n" if marca else "")
         + f"Tema: {tema}\nFecha: {fecha.isoformat()}\n"
-        "Legajo | Apellido y nombre | Presente | Firma\n"
+        + (f"Horario: {horario}\n" if horario else "")
+        + "Legajo | Apellido y nombre | Presente | Firma\n"
         + filas
     )

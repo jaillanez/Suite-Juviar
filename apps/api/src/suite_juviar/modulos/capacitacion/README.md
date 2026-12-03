@@ -24,6 +24,13 @@ la marca `SIN VALIDEZ LEGAL` y también puede imprimirse para firma en papel.
 - El rol PostgreSQL `suite_capacitacion_rrhh` queda aislado de EPP y Selección;
   la prueba local de §6.5 ejecuta consultas permitidas y prohibidas bajo el rol real.
 
+- Turno del dictado (`hora_desde`/`hora_hasta`, el mismo «desde/hasta» de Turnos): se
+  muestra en la lista y en la planilla imprimible. Los dictados guardados antes se leen sin turno.
+- Invitación por correo: sale sola al crear el dictado, a cada convocado con correo cargado
+  en su legajo, por la casilla de RRHH de Parámetros (`enviar_correo_interno`). «Reenviar
+  invitación» en el dictado; la pantalla muestra cuántos convocados no tienen correo. Sin
+  casilla configurada el dictado se crea igual y se avisa con un mensaje claro.
+
 ## Deuda técnica y datos pendientes
 
 | Deuda o dato | Estado | Para resolverla |
@@ -32,4 +39,5 @@ la marca `SIN VALIDEZ LEGAL` y también puede imprimirse para firma en papel.
 | Umbral de supervisores | PROPUESTA_SIN_VALIDAR | RRHH debe aprobar el 80% o definir otro valor. |
 | API con identidad | PENDIENTE | Exponer el repositorio PostgreSQL sólo cuando exista el perfil real autorizado. |
 | Bitácora de consultas | PENDIENTE | Registrar quién consulta planillas y reportes al incorporar la API con identidad. |
+| Turno e invitación en PostgreSQL | PENDIENTE | El repositorio PostgreSQL (no conectado a la API) no guarda turno ni envíos; agregar columnas al conectarlo. |
 | Transporte de avisos a supervisores | PENDIENTE | Definir destinatarios y conectar el notificador cuando exista la API con identidad. |

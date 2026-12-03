@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import asdict
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
@@ -13,11 +13,13 @@ from suite_juviar.plataforma.firma.domain.entidades import MetodoFirmaElectronic
 from suite_juviar.plataforma.firma.infrastructure.simulada import MotorFirmaSimulado
 from suite_juviar.plataforma.identidad.api.dependencias import (
     SesionActual,
+    enviar_correo_interno,
     exigir_identidad_configurada,
     exigir_permiso,
 )
 
 from ..application.importacion_historica import ImportacionesHistoricas
+from ..application.invitaciones import CorreoDe, EnviarCorreo, InvitarDictado
 from ..application.planillas import PlanillasEscaneadas
 from ..application.servicios import (
     AnularAsistencia,
@@ -25,7 +27,14 @@ from ..application.servicios import (
     ReportesCapacitacion,
     planilla_imprimible,
 )
-from ..domain.modelos import Dictado, FilaPlanilla, Participante, PlanillaEscaneada, Tema
+from ..domain.modelos import (
+    Dictado,
+    EnvioInvitacion,
+    FilaPlanilla,
+    Participante,
+    PlanillaEscaneada,
+    Tema,
+)
 from ..domain.puertos import LectorPlanillas, PadronPersonal
 from ..infrastructure.lector_planillas import LectorPlanillasIA, usaria_ia_externa
 from ..infrastructure.sqlite import CapacitacionSQLite
@@ -45,6 +54,8 @@ class DictadoEntrada(BaseModel):
     convocatoria_tipo: str | None = None
     convocatoria_detalle: str | None = None
     convocados: list[str] = []
+    hora_desde: time | None = None
+    hora_hasta: time | None = None
 
 
 class AsistenciaEntrada(BaseModel):
@@ -89,6 +100,8 @@ def crear_router(
     ruta_base: str = "datos/modulos.sqlite3",
     padron: PadronPersonal | None = None,
     lector: LectorPlanillas | None = None,
+    correo_de: CorreoDe | None = None,
+    enviar_correo: EnviarCorreo | None = enviar_correo_interno,
 ) -> APIRouter:
     exigir_identidad_configurada(entorno)
     app = APIRouter(dependencies=[Depends(exigir_permiso("capacitacion.gestionar"))])
@@ -98,6 +111,7 @@ def crear_router(
     registrar = RegistrarAsistencia(repo, MotorFirmaSimulado())
     importaciones = ImportacionesHistoricas(repo)
     planillas = PlanillasEscaneadas(repo, repo, lector or LectorPlanillasIA())
+    invitar = InvitarDictado(enviar_correo, correo_de)
 
     def padron_para(sesion) -> PadronPersonal | None:
         """El padrón de personal sólo lo ve quien tiene acceso a legajos."""
@@ -132,10 +146,35 @@ def crear_router(
             datos["contenido_base64"] = base64.b64encode(repo.archivo_planilla(p.id) or b"").decode()
         return datos
 
+    def vista_dictado(d: Dictado) -> dict:
+        return {**asdict(d), "horario": d.horario}
+
+    def vista_envio(envio: EnvioInvitacion | None) -> dict | None:
+        return {**asdict(envio), "enviado_en": envio.enviado_en.isoformat()} if envio else None
+
+    def invitacion(dictado: Dictado, sesion) -> dict:
+        """Cuántos convocados tienen correo y el último envío. Los correos no salen de acá."""
+        con, sin = invitar.destinatarios(dictado)
+        nombres = {f.legajo: f.nombre_completo for f in esperados(dictado, sesion)}
+        return {
+            "invitados": len(dictado.convocados), "con_correo": len(con),
+            "sin_correo": [{"legajo": lg, "nombre_completo": nombres.get(lg, "")} for lg in sin],
+            "correos_conectados": correo_de is not None,
+            "ultimo_envio": vista_envio(repo.ultima_invitacion(dictado.id)),
+        }
+
+    def enviar_invitacion(dictado: Dictado, sesion) -> dict:
+        tema = repo.obtener_tema(dictado.tema_id)
+        # El nombre va sólo en el saludo del correo que recibe la propia persona.
+        nombres = {p.legajo: p.nombre_completo for p in padron.buscar()} if padron else {}
+        envio = invitar.ejecutar(tema, dictado, nombres, sesion.actor)
+        repo.guardar_invitacion(envio)
+        return vista_envio(envio)
+
     @app.get("/temas")
     def temas():
         return [
-            {**asdict(t), "dictados": [asdict(d) for d in repo.dictados_del_tema(t.id)]}
+            {**asdict(t), "dictados": [vista_dictado(d) for d in repo.dictados_del_tema(t.id)]}
             for t in repo.temas.values()
         ]
 
@@ -146,7 +185,7 @@ def crear_router(
         return tema
 
     @app.post("/dictados", status_code=201)
-    def crear_dictado(entrada: DictadoEntrada):
+    def crear_dictado(entrada: DictadoEntrada, sesion: SesionActual):
         try:
             dictado = Dictado(
                 str(uuid4()),
@@ -157,11 +196,32 @@ def crear_router(
                 entrada.convocatoria_tipo,
                 entrada.convocatoria_detalle,
                 tuple(dict.fromkeys(entrada.convocados)),
+                entrada.hora_desde,
+                entrada.hora_hasta,
             )
             repo.guardar_dictado(dictado)
-            return dictado
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+        # La invitación sale sola al crear el dictado; si el correo falla, el dictado igual queda.
+        envio = enviar_invitacion(dictado, sesion) if dictado.convocados else None
+        return {**vista_dictado(dictado), "invitacion": envio}
+
+    @app.get("/dictados/{dictado_id}/invitacion")
+    def ver_invitacion(dictado_id: str, sesion: SesionActual):
+        dictado = repo.obtener_dictado(dictado_id)
+        if dictado is None:
+            raise HTTPException(404, "Dictado inexistente")
+        return invitacion(dictado, sesion)
+
+    @app.post("/dictados/{dictado_id}/invitacion")
+    def reenviar_invitacion(dictado_id: str, sesion: SesionActual):
+        dictado = repo.obtener_dictado(dictado_id)
+        if dictado is None:
+            raise HTTPException(404, "Dictado inexistente")
+        if not dictado.convocados:
+            raise HTTPException(400, "El dictado no tiene convocados: no hay a quién invitar.")
+        enviar_invitacion(dictado, sesion)
+        return invitacion(dictado, sesion)
 
     @app.get("/dictados/{dictado_id}/asistencias")
     def asistencias(dictado_id: str):
@@ -214,7 +274,8 @@ def crear_router(
             raise HTTPException(404, "Dictado inexistente")
         tema = repo.obtener_tema(dictado.tema_id)
         personas = [(f.legajo, f.nombre_completo) for f in esperados(dictado, sesion)]
-        return planilla_imprimible(tema.nombre if tema else dictado.tema_id, dictado.fecha, personas)
+        return planilla_imprimible(tema.nombre if tema else dictado.tema_id, dictado.fecha, personas,
+                                   dictado.horario)
 
     @app.get("/planillas-escaneadas/ia-externa")
     def ia_externa(nombre: str):
@@ -310,7 +371,9 @@ def crear_app(
     ruta_base: str = "datos/modulos.sqlite3",
     padron: PadronPersonal | None = None,
     lector: LectorPlanillas | None = None,
+    correo_de: CorreoDe | None = None,
+    enviar_correo: EnviarCorreo | None = enviar_correo_interno,
 ) -> FastAPI:
     app = FastAPI(title="Capacitaciones")
-    app.include_router(crear_router(configuracion, entorno, ruta_base, padron, lector))
+    app.include_router(crear_router(configuracion, entorno, ruta_base, padron, lector, correo_de, enviar_correo))
     return app
