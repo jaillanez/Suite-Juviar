@@ -11,7 +11,7 @@ queda **en rojo** («Alerta») en la lista.
 | 3 | Facturas apócrifas | Listado completo de ARCA, cruzado por CUIT. Alerta si figura. |
 | 4 | Autorización de la factura (CAE / CAEA / CAI) | Servicio web `wscdc` (`ComprobanteConstatar`). Alerta si ARCA no la aprueba. Las facturas de **controlador fiscal no se controlan** (se puede cambiar en Parámetros; si se apaga la excepción queda pendiente de control a mano). |
 | 5 | Agentes de retención (RG 18) | Listado completo de ARCA. Es informativo: nunca da alerta. |
-| 6 | Actividad del proveedor (uva) | Sólo en facturas marcadas «de uva». Las actividades de la constancia de inscripción (padrón A5) tienen que estar entre los códigos admitidos que se cargan en Parámetros; si ninguna está, alerta. Sin códigos cargados queda «Falta configurar». |
+| 6 | Actividad del proveedor (uva y mosto) | Sólo en facturas marcadas «Uva» o «Mosto»; en las demás, «No corresponde». Alguna actividad de la constancia de inscripción (padrón A5) tiene que estar en la lista de ese tipo (Parámetros); si ninguna está, alerta. El detalle y la fuente dicen contra qué lista se controló. El código se compara sin el cero de adelante: ARCA manda `12110` y la lista dice `012110`. |
 
 Estados: bien, alerta, pendiente, no corresponde, falta configurar (sin certificado o sin
 CUIT de la empresa) y no se pudo consultar (ARCA no respondió: volver a correr). En los
@@ -116,7 +116,14 @@ viene vacío o no se puede bajar, se conserva el anterior.
 
 ## Parámetros (requiere `parametros.gestionar`)
 
-- Controles activos (1 a 5) y la excepción de controlador fiscal.
+- Controles activos (1 a 6) y la excepción de controlador fiscal.
+- Códigos de actividad de ARCA admitidos en el control 6, una lista por tipo de factura (pedido de ENAV):
+  - **Uva** (`actividades_uva`): 012110 (cultivo de vid para vinificar) y 012121 (cultivo de uva de mesa).
+  - **Mosto** (`actividades_mosto`): 012110, 012121, 110211 (elaboración de mosto) y 103020 (elaboración de
+    jugos naturales y sus concentrados).
+
+  Hasta 30 códigos de hasta 10 números por lista. Una lista vacía (o que todavía no existía en los parámetros
+  guardados) usa esos códigos.
 - Ambiente: homologación o producción (cada ambiente tiene su propio certificado).
 - CUIT del representante (20172238832) y CUIT de ENAV y de JUVIAR (a cargar).
 - Direcciones de los listados (sólo sitios `afip.gob.ar`, `afip.gov.ar` o `arca.gob.ar`, con https) y enlaces del control impositivo.
@@ -158,7 +165,10 @@ Administración y Compras) y `parametros.gestionar` para Parámetros.
   texto se lee como foto. El PDF (hasta 10 MB) queda guardado con la factura («Ver la factura (PDF)»).
 - **Cámara de la compu**: «Usar la cámara» abre la cámara conectada (o la del celular) y lee el QR solo; para una
   factura sin QR está «Sacar foto así».
-- **Factura de uva**: casilla al cargarla (celular, PDF o a mano) y en la ficha de Gestión; al cambiarla se
-  vuelven a correr los controles.
+- **Factura de uva o de mosto**: elección «Uva / Mosto / Ninguna» al cargarla (celular, PDF o a mano) y en la
+  ficha de Gestión; al cambiarla se vuelven a correr los controles. En la API es `tipo_actividad`
+  (`ninguna`, `uva` o `mosto`) en el alta y en `POST .../facturas/{id}/tipo` (y `.../celular/facturas/{id}/tipo`).
+  Se sigue aceptando `es_uva` (y los endpoints `.../uva`) para los clientes de antes; las facturas guardadas
+  con `es_uva` quedan como uva.
 - **Constancias**: cada control tiene su PDF y además «Bajar todas las constancias» arma un .zip con los PDF de
   los controles y la factura.

@@ -124,7 +124,9 @@ def test_actividad_solo_en_facturas_de_uva_y_contra_los_codigos_de_parametros():
     comun = s.correr(alta(s).id, "administracion")
     assert estados(comun)[6] == "no_aplica"
     uva = s.correr(alta(s, numero=2, es_uva=True).id, "administracion")
-    assert estados(uva)[6] == "sin_configurar"
+    assert uva.tipo_actividad == "uva"
+    # Sin códigos cargados van los de siempre, que no incluyen el del proveedor de la prueba.
+    assert estados(uva)[6] == "alerta"
     parametros(s, actividades_uva=[UVA, "11212", "11213"])
     conector.llamadas.clear()
     uva = s.correr(uva.id, "administracion")
@@ -243,3 +245,76 @@ def test_todas_las_constancias_y_la_factura_en_un_zip():
     nombres = zipfile.ZipFile(io.BytesIO(r.content)).namelist()
     assert f"{PROVEEDOR}_1_18-11-2026.pdf" in nombres and f"{PROVEEDOR}_2_18-11-2026.pdf" in nombres
     assert any(n.startswith("factura_") and n.endswith(".pdf") for n in nombres)
+
+
+# --- Facturas de uva y de mosto, cada una con su lista (control 6) --------------------------
+
+# ARCA manda el código como número: sin el cero de adelante de la lista de Parámetros.
+CULTIVO_VID, MOSTO = "12110", "110211"
+BODEGA = Constancia(True, "Bodega SA", "ACTIVO", ("IVA",), actividades=((MOSTO, "ELABORACION DE MOSTO"),))
+VID = Constancia(True, "Finca SA", "ACTIVO", ("IVA",), actividades=((CULTIVO_VID, "CULTIVO DE VID PARA VINIFICAR"),))
+
+
+def test_mosto_y_uva_con_listas_distintas_y_los_codigos_de_siempre():
+    s, _ = con_reproweb(constancia=BODEGA)
+    p = s.parametros()
+    assert p.actividades_uva == ("012110", "012121")
+    assert p.actividades_mosto == ("012110", "012121", "110211", "103020")
+    mosto = s.correr(alta(s, tipo_actividad="mosto").id, "administracion")
+    r = mosto.resultado(Control.ACTIVIDAD)
+    assert mosto.tipo_actividad == "mosto" and not mosto.es_uva
+    assert r.estado is Estado.OK and "mosto" in r.detalle and "lista de mosto" in r.fuente
+    # El mismo proveedor en una factura de uva: elaborar mosto no está en la lista de uva.
+    uva = s.marcar_tipo(mosto.id, "uva", "administracion")
+    r = uva.resultado(Control.ACTIVIDAD)
+    assert uva.es_uva and r.estado is Estado.ALERTA and "lista de uva" in r.fuente and "012110" in r.detalle
+    assert estados(s.marcar_tipo(uva.id, "ninguna", "administracion"))[6] == "no_aplica"
+
+
+def test_el_cero_de_adelante_no_cambia_el_codigo():
+    assert evaluar_actividad(VID, ("012110",), "uva")[0] is Estado.OK
+    assert evaluar_actividad(VID, ("012110",), "mosto")[1].startswith("Factura de mosto")
+
+
+def test_api_acepta_el_tipo_y_sigue_aceptando_es_uva():
+    s, _ = con_reproweb(constancia=VID)
+    c = cliente("ADMINISTRACION", s)
+    factura = s.correr(alta(s).id, "administracion")
+    r = c.post(f"/controles-arca/facturas/{factura.id}/tipo", json={"tipo_actividad": "mosto"})
+    assert r.status_code == 200 and r.json()["tipo_actividad"] == "mosto" and r.json()["es_uva"] is False
+    assert {x["numero"]: x["estado"] for x in r.json()["controles"]}[6] == "ok"
+    r = c.post(f"/controles-arca/facturas/{factura.id}/uva", json={"es_uva": True})
+    assert r.json()["tipo_actividad"] == "uva" and r.json()["tipo_actividad_nombre"] == "Uva"
+    assert c.post(f"/controles-arca/facturas/{factura.id}/tipo", json={"tipo_actividad": "vino"}).status_code == 422
+    assert c.post(f"/controles-arca/facturas/{factura.id}/tipo", json={}).status_code == 422
+
+
+def test_parametros_de_mosto_y_listas_vacias():
+    with pytest.raises(ValueError, match="códigos de actividad"):
+        Parametros(actividades_mosto=("mosto",))
+    assert Parametros(actividades_uva=(), actividades_mosto=()).actividades_uva == ("012110", "012121")
+    s, _ = con_reproweb()
+    parametros(s, actividades_uva=[], actividades_mosto=["110211"])
+    assert s.vista_parametros()["actividades_mosto"] == ["110211"]
+    assert s.vista_parametros()["actividades_uva"] == ["012110", "012121"]
+
+
+def test_guardados_antes_del_mosto():
+    # Parámetros de antes: sin la lista de mosto y con la de uva vacía.
+    viejos = Parametros().__getstate__()[:12]
+    viejos[10] = ()
+    leidos = object.__new__(Parametros)
+    leidos.__setstate__(viejos)
+    assert leidos.actividades_uva == ("012110", "012121")
+    assert leidos.actividades_mosto == ("012110", "012121", "110211", "103020")
+    # Facturas de antes: sin tipo, con «es_uva».
+    s, _ = con_reproweb()
+    factura = alta(s, es_uva=True)
+    vieja = factura.__getstate__()[:-1]
+    leida = object.__new__(type(factura))
+    leida.__setstate__(vieja)
+    assert leida.tipo_actividad == "uva" and leida.es_uva
+    comun = alta(s, numero=9).__getstate__()[:-1]
+    leida.__setstate__(comun)
+    assert leida.tipo_actividad == "ninguna" and not leida.es_uva
+    assert pickle.loads(pickle.dumps(factura)).tipo_actividad == "uva"

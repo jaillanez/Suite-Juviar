@@ -24,6 +24,8 @@ from ..domain.modelos import ErrorARCA
 
 Importe = Annotated[float, Field(gt=0, lt=1e12, allow_inf_nan=False)]
 Cuit = Annotated[str, Field(max_length=13)]
+# Tipo de la factura para el control 6 (actividad del proveedor). Sin mandarlo, vale ``es_uva``.
+TipoActividad = Literal["ninguna", "uva", "mosto"]
 
 
 class FacturaEntrada(BaseModel):
@@ -40,6 +42,7 @@ class FacturaEntrada(BaseModel):
     autorizacion: Literal["CAE", "CAEA", "CAI", "CF"]
     codigo_autorizacion: str = Field(default="", max_length=20)
     es_uva: bool = False
+    tipo_actividad: TipoActividad | None = None
 
 
 # La foto llega ya comprimida por el navegador (~1,5 MB; el servidor acepta hasta 2 MB) o es la
@@ -52,10 +55,21 @@ class FacturaQREntrada(BaseModel):
     foto_base64: FotoBase64
     empresa: CodigoEmpresa | None = None
     es_uva: bool = False
+    tipo_actividad: TipoActividad | None = None
 
 
-class UvaEntrada(BaseModel):
-    es_uva: bool
+class TipoEntrada(BaseModel):
+    """Uva, mosto o ninguna. Los clientes de antes mandan sólo ``es_uva``."""
+
+    tipo_actividad: TipoActividad | None = None
+    es_uva: bool | None = None
+
+    def tipo(self) -> str:
+        if self.tipo_actividad is not None:
+            return self.tipo_actividad
+        if self.es_uva is None:
+            raise HTTPException(422, "Elegí si la factura es de uva, de mosto o ninguna.")
+        return "uva" if self.es_uva else "ninguna"
 
 
 class FotoEntrada(BaseModel):
@@ -65,6 +79,8 @@ class FotoEntrada(BaseModel):
     # «solo_qr»: buscar sólo el QR (antes de pedir permiso para mandar la foto a la IA externa);
     # «solo_texto»: sólo leer el texto (el QR ya se buscó).
     modo: Literal["todo", "solo_qr", "solo_texto"] = "todo"
+    # Si el servidor encuentra el QR y da de alta la factura, con qué tipo (control 6).
+    tipo_actividad: TipoActividad | None = None
 
 
 class FacturaConfirmadaEntrada(BaseModel):
@@ -95,6 +111,7 @@ class ParametrosEntrada(BaseModel):
     url_rg18: str = Field(max_length=300)
     enlaces_impositivo: list[Annotated[str, Field(max_length=300)]] = Field(min_length=1, max_length=6)
     actividades_uva: list[Annotated[str, Field(pattern=r"^\s*\d{1,10}\s*$")]] = Field(default=[], max_length=30)
+    actividades_mosto: list[Annotated[str, Field(pattern=r"^\s*\d{1,10}\s*$")]] = Field(default=[], max_length=30)
     reproweb_automatico: bool = True
 
 
@@ -202,9 +219,12 @@ def crear_router(servicio: GestionarControles, entorno: str = "prueba") -> APIRo
                         headers={"Content-Disposition": f'attachment; filename="{nombre}"',
                                  "X-Content-Type-Options": "nosniff"})
 
+    # «/uva» queda por compatibilidad: las dos aceptan ``tipo_actividad`` o ``es_uva``.
+    @app.post("/facturas/{factura_id}/tipo", dependencies=operar)
     @app.post("/facturas/{factura_id}/uva", dependencies=operar)
-    def uva(factura_id: str, entrada: UvaEntrada, sesion: SesionActual):
-        return hacer(lambda: servicio.vista(servicio.marcar_uva(factura_id, entrada.es_uva, sesion.actor)))
+    def tipo(factura_id: str, entrada: TipoEntrada, sesion: SesionActual):
+        elegido = entrada.tipo()
+        return hacer(lambda: servicio.vista(servicio.marcar_tipo(factura_id, elegido, sesion.actor)))
 
     @app.get("/facturas/{factura_id}/foto", dependencies=operar)
     def foto(factura_id: str):
@@ -229,13 +249,14 @@ def crear_router(servicio: GestionarControles, entorno: str = "prueba") -> APIRo
     def desde_qr(entrada: FacturaQREntrada, sesion: SesionActual):
         foto = _foto(entrada.foto_base64)
         return _para(sesion, hacer(lambda: servicio.cargar_desde_qr(
-            entrada.qr, foto, entrada.empresa, sesion.actor, _limite(sesion), entrada.es_uva)))
+            entrada.qr, foto, entrada.empresa, sesion.actor, _limite(sesion), entrada.es_uva,
+            entrada.tipo_actividad)))
 
     @app.post("/celular/leer", dependencies=celular)
     def leer(entrada: FotoEntrada, sesion: SesionActual):
         foto = _foto(entrada.foto_base64)
         return _para(sesion, hacer(lambda: servicio.leer_foto(
-            foto, sesion.actor, entrada.empresa, entrada.modo, _limite(sesion))))
+            foto, sesion.actor, entrada.empresa, entrada.modo, _limite(sesion), entrada.tipo_actividad)))
 
     @app.post("/celular/confirmar", dependencies=celular)
     def confirmar(entrada: FacturaConfirmadaEntrada, sesion: SesionActual):
@@ -254,11 +275,13 @@ def crear_router(servicio: GestionarControles, entorno: str = "prueba") -> APIRo
     def ficha_celular(factura_id: str, sesion: SesionActual):
         return servicio.vista(_propia(factura_id, sesion))
 
+    @app.post("/celular/facturas/{factura_id}/tipo", dependencies=celular)
     @app.post("/celular/facturas/{factura_id}/uva", dependencies=celular)
-    def uva_celular(factura_id: str, entrada: UvaEntrada, sesion: SesionActual):
+    def tipo_celular(factura_id: str, entrada: TipoEntrada, sesion: SesionActual):
+        elegido = entrada.tipo()
         factura = _propia(factura_id, sesion)
         return _para(sesion, {"estado": "listo", "ya_cargada": True, "factura": hacer(
-            lambda: servicio.vista(servicio.marcar_uva(factura.id, entrada.es_uva, sesion.actor)))})
+            lambda: servicio.vista(servicio.marcar_tipo(factura.id, elegido, sesion.actor)))})
 
     @app.get("/celular/facturas/{factura_id}/foto", dependencies=celular)
     def foto_celular(factura_id: str, sesion: SesionActual):
