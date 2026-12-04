@@ -60,12 +60,45 @@ def tipo_de_archivo(contenido: bytes) -> str:
     raise ValueError("El archivo tiene que ser una foto (JPG, PNG o WEBP) o un PDF.")
 
 
+FOTOS_IMAGEN = ("image/jpeg", "image/png", "image/webp")
+
+
+def tipo_de_foto(contenido: bytes) -> str:
+    """Sólo fotos (JPG, PNG o WEBP) de hasta 10 MB."""
+    tipo = tipo_de_archivo(contenido)
+    if tipo not in FOTOS_IMAGEN:
+        raise ValueError("Tiene que ser una foto (JPG, PNG o WEBP).")
+    return tipo
+
+
 # El grupo es uno solo; lo que importa es en qué bodega está cada equipo.
 BODEGAS = {"chimbas": "Chimbas", "media-agua": "Media Agua", "lavalle": "Lavalle"}
 # A qué empresa del grupo se imputa la factura de una reparación.
 EMPRESAS = EMPRESAS_DEL_GRUPO
 # Qué tan grave es que el equipo se pare: ordena los avisos de mantenimiento.
 IMPORTANCIAS = ("alta", "media", "baja")
+# Contador de uso del equipo: qué mide, cómo se llama el aparato y la unidad corta.
+MEDIDORES = {"horas": ("horómetro", "h"), "ciclos": ("contador de ciclos", "ciclos"),
+             "km": ("cuentakilómetros", "km")}
+LECTURA_MAXIMA = 1e10  # un contador de ciclos puede pasar los mil millones
+
+
+def nombre_medidor(medidor: str) -> str:
+    return MEDIDORES.get(medidor, MEDIDORES["horas"])[0]
+
+
+def unidad_medidor(medidor: str) -> str:
+    return MEDIDORES.get(medidor, MEDIDORES["horas"])[1]
+
+
+def texto_numero(valor: float) -> str:
+    """1250000 → «1.250.000»; 12,5 → «12,5»."""
+    texto = f"{valor:,.1f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return texto.removesuffix(",0")
+
+
+def texto_lectura(valor: float, medidor: str) -> str:
+    return f"{texto_numero(valor)} {unidad_medidor(medidor)}"
 
 
 def estado_guardado(self) -> list[object]:
@@ -150,33 +183,46 @@ class Activo:
     valor: float | None = None
     datos_tecnicos: str = ""
     importancia: str = ""  # alta | media | baja | "" (sin cargar)
-    usa_horometro: bool = False
-    horas_actuales: float | None = None
+    usa_horometro: bool = False  # tiene contador de uso (horómetro, ciclos o km)
+    horas_actuales: float | None = None  # lo que marca el contador, en la unidad de `medidor`
+    # Al final: los equipos guardados antes cuentan horas.
+    medidor: str = "horas"  # horas | ciclos | km
 
     __getstate__ = estado_guardado
     __setstate__ = leer_estado_guardado
 
     def __post_init__(self) -> None:
         _obligatorio("El código", self.codigo)
+        if self.medidor not in MEDIDORES:
+            raise ValueError("El contador de uso tiene que ser de horas, ciclos o km.")
         _obligatorio("La descripción", self.descripcion)
         _obligatorio("El sector", self.sector_id)
         if self.importancia and self.importancia not in IMPORTANCIAS:
             raise ValueError("La importancia tiene que ser alta, media o baja.")
         if self.valor is not None and not 0 <= self.valor < 1e12:
             raise ValueError("El valor del equipo no puede ser negativo.")
-        if self.horas_actuales is not None and not 0 <= self.horas_actuales < 1e7:
-            raise ValueError("Las horas del horómetro no pueden ser negativas.")
+        if self.horas_actuales is not None and not 0 <= self.horas_actuales < LECTURA_MAXIMA:
+            raise ValueError("Lo que marca el contador no puede ser negativo.")
+
+    @property
+    def nombre_medidor(self) -> str:
+        return nombre_medidor(self.medidor)
+
+    @property
+    def unidad(self) -> str:
+        return unidad_medidor(self.medidor)
 
 
 @dataclass(frozen=True, slots=True)
 class LecturaHorometro:
-    """Cada vez que se anotan las horas de uso de un equipo con horómetro."""
+    """Cada vez que se anota lo que marca el contador de uso (horas, ciclos o km) de un equipo."""
 
     codigo: str
-    horas: float
+    horas: float  # el valor leído, en la unidad de `medidor`
     fecha: datetime
     actor: str
-    origen: str = "ficha"  # ficha | mantenimiento
+    origen: str = "ficha"  # ficha | mantenimiento | celular | whatsapp
+    medidor: str = "horas"  # al final: las lecturas guardadas antes son de horómetro
 
     __getstate__ = estado_guardado
     __setstate__ = leer_estado_guardado

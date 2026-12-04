@@ -44,6 +44,7 @@ class PreventivoSQLite:
         self.hechos = MapaSQLite(base, "activos.preventivo_hechos")
         self.parametros = MapaSQLite(base, "activos.preventivo_parametros")
         self.envios = MapaSQLite(base, "activos.preventivo_envios")
+        self.fotos = MapaSQLite(base, "activos.preventivo_fotos")  # fotos de los trabajos hechos, por id
 
 
 class CostosSQLite:
