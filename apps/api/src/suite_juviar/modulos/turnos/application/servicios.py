@@ -63,6 +63,42 @@ class ConciliarTurnos:
         ))
         return nueva
 
+    def cronograma_del_dia(self, legajo: str, fecha: date) -> Cronograma | None:
+        return next((x for x in self._cronogramas_activos()
+                     if x.legajo == legajo and x.fecha == fecha), None)
+
+    def aplicar_turno(self, legajo: str, sector: str, fecha: date, desde: time, hasta: time,
+                      autor: str) -> tuple[Cronograma, str]:
+        """Deja vigente ese horario en el cronograma, sin reescribir lo anterior.
+
+        Día abierto: nueva versión (o el día cargado, si no tenía plan). Día cerrado: cambio
+        tardío, que queda en el reporte por sector como cualquier regularización tardía.
+        """
+        if hasta <= desde:
+            raise ValueError("El fin del turno debe ser posterior al inicio.")
+        anterior = self.cronograma_del_dia(legajo, fecha)
+        ahora = self._ahora()
+        if anterior is None:
+            if fecha < ahora.date():
+                return self._registrar_dia(legajo, sector, fecha, desde, hasta, autor, ahora, True), (
+                    "Día cerrado sin plan: se cargó como regularización tardía.")
+            return self.cargar_cronograma(legajo, sector, fecha, desde, hasta, autor), (
+                "No había plan ese día: se cargó el turno nuevo.")
+        if fecha < ahora.date():
+            return self.registrar_cambio_tardio(str(anterior.id), desde, hasta, autor, ahora), (
+                "Día cerrado: quedó como cambio tardío en el cronograma.")
+        nueva = Cronograma(uuid4(), legajo, anterior.sector, fecha, desde, hasta, autor, ahora, anterior.id)
+        self.cronogramas.append(nueva)
+        self.cambios.append(CambioCronograma(
+            uuid4(), nueva.id, legajo, anterior.sector, fecha, anterior.desde, anterior.hasta,
+            desde, hasta, autor, ahora, False))
+        return nueva, "Cronograma actualizado con una versión nueva."
+
+    def _registrar_dia(self, legajo, sector, fecha, desde, hasta, autor, ahora, tardio) -> Cronograma:
+        fila = Cronograma(uuid4(), legajo, sector, fecha, desde, hasta, autor, ahora, None, tardio)
+        self.cronogramas.append(fila)
+        return fila
+
     def listar_cronogramas(self, *, sector: str | None = None, desde: date | None = None,
                            hasta: date | None = None) -> list[Cronograma]:
         return [plan for plan in self._cronogramas_activos()

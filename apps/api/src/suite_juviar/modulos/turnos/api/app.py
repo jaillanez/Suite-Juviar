@@ -10,8 +10,10 @@ from pydantic import BaseModel, Field
 
 from suite_juviar.plataforma.identidad.api.dependencias import SesionActual, exigir_permiso
 
+from ..application.novedades import GestionarNovedades
 from ..application.servicios import ConciliarTurnos
 from ..domain.entidades import EstadoImputacion, FuenteSimuladaEnProduccion
+from .novedades import crear_router_novedades
 
 
 class CronogramaEntrada(BaseModel):
@@ -52,7 +54,8 @@ def tabla_de_errores() -> list[tuple[type[BaseException], int]]:
     return [(FuenteSimuladaEnProduccion, 503)]
 
 
-def crear_router(servicio: ConciliarTurnos, entorno: str = "prueba") -> APIRouter:
+def crear_router(servicio: ConciliarTurnos, entorno: str = "prueba",
+                 novedades: GestionarNovedades | None = None) -> APIRouter:
     if entorno.lower() == "produccion" and servicio.simulada:
         raise FuenteSimuladaEnProduccion("Turnos no arranca en producción con fichadas simuladas.")
     app = APIRouter()
@@ -164,10 +167,13 @@ def crear_router(servicio: ConciliarTurnos, entorno: str = "prueba") -> APIRoute
     def reporte_tardias(desde: date, hasta: date):
         return servicio.reporte_tardias(desde, hasta)
 
+    if novedades is not None:
+        app.include_router(crear_router_novedades(novedades))
     return app
 
 
-def crear_app(servicio: ConciliarTurnos, entorno: str = "prueba") -> FastAPI:
+def crear_app(servicio: ConciliarTurnos, entorno: str = "prueba",
+              novedades: GestionarNovedades | None = None) -> FastAPI:
     app = FastAPI(title="Conciliación de turnos")
-    app.include_router(crear_router(servicio, entorno))
+    app.include_router(crear_router(servicio, entorno, novedades))
     return app
