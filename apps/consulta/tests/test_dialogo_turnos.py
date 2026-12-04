@@ -9,6 +9,7 @@ from consulta_publica.bot.dialogo import (
     OFERTA_ORGANICA,
     OFERTA_SEDE,
     OFERTA_VARIEDAD,
+    OFERTA_VINEDO,
     SIN_PERMISO_INFORMES,
     Cuenta,
     Estado,
@@ -49,8 +50,8 @@ class TurnosFalsos:
     def variedades(self, clientecuit):
         return self.lista_variedades
 
-    def ofrecer(self, pedido, clientecuit, codigo, sede, variedad, kg, organica):
-        self.enviadas.append((pedido, clientecuit, codigo, sede, variedad, kg, organica))
+    def ofrecer(self, pedido, clientecuit, codigo, sede, variedad, kg, organica, vinedo=None):
+        self.enviadas.append((pedido, clientecuit, codigo, sede, variedad, kg, organica, vinedo))
         if self.rechazo:
             raise OfertaRechazada(self.rechazo)
         return OfertaVigente(len(self.enviadas), sede, clientecuit, codigo, variedad, kg, "pendiente")
@@ -120,14 +121,15 @@ def test_una_sesion_del_pedido_por_dia_vuelve_al_menu():
     assert respuesta.estado.paso == MENU
 
 
-# --- Cuenta y bodega ----------------------------------------------------------------
+# --- Cuenta y viñedo (la planta la elige la bodega, infra/052) -------------------------
 
 
-def test_ofrecer_con_la_cuenta_del_menu_va_directo_a_la_bodega():
+def test_ofrecer_con_la_cuenta_del_menu_va_directo_al_vinedo():
     respuesta = r("4")
-    assert respuesta.estado.paso == OFERTA_SEDE and respuesta.estado.cuenta == "20-1"
-    assert respuesta.opciones == ["Chimbas", "Lavalle", "Media Agua"]
+    assert respuesta.estado.paso == OFERTA_VINEDO and respuesta.estado.cuenta == "20-1"
+    assert respuesta.opciones == ["No sé el número"]
     assert "QUIROGA JUAN CARLOS (G03436)" in respuesta.texto and "toda la temporada" in respuesta.texto
+    assert "número de viñedo" in respuesta.texto and "bodega vas a entregar" not in respuesta.texto
 
 
 def test_varias_cuentas_que_no_pueden_ofrecer_desde_el_menu_pregunta_cual():
@@ -137,30 +139,49 @@ def test_varias_cuentas_que_no_pueden_ofrecer_desde_el_menu_pregunta_cual():
     assert respuesta.estado.paso == OFERTA_CUENTA
     assert respuesta.opciones == ["FINCA LOS ALAMOS SA (F001)", "VIÑAS DEL SUR (F002)"]
     elegida = r("2", estado=respuesta.estado, cuentas=cuentas)
-    assert elegida.estado.paso == OFERTA_SEDE and elegida.estado.cuenta == "30-8"
+    assert elegida.estado.paso == OFERTA_VINEDO and elegida.estado.cuenta == "30-8"
 
 
 def test_una_sola_cuenta_habilitada_se_usa_sin_preguntar():
     respuesta = r("ofrecer uva", cuentas=(SOLO_INFORMES, FINCA))
-    assert respuesta.estado.paso == OFERTA_SEDE and respuesta.estado.cuenta == "30-7"
+    assert respuesta.estado.paso == OFERTA_VINEDO and respuesta.estado.cuenta == "30-7"
 
 
-@pytest.mark.parametrize(("texto", "sede"), [("2", "lavalle"), ("media agua", "media-agua")])
-def test_elegir_bodega_por_numero_o_nombre(texto, sede):
-    respuesta = r(texto, estado=en_paso(OFERTA_SEDE))
-    assert respuesta.estado.paso == OFERTA_VARIEDAD and respuesta.estado.turno.sede == sede
+class TurnosConCenso(TurnosFalsos):
+    def vinedos(self, clientecuit):
+        return [("A123", 120_000), ("4567", 30_000)]
 
 
-def test_bodega_que_no_existe():
-    respuesta = r("san martin", estado=en_paso(OFERTA_SEDE))
-    assert respuesta.estado.paso == OFERTA_SEDE and "No entendí la bodega" in respuesta.texto
+def test_elige_el_vinedo_del_censo():
+    turnos = TurnosConCenso()
+    respuesta = r("4", turnos=turnos)
+    assert respuesta.opciones == ["Viñedo A123 (hasta 120.000 kg)", "Viñedo 4567 (hasta 30.000 kg)", "No sé el número"]
+    elegido = r("2", estado=respuesta.estado, turnos=turnos)
+    assert elegido.estado.paso == OFERTA_VARIEDAD and elegido.estado.turno.vinedo == "4567"
+    assert elegido.estado.turno.sede is None
+
+
+@pytest.mark.parametrize(("texto", "vinedo"), [("a-0123", "A0123"), ("00-123", "123"), ("N.º 98.765", "N98765"), ("No sé el número", None)])
+def test_vinedo_escrito_o_sin_saber(texto, vinedo):
+    respuesta = r(texto, estado=en_paso(OFERTA_VINEDO), turnos=TurnosConCenso())
+    assert respuesta.estado.paso == OFERTA_VARIEDAD and respuesta.estado.turno.vinedo == vinedo
+
+
+def test_vinedo_que_no_se_entiende():
+    respuesta = r("el de arriba", estado=en_paso(OFERTA_VINEDO))
+    assert respuesta.estado.paso == OFERTA_VINEDO and "No entendí el número de viñedo" in respuesta.texto
+
+
+def test_una_sesion_de_antes_que_elegia_bodega_pasa_al_vinedo():
+    respuesta = r("Chimbas", estado=en_paso(OFERTA_SEDE, pedido="p-viejo"))
+    assert respuesta.estado.paso == OFERTA_VINEDO and respuesta.estado.turno.pedido == "p-viejo"
 
 
 # --- Variedades y kilos ----------------------------------------------------------------
 
 
 def test_muestra_las_variedades_que_entrego_y_deja_escribir_otra():
-    respuesta = r("1", estado=en_paso(OFERTA_SEDE))
+    respuesta = r("1", estado=en_paso(OFERTA_VINEDO))
     assert respuesta.opciones == ["Cereza", "Malbec", "Pedro Gimenez"]
     assert "escribí el nombre" in respuesta.texto
     escrita = r("torrontés riojano", estado=respuesta.estado)
@@ -208,7 +229,7 @@ def test_listo_sin_ninguna_variedad_vuelve_a_preguntar():
 
 def test_con_certificado_pregunta_si_es_organica_antes_de_las_variedades():
     turnos = TurnosFalsos(organico=True)
-    respuesta = r("1", estado=en_paso(OFERTA_SEDE), turnos=turnos)
+    respuesta = r("1", estado=en_paso(OFERTA_VINEDO), turnos=turnos)
     assert respuesta.estado.paso == OFERTA_ORGANICA
     si = r("1", estado=respuesta.estado, turnos=turnos)
     assert si.estado.paso == OFERTA_VARIEDAD and si.estado.turno.organica is True
@@ -230,19 +251,25 @@ def test_interpretar_kilos():
 
 
 def _listo(**extra):
-    datos = {"pedido": "p-1", "sede": "lavalle", "lineas": (("Cereza", 80_000), ("Malbec", 40_000))}
+    datos = {"pedido": "p-1", "vinedo": "A123", "lineas": (("Cereza", 80_000), ("Malbec", 40_000))}
     return en_paso(OFERTA_CONFIRMAR, **{**datos, **extra})
 
 
 def test_confirmar_envia_cada_variedad_con_el_mismo_pedido():
     turnos = TurnosFalsos()
     respuesta = r("1", estado=_listo(), turnos=turnos)
+    # Sin planta: la elige la bodega. Con el viñedo del censo.
     assert turnos.enviadas == [
-        ("p-1", "20-1", "G03436", "lavalle", "Cereza", 80_000, False),
-        ("p-1", "20-1", "G03436", "lavalle", "Malbec", 40_000, False),
+        ("p-1", "20-1", "G03436", None, "Cereza", 80_000, False, "A123"),
+        ("p-1", "20-1", "G03436", None, "Malbec", 40_000, False, "A123"),
     ]
     assert respuesta.estado.paso == MENU
-    assert "120.000 kg para Lavalle" in respuesta.texto and "te va a avisar" in respuesta.texto
+    assert "oferta de 120.000 kg quedó enviada" in respuesta.texto and "elige la planta" in respuesta.texto
+
+
+def test_el_resumen_muestra_el_vinedo_y_no_la_bodega():
+    respuesta = r("listo", estado=en_paso(OFERTA_VARIEDAD, vinedo="A123", lineas=(("Cereza", 80_000),)))
+    assert "Viñedo: A123" in respuesta.texto and "Bodega:" not in respuesta.texto
 
 
 def test_cancelar_no_envia():
@@ -268,7 +295,7 @@ def test_motivo_en_palabras():
 
 
 def test_estado_del_borrador_ida_y_vuelta():
-    borrador = Borrador("p-9", "chimbas", (("Cereza", 80_000),), "Malbec", ("Malbec",), True)
+    borrador = Borrador("p-9", None, (("Cereza", 80_000),), "Malbec", ("Malbec",), True, "A123", ("A123",))
     assert Borrador.desde_dict(borrador.a_dict()) == borrador
     assert Borrador.desde_dict(None) is None
     # El borrador del pedido por día que haya quedado guardado se descarta.
@@ -309,3 +336,90 @@ def test_paso_de_cuenta_sin_cuentas_habilitadas_no_rompe():
     respuesta = responder("1", [cuenta], Estado(OFERTA_CUENTA, "20-1"), date(2026, 10, 29),
                           puede_ver_informes=True, puede_pedir_turnos=False)
     assert respuesta.texto
+
+
+# --- Número de orden (infra/052) -----------------------------------------------------------
+
+from datetime import datetime  # noqa: E402
+
+from consulta_publica.bot.dialogo import NUMERO_CAMIONES, NUMERO_TURNO  # noqa: E402
+from consulta_publica.bot.turnos import ZONA, NumeroOrden, TurnoParaNumero  # noqa: E402
+
+VENCE = datetime(2026, 11, 17, 8, 30, tzinfo=ZONA)
+
+
+class TurnosConNumero(TurnosFalsos):
+    def __init__(self, para_numero=(), numeros=(), rechazo_numero=None, **kw):
+        super().__init__(**kw)
+        self.para_numero = list(para_numero)
+        self.lista_numeros = list(numeros)
+        self.rechazo_numero = rechazo_numero
+        self.pedidos = []
+
+    def turnos_para_numero(self, clientecuits):
+        return self.para_numero
+
+    def pedir_numero(self, pedido, clientecuit, turno_id, camiones):
+        self.pedidos.append((pedido, clientecuit, turno_id, camiones))
+        if self.rechazo_numero:
+            raise OfertaRechazada(self.rechazo_numero)
+        return [NumeroOrden("chimbas", 14 + i, clientecuit, HOY, VENCE) for i in range(camiones)]
+
+    def numeros(self, clientecuits):
+        return self.lista_numeros
+
+
+def test_el_menu_ofrece_pedir_numero_si_el_repositorio_lo_tiene():
+    assert r("hola", turnos=TurnosConNumero()).opciones[-2:] == ["Pedir número de orden", "Mis contactos"]
+    assert "Pedir número de orden" not in r("hola").opciones
+
+
+def test_sin_turnos_en_la_ventana_explica_y_vuelve_al_menu():
+    respuesta = r("pedir numero", turnos=TurnosConNumero())
+    assert respuesta.estado.paso == MENU and "no tenés turnos para pedir número" in respuesta.texto
+
+
+def test_un_solo_turno_de_un_camion_da_el_numero_enseguida():
+    turnos = TurnosConNumero([TurnoParaNumero(7, "chimbas", HOY, "20-1", 1, VENCE)])
+    respuesta = r("Pedir número de orden", turnos=turnos)
+    assert len(turnos.pedidos) == 1 and turnos.pedidos[0][1:] == ("20-1", 7, 1)
+    assert respuesta.estado.paso == MENU
+    assert "Tu número de orden en Chimbas es el 14" in respuesta.texto
+    assert "vale hasta mañana a las 08:30" in respuesta.texto
+
+
+def test_elige_turno_y_camiones_y_el_pedido_no_cambia_entre_mensajes():
+    turnos = TurnosConNumero([TurnoParaNumero(7, "chimbas", HOY, "20-1", 1, VENCE),
+                              TurnoParaNumero(9, "lavalle", date(2026, 11, 17), "20-1", 3, VENCE)])
+    lista = r("pedir numero", turnos=turnos)
+    assert lista.estado.paso == NUMERO_TURNO
+    assert lista.opciones == ["Hoy 16/11 — Chimbas (1 camión)", "Mañana 17/11 — Lavalle (3 camiones)"]
+    camiones = r("2", estado=lista.estado, turnos=turnos)
+    assert camiones.estado.paso == NUMERO_CAMIONES and camiones.opciones == ["1", "2", "3"]
+    pedido = camiones.estado.pedido.split(":")[1]
+    listo = r("2", estado=camiones.estado, turnos=turnos)
+    assert turnos.pedidos == [(pedido, "20-1", 9, 2)]
+    assert "Tus números de orden en Lavalle son: 14, 15." in listo.texto
+    assert "para tu turno (Mañana 17/11)" in listo.texto
+
+
+def test_camiones_fuera_de_rango_vuelve_a_preguntar():
+    turnos = TurnosConNumero([TurnoParaNumero(9, "lavalle", HOY, "20-1", 2, VENCE)])
+    estado = Estado(NUMERO_CAMIONES, "20-1", "9:pedido-1", None, ("9",))
+    respuesta = r("5", estado=estado, turnos=turnos)
+    assert respuesta.estado.paso == NUMERO_CAMIONES and turnos.pedidos == []
+
+
+def test_regla_de_la_base_al_pedir_numero():
+    turnos = TurnosConNumero([TurnoParaNumero(7, "chimbas", HOY, "20-1", 1, VENCE)],
+                             rechazo_numero="ese turno no está dentro de la ventana para pedir número")
+    respuesta = r("pedir numero", turnos=turnos)
+    assert "No pude darte el número: Ese turno no está dentro de la ventana" in respuesta.texto
+
+
+def test_mis_turnos_muestra_los_numeros_vigentes():
+    turnos = TurnosConNumero(numeros=[NumeroOrden("chimbas", 14, "20-1", HOY, VENCE)],
+                             ofertas=[OfertaVigente(1, None, "20-1", "G03436", "Cereza", 80_000, "pendiente")])
+    respuesta = r("mis turnos", turnos=turnos)
+    assert "• Cereza, 80.000 kg: esperando" in respuesta.texto
+    assert "• N.º 14 — Chimbas — turno: Hoy 16/11, vale hasta mañana a las 08:30" in respuesta.texto

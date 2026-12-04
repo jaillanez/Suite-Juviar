@@ -53,6 +53,8 @@ class Accion(BaseModel):
     id_cliente: UUID
     momento_cliente: datetime
     motivo: str | None = Field(default=None, max_length=120)
+    # Al llamar: para qué lagar (infra/052). Sin lagar se llama como siempre.
+    lagar: int | None = Field(default=None, ge=1, le=99)
 
 
 class PedidoTurno(BaseModel):

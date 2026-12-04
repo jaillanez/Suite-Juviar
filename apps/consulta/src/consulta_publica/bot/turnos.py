@@ -1,19 +1,22 @@
 """Piezas puras de la oferta de uva y de "Mis turnos" por WhatsApp.
 
-El productor ofrece los kilos de cada variedad para toda la temporada. El bot no
-reserva días: la oferta queda pendiente y la bodega le asigna los días desde Gestión
-(infra/038). Las reglas de verdad (rangos, certificado orgánico, permiso del teléfono)
-viven en la base; acá sólo se arma la conversación.
+El productor ofrece los kilos de cada variedad para toda la temporada, de un viñedo del
+censo. El bot no reserva días ni elige la planta: la oferta queda pendiente y la bodega le
+fija la planta, el destino y los días desde Gestión (infra/038 y 052). Cuando ya tiene el
+turno, pide por acá su número de orden: su lugar en la fila (infra/052). Las reglas de verdad
+(rangos, certificado orgánico, permiso del teléfono, ventana del número) viven en la base;
+acá sólo se arma la conversación.
 """
 from __future__ import annotations
 
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Protocol
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 SEDES: tuple[tuple[str, str], ...] = (
     ("chimbas", "Chimbas"),
@@ -25,6 +28,7 @@ NOMBRE_SEDE = dict(SEDES)
 KG_MIN_OFERTA, KG_MAX_OFERTA = 1_000, 50_000_000
 VARIEDADES_MOSTRADAS = 8
 
+ZONA = ZoneInfo("America/Argentina/San_Juan")
 _DIAS_SEMANA = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
 
 
@@ -38,6 +42,9 @@ class Borrador:
     variedad: str | None = None                # la que se está cargando
     opciones: tuple[str, ...] = ()             # variedades mostradas, en orden
     organica: bool | None = None
+    # Fase 3 (infra/052): el viñedo del censo y los viñedos mostrados, en orden.
+    vinedo: str | None = None
+    vinedos: tuple[str, ...] = ()
 
     def a_dict(self) -> dict:
         return {
@@ -47,6 +54,8 @@ class Borrador:
             "variedad": self.variedad,
             "opciones": list(self.opciones),
             "organica": self.organica,
+            "vinedo": self.vinedo,
+            "vinedos": list(self.vinedos),
         }
 
     @classmethod
@@ -61,6 +70,8 @@ class Borrador:
             variedad=datos.get("variedad"),
             opciones=tuple(datos.get("opciones") or ()),
             organica=datos.get("organica"),
+            vinedo=datos.get("vinedo"),
+            vinedos=tuple(datos.get("vinedos") or ()),
         )
 
     @property
@@ -84,13 +95,34 @@ class TurnoVigente:
 @dataclass(frozen=True)
 class OfertaVigente:
     id: int
-    sede: str
+    sede: str | None               # None: la bodega todavía no eligió la planta
     clientecuit: str
     codigo: str | None
     variedad: str
     kg: int
     estado: str                    # pendiente | asignada | detenida | desestimada
     detenida_hasta: date | None = None
+
+
+@dataclass(frozen=True)
+class TurnoParaNumero:
+    """Un turno para el que se puede pedir número de orden ahora (infra/052)."""
+
+    turno_id: int
+    sede: str
+    fecha: date
+    clientecuit: str
+    libres: int                    # camiones del turno que todavía no tienen número
+    vence_en: datetime | None = None
+
+
+@dataclass(frozen=True)
+class NumeroOrden:
+    sede: str
+    numero: int
+    clientecuit: str
+    fecha: date                    # día del turno
+    vence_en: datetime
 
 
 class OfertaRechazada(Exception):
@@ -105,8 +137,8 @@ class Turnos(Protocol):
         ...
 
     def ofrecer(
-        self, pedido: str, clientecuit: str, codigo: str, sede: str, variedad: str, kg: int,
-        organica: bool,
+        self, pedido: str, clientecuit: str, codigo: str, sede: str | None, variedad: str, kg: int,
+        organica: bool, vinedo: str | None = None,
     ) -> OfertaVigente: ...
 
     def ofertas(self, clientecuits: list[str]) -> list[OfertaVigente]:
@@ -114,6 +146,23 @@ class Turnos(Protocol):
         ...
 
     def proximos(self, clientecuits: list[str], desde: date) -> list[TurnoVigente]: ...
+
+
+class Fase3(Protocol):
+    """Lo que suma la fase 3 (infra/052). Es opcional: el diálogo lo usa si el repositorio lo
+    tiene (``hasattr``), así un repositorio de antes sigue andando igual."""
+
+    def vinedos(self, clientecuit: str) -> list[tuple[str, int]]:
+        """Los viñedos del productor en el censo de la temporada, con sus kilos máximos."""
+        ...
+
+    def turnos_para_numero(self, clientecuits: list[str]) -> list[TurnoParaNumero]: ...
+
+    def pedir_numero(self, pedido: str, clientecuit: str, turno_id: int, camiones: int) -> list[NumeroOrden]: ...
+
+    def numeros(self, clientecuits: list[str]) -> list[NumeroOrden]:
+        """Los números de orden vigentes."""
+        ...
 
 
 def _normalizar(texto: str | None) -> str:
@@ -161,3 +210,25 @@ def motivo_en_palabras(motivo: str) -> str:
     texto = re.sub(r"\d{4,}", lambda m: miles(int(m.group())), texto)
     texto = texto[0].upper() + texto[1:]
     return texto if texto.endswith(".") else texto + "."
+
+
+def vinedo_escrito(texto: str | None) -> str | None:
+    """Número de viñedo como lo compara la base (fila._vinedo_normal): sin espacios, puntos ni
+    guiones, en mayúsculas y sin ceros adelante. Tiene que tener algún número."""
+    limpio = re.sub(r"[^0-9A-Za-z]", "", texto or "").upper()
+    if not limpio or len(limpio) > 30 or not any(c.isdigit() for c in limpio):
+        return None
+    return limpio.lstrip("0") or "0"
+
+
+def hora_y_dia(momento: datetime, hoy: date) -> str:
+    """«hoy a las 18:30», «mañana a las 08:00» o «el jueves 19/11 a las 08:00» (hora de San Juan)."""
+    local = momento.astimezone(ZONA) if momento.tzinfo else momento
+    dia = local.date()
+    if dia == hoy:
+        cuando = "hoy"
+    elif dia == hoy + timedelta(days=1):
+        cuando = "mañana"
+    else:
+        cuando = f"el {dia_largo(dia)}"
+    return f"{cuando} a las {local:%H:%M}"

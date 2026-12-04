@@ -585,6 +585,17 @@ def enviar_documento_aviso(salida, telefono: str, url: str, nombre: str, texto: 
     return salida.enviar_documento(telefono, url, nombre, texto), None
 
 
+def _brix(bot, sede: str, ciu: str) -> float | None:
+    """°Brix de báscula de esa descarga (infra/052). Sin el dato, el comprobante sale igual."""
+    if not hasattr(bot, "brix"):
+        return None
+    try:
+        return bot.brix(sede, ciu)
+    except psycopg.Error as exc:
+        log.warning("no se pudo leer el °Brix de %s/%s: %s", sede, ciu, exc.__class__.__name__)
+        return None
+
+
 def enviar_comprobantes_automaticos(bot, salida, base_archivos: str) -> int:
     """Cuando aparece una descarga nueva, el comprobante le llega solo a cada celular del productor
     con «ver informes», una vez por CIU (la base lo anota y no lo repite). Devuelve cuántos salieron."""
@@ -603,6 +614,7 @@ def enviar_comprobantes_automaticos(bot, salida, base_archivos: str) -> int:
                 ciu=fila["ciu"], fecha=fila["fecha"], sede=fila["sede"] or "", cuenta=fila["codigo"],
                 titular=fila["titular"], variedad=fila["variedad"], neto=fila["neto"],
                 azucar=float(fila["azucar"]) if fila["azucar"] is not None else None,
+                brix=_brix(bot, fila["sede"], fila["ciu"]),
             )
             nombre = nombre_comprobante(comprobante)
             archivo = preparar(generar_comprobante(comprobante), "pdf", nombre, datetime.now(UTC))

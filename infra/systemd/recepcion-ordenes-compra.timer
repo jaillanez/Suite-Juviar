@@ -1,0 +1,9 @@
+[Unit]
+Description=Suite Juviar: órdenes de compra de uva cada hora (orgánica, infra/052)
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

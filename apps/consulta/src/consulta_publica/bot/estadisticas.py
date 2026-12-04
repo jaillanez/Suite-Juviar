@@ -22,6 +22,7 @@ class Entrega:
     neto: int
     azucar: Decimal | float | None
     sede: str = ""
+    brix: float | None = None  # medido en báscula al llegar el camión (infra/052)
 
 
 @dataclass

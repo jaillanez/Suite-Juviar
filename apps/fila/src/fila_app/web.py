@@ -219,7 +219,7 @@ def guardia(sede: str, variedades: Iterable[str] = ()) -> str:
 <input id="camaraPatente" type="file" accept="image/*" capture="environment" class="oculto">
 <button id="leerQr">Leer QR del ticket</button>
 <button id="altaDirecta" class="secondary">+ Camión sin celular</button><h2>Por confirmar</h2><div id="pendientes" class="list"></div>
-<h2>Fila</h2><button id="siguiente">Llamar siguiente</button><div id="fila" class="list"></div>
+<h2>Fila</h2><button id="siguiente">Llamar siguiente</button><div id="porLagar" class="acciones oculto"></div><div id="fila" class="list"></div>
 <h2>Llamados</h2><div id="llamados" class="list"></div>
 <section id="selectorProductor" class="panel oculto"><h2>Elegir productor</h2>
 <label for="variedadGuardia">Variedad de uva declarada <span class="muted">(opcional)</span></label>
@@ -240,12 +240,15 @@ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'
 function filaHtml(x,acciones=''){{const uva=x.variedad_declarada?`<span class="tag uva" title="Variedad declarada">${{esc(x.variedad_declarada)}}</span>`:'';
  const org=x.recibida_como==='organica'?'<span class="tag org">Entra como orgánica</span>':x.recibida_como==='convencional'?'<span class="tag conv">Entra como convencional</span>':x.organico&&x.grupo!==1?'<span class="tag org">Orgánica</span>':'';
  acciones=`<button class="secondary" onclick="foto(${{x.id}})">${{x.foto?'Foto ✓':'Foto patente'}}</button>`+acciones;
- return `<article class="row"><div><strong>${{esc(x.numero_dia)}} ${{esc(x.patente)}}</strong>${{uva}}${{org}}
+ const orden=x.numero_orden?`<span class="tag" title="Número de orden que pidió por WhatsApp">N.º de orden ${{esc(x.numero_orden)}}</span>`:'';
+ const destino=x.destino?`<span class="tag">${{x.destino==='vino'?'Vino':'Mosto'}}${{x.origen_uva==='propia'?' · finca propia':''}}</span>`:(x.origen_uva==='propia'?'<span class="tag">Finca propia</span>':'');
+ const lagar=x.lagar?`<span class="tag org">Lagar ${{esc(x.lagar)}}</span>`:'';
+ return `<article class="row"><div><strong>${{esc(x.numero_dia)}} ${{esc(x.patente)}}</strong>${{orden}}${{uva}}${{org}}${{destino}}${{lagar}}
 <div class="muted">${{esc(x.productor_texto)}}</div></div><div class="acciones">${{acciones}}</div></article>`}}
 const horaCorta=v=>v?new Date(v).toLocaleTimeString('es-AR',{{hour:'2-digit',minute:'2-digit',hourCycle:'h23'}}):'';
 function pintarOrganica(){{const o=datos.organica||{{}};organica.classList.toggle('oculto',!o.recibe&&!o.cosecha_cerrada);
  if(o.cosecha_cerrada){{organica.classList.remove('abierta');organica.innerHTML='<strong>Cosecha orgánica cerrada</strong><p>Toda la uva se recibe como convencional. La reabre la bodega desde Gestión.</p>';return}}
- if(!o.recibe)return;
+ if(!o.recibe)return;const cupo=datos.cupo_organica;const kgs=n=>Number(n).toLocaleString('es-AR')+' kg';
  organica.classList.toggle('abierta',!!o.abierta);const cierra=o.quien_abre==='guardia'||o.quien_abre==='ambos';const opera=o.modo_franjas==='manual'&&cierra;
  const quien={{guardia:'la guardia',bascula:'Báscula',ambos:'la guardia o Báscula'}}[o.quien_abre]||'';
  let t=o.abierta?`<strong>Sesión orgánica abierta</strong><p>Desde las ${{horaCorta(o.desde)}}${{o.hasta?' hasta las '+horaCorta(o.hasta):''}}. Sólo se llama uva orgánica certificada.</p>`
@@ -254,6 +257,7 @@ function pintarOrganica(){{const o=datos.organica||{{}};organica.classList.toggl
  if(o.modo_franjas==='fijas')t+='<p class="muted">La sesión sigue las franjas horarias fijas.</p>';
  else if(opera)t+=`<button class="${{o.abierta?'danger':''}}" onclick="cambiarSesion(${{o.abierta?'false':'true'}})">${{o.abierta?'Cerrar sesión orgánica':'Abrir sesión orgánica'}}</button>`;
  else t+=`<p class="muted">La abre y la cierra ${{quien}}.</p>`;
+ if(cupo)t+=cupo.alcanzado?`<p><strong>Se llegó al cupo de uva orgánica</strong>: entraron ${{kgs(cupo.ingresado_kg)}} de ${{kgs(cupo.cupo_kg)}}. Avisale a Báscula: se puede cerrar la cosecha orgánica.</p>`:`<p class="muted">Cupo orgánico: ${{kgs(cupo.ingresado_kg)}} de ${{kgs(cupo.cupo_kg)}}.</p>`;
  if(cierra)t+=`<button class="secondary" onclick="cerrarCosecha()">Cerrar cosecha orgánica</button>`;organica.innerHTML=t}}
 async function cerrarCosecha(){{const r=await elegir('¿Cerrar la cosecha orgánica de la temporada? Los turnos y ofertas orgánicos que quedan pasan a convencional y se avisa a cada productor. La reabre sólo la bodega.',[['si','Sí, cerrar la cosecha orgánica']]);if(r!=='si')return;
  if(!navigator.onLine){{await avisar('Sin conexión: la cosecha orgánica se cierra cuando vuelva la señal.');return}}
@@ -265,6 +269,7 @@ let fotoViaje=null;function foto(viaje){{if(!navigator.onLine){{avisar('Sin cone
 async function achicar(archivo){{const img=await createImageBitmap(archivo);const k=Math.min(1,1280/Math.max(img.width,img.height));const c=document.createElement('canvas');c.width=Math.round(img.width*k);c.height=Math.round(img.height*k);c.getContext('2d').drawImage(img,0,0,c.width,c.height);return new Promise(ok=>c.toBlob(ok,'image/jpeg',0.7))}}
 camaraPatente.onchange=async()=>{{const a=camaraPatente.files[0],viaje=fotoViaje;fotoViaje=null;if(!a||!viaje)return;try{{const b=await achicar(a);const r=await fetch('/api/guardia/viajes/'+viaje+'/foto',{{method:'POST',headers:{{'x-guardia-token':token,'content-type':'image/jpeg'}},body:b}});if(!r.ok){{await avisar(motivo(await r.json()));return}}await cargar()}}catch{{await avisar('No se pudo enviar la foto. Probá de nuevo.')}}}};
 function pintar(){{pintarOrganica();pendientes.innerHTML=datos.pendientes.map(x=>filaHtml(x,`<button onclick="confirmar(${{x.id}})">Confirmar</button><button class="danger" onclick="cerrar(${{x.id}},'rechazar')">Rechazar</button>`)).join('')||'<p class="muted">Ninguno.</p>';
+ pintarLagares();
  fila.innerHTML=datos.espera.map((x,i)=>filaHtml(x,`<span class="tag">${{['','Orgánico','Con turno','Espontáneo'][x.grupo]}}</span><button class="secondary" onclick="llamar(${{x.id}},${{i}})">Llamar</button><button class="danger" onclick="cerrar(${{x.id}},'cancelar')">Sacar de la fila</button>`)).join('')||'<p class="muted">Fila vacía.</p>';
  pintarRemitos();seccionMicro.classList.toggle('oculto',!(datos.recorridos||[]).length);
  avisarLlamados(datos.llamados.map(x=>x.id));
@@ -290,9 +295,19 @@ altaDirecta.onclick=async()=>{{const f=await pedir('Camión sin celular','Escrib
 const motivosSalto=['no_responde','documentacion_incompleta','problema_mecanico','indicacion_de_planta','otro'];
 const motivosCierre=['patente_no_coincide','no_esta_en_porton','registro_duplicado','datos_incorrectos','se_retiro','rechazado_por_planta','problema_mecanico','indicacion_de_planta','otro'];
 function elegirMotivo(opciones,titulo){{return elegir(titulo,opciones.map(m=>[m,MOTIVOS[m]||m]))}}
-async function llamar(viaje,pos){{let motivo=null;if(pos>0){{motivo=await elegirMotivo(motivosSalto,'Elegí por qué se saltea el orden');if(!motivo)return}}await accion(viaje,'llamar',motivo)}}
+const ORIGEN={{propia:'Finca propia',terceros:'Terceros'}},DESTINO={{vino:'vino',mosto:'mosto',ambos:'vino o mosto'}};
+const nombreLagar=l=>'Lagar '+l.numero+' · '+(ORIGEN[l.origen]||l.origen)+', '+(DESTINO[l.destino]||l.destino);
+const conLagares=()=>(datos.lagares||[]).length>0;
+function pintarLagares(){{const xs=datos.lagares||[];siguiente.classList.toggle('oculto',xs.length>0);porLagar.classList.toggle('oculto',!xs.length);
+ porLagar.innerHTML=xs.map(l=>{{const hay=datos.espera.some(x=>(x.lagares||[]).includes(l.numero));return `<button class="${{hay?'':'secondary'}}" ${{hay?'':'disabled'}} onclick="siguienteLagar(${{l.numero}})">Llamar al ${{esc(nombreLagar(l))}}</button>`}}).join('')}}
+function siguienteLagar(n){{const x=datos.espera.find(e=>(e.lagares||[]).includes(n));if(x)accion(x.id,'llamar',null,n)}}
+async function llamar(viaje,pos){{let lagar=null;const x=datos.espera.find(e=>e.id===viaje);
+ if(conLagares()&&x&&(x.lagares||[]).length){{const ls=(datos.lagares||[]).filter(l=>x.lagares.includes(l.numero));
+  if(ls.length===1)lagar=ls[0].numero;else{{const r=await elegir('¿A qué lagar va este camión?',ls.map(l=>[String(l.numero),nombreLagar(l)]));if(!r)return;lagar=Number(r)}}
+  pos=datos.espera.filter(e=>(e.lagares||[]).includes(lagar)).findIndex(e=>e.id===viaje)}}
+ let motivo=null;if(pos>0){{motivo=await elegirMotivo(motivosSalto,'Elegí por qué se saltea el orden');if(!motivo)return}}await accion(viaje,'llamar',motivo,lagar)}}
 async function cerrar(viaje,accionCierre){{const motivo=await elegirMotivo(motivosCierre,accionCierre==='rechazar'?'Elegí por qué se rechaza':'Elegí por qué se saca de la fila');if(motivo)await accion(viaje,accionCierre,motivo)}}
-async function accion(viaje,a,motivo=null){{await enviar('/api/guardia/viajes/'+viaje+'/'+a,{{id_cliente:id(),momento_cliente:ahora(),motivo}})}}
+async function accion(viaje,a,motivo=null,lagar=null){{await enviar('/api/guardia/viajes/'+viaje+'/'+a,{{id_cliente:id(),momento_cliente:ahora(),motivo,lagar}})}}
 siguiente.onclick=()=>datos.espera[0]&&accion(datos.espera[0].id,'llamar');
 leerQr.onclick=()=>leerTicket();
 async function db(){{return new Promise((ok,no)=>{{const q=indexedDB.open('fila-offline',2);q.onupgradeneeded=()=>{{if(!q.result.objectStoreNames.contains('acciones'))q.result.createObjectStore('acciones',{{keyPath:'id'}});if(!q.result.objectStoreNames.contains('productores'))q.result.createObjectStore('productores',{{keyPath:'clientecuit'}})}};q.onsuccess=()=>ok(q.result);q.onerror=no}})}}
@@ -311,7 +326,7 @@ def pantalla(sede: str) -> str:
     cuerpo = f"""<main><p>Portón · {sede.title()}</p><h1>Próximos camiones</h1><div id="lista" class="pantalla-fila"></div></main>
 <button id="sonido" class="sonido" type="button" aria-pressed="true">Sonido prendido: tocá para apagarlo</button>"""
     script = SONIDO_JS + f"""async function ver(){{const r=await fetch('/api/pantalla/{sede}?token='+encodeURIComponent(location.hash.slice(1)));
-if(!r.ok)return;const d=await r.json();avisarLlamados(d.llamados.map(x=>x.id));lista.innerHTML=d.llamados.map(x=>`<div class="parpadea"><strong>${{x.numero_dia}} · ${{x.patente}}</strong> — PASE A BÁSCULA</div>`).join('')||'<p>Sin llamados.</p>'}}ver();setInterval(ver,5000)"""
+if(!r.ok)return;const d=await r.json();avisarLlamados(d.llamados.map(x=>x.id));lista.innerHTML=d.llamados.map(x=>`<div class="parpadea"><strong>${{x.numero_dia}} · ${{x.patente}}</strong> — PASE A BÁSCULA${{x.lagar?' · LAGAR '+x.lagar:''}}</div>`).join('')||'<p>Sin llamados.</p>'}}ver();setInterval(ver,5000)"""
     return pagina("Pantalla de espera", cuerpo, script, "espera")
 
 

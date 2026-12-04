@@ -193,6 +193,32 @@ def test_pdf_del_comprobante():
     assert contenido.startswith(b"%PDF-") and len(contenido) > 1000
 
 
+def test_el_comprobante_lleva_el_brix_de_bascula(monkeypatch):
+    # infra/052: el °Brix lo carga Báscula al llegar el camión; sin él, la fila no aparece.
+    from reportlab import rl_config
+
+    monkeypatch.setattr(rl_config, "pageCompression", 0)
+    datos = ("17377", datetime(2026, 2, 10, 9, 30), "media-agua", "J80158", "PEREZ & HIJOS S.A.", "Malbec", 23_450, 23.5)
+    con_brix = generar_comprobante(Comprobante(*datos, brix=22.4))
+    sin_brix = generar_comprobante(Comprobante(*datos))
+    assert b"Brix" in con_brix and b"22,4" in con_brix
+    assert b"Brix" not in sin_brix
+
+
+def test_el_detalle_de_entregas_suma_la_columna_de_brix(monkeypatch):
+    from reportlab import rl_config
+
+    from consulta_publica.bot.estadisticas import Entrega, Resumen
+    from consulta_publica.bot.reporte_pdf import generar
+
+    monkeypatch.setattr(rl_config, "pageCompression", 0)
+    entregas = [Entrega(date(2026, 2, 10), "17377", "Malbec", 23_450, 230, "chimbas", 23.1),
+                Entrega(date(2026, 2, 11), "17378", "Malbec", 20_000, 228, "chimbas")]
+    resumen = Resumen(total_kg=43_450, entregas=2)
+    assert b"Brix" in generar(entregas, resumen, "PEREZ", "J80158", "febrero 2026")
+    assert b"Brix" not in generar(entregas[1:], resumen, "PEREZ", "J80158", "febrero 2026")
+
+
 # --- Ids de los botones ---------------------------------------------------------------------
 
 

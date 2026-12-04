@@ -30,7 +30,7 @@ function detalleCierre(a: Afectados | null) {
 }
 
 /** Botón «Cerrar cosecha orgánica» con la pregunta (cuántos turnos y ofertas pasan a convencional). */
-function CerrarCosecha({ sede, hecho }: { sede: string; hecho: () => void }) {
+export function CerrarCosecha({ sede, hecho }: { sede: string; hecho: () => void }) {
   const [afectados, setAfectados] = useState<Afectados | null>(null); const [preguntando, setPreguntando] = useState(false);
   const [error, setError] = useState(""); const [ocupado, setOcupado] = useState(false);
   async function preguntar() {

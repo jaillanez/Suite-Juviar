@@ -10,6 +10,7 @@ import { ParametrosPreventivo } from "./preventivo-gestion";
 import { ParametrosCentros, ParametrosOrdenes } from "./ordenes-gestion";
 import { ParametrosControlesArca } from "./controles-arca-gestion";
 import { ParametrosTurnos } from "./turnos-novedades";
+import { ParametrosFilaUva } from "./fila-uva";
 import { ParametrosPadron } from "./padron-gestion";
 import { ParametrosExamenes } from "./examenes-gestion";
 
@@ -183,7 +184,7 @@ function ParametrosRrhh() {
   </section>;
 }
 
-const PESTANAS = [["correo", "Correo de RRHH"], ["rrhh", "Legajo y capacitaciones"], ["nexus", "Excel de Nexus"], ["examenes", "Exámenes periódicos"], ["remitos", "Remitos"], ["preventivo", "Mantenimiento preventivo"], ["costos", "Costos de equipos"], ["centros", "Centros de costos"], ["ordenes", "Órdenes de trabajo"], ["mosto", "Mosto"], ["arca", "Controles ARCA"], ["micro", "Micro del personal"], ["turnos", "Turnos y permisos"], ["impresora", "Impresora de etiquetas"]] as const;
+const PESTANAS = [["correo", "Correo de RRHH"], ["rrhh", "Legajo y capacitaciones"], ["nexus", "Excel de Nexus"], ["examenes", "Exámenes periódicos"], ["remitos", "Remitos"], ["preventivo", "Mantenimiento preventivo"], ["costos", "Costos de equipos"], ["centros", "Centros de costos"], ["ordenes", "Órdenes de trabajo"], ["mosto", "Mosto"], ["arca", "Controles ARCA"], ["micro", "Micro del personal"], ["turnos", "Turnos y permisos"], ["fila", "Fila de uva"], ["impresora", "Impresora de etiquetas"]] as const;
 type Pestana = (typeof PESTANAS)[number][0];
 
 export function ParametrosGestion() {
@@ -203,6 +204,7 @@ export function ParametrosGestion() {
     {pestana === "arca" && <ParametrosControlesArca />}
     {pestana === "micro" && <MicroPersonal />}
     {pestana === "turnos" && <ParametrosTurnos />}
+    {pestana === "fila" && <ParametrosFilaUva />}
     {pestana === "impresora" && <ImpresoraEtiquetas />}
   </>;
 }

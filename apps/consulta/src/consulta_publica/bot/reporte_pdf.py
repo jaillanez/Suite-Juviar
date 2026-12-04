@@ -74,8 +74,11 @@ def generar(
         Spacer(1, 7 * mm),
     ]
 
-    filas = [["Fecha", "Bodega", "CIU", "Variedad", "Kilos", "Azúcar"]]
+    # °Brix de báscula (infra/052): la columna aparece sólo si alguna descarga lo tiene.
+    con_brix = any(getattr(e, "brix", None) is not None for e in entregas)
+    filas = [["Fecha", "Bodega", "CIU", "Variedad", "Kilos", "Azúcar"] + (["°Brix"] if con_brix else [])]
     for e in sorted(entregas, key=lambda x: (x.fecha, x.ciu)):
+        brix = getattr(e, "brix", None)
         filas.append([
             Paragraph(f"{e.fecha:%d/%m/%Y}", estilo["celda"]),
             Paragraph(e.sede.title() if e.sede else "", estilo["celda"]),
@@ -83,16 +86,18 @@ def generar(
             Paragraph(e.variedad or "", estilo["celda"]),
             Paragraph(formatear_kg(e.neto).removesuffix(" kg"), estilo["num"]),
             Paragraph(f"{float(e.azucar):g}" if e.azucar is not None else "—", estilo["num"]),
-        ])
+        ] + ([Paragraph(f"{float(brix):.1f}".replace(".", ",") if brix is not None else "—", estilo["num"])]
+             if con_brix else []))
     filas.append([
         "", "", "", Paragraph("<b>Total</b>", estilo["celda"]),
         Paragraph(f"<b>{formatear_kg(resumen.total_kg).removesuffix(' kg')}</b>", estilo["num"]),
         Paragraph(f"<b>{resumen.azucar_promedio:g}</b>" if resumen.azucar_promedio
                   else "—", estilo["num"]),
-    ])
+    ] + ([""] if con_brix else []))
 
-    tabla = Table(filas, colWidths=[24 * mm, 24 * mm, 30 * mm, 46 * mm, 24 * mm, 20 * mm],
-                  repeatRows=1)
+    anchos = ([22 * mm, 22 * mm, 28 * mm, 42 * mm, 22 * mm, 18 * mm, 18 * mm] if con_brix
+              else [24 * mm, 24 * mm, 30 * mm, 46 * mm, 24 * mm, 20 * mm])
+    tabla = Table(filas, colWidths=anchos, repeatRows=1)
     estilo_tabla = [
         ("BACKGROUND", (0, 0), (-1, 0), CABECERA),
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
@@ -151,6 +156,7 @@ class Comprobante:
     variedad: str | None
     neto: int | None
     azucar: float | None
+    brix: float | None = None  # medido en báscula al llegar el camión (infra/052)
 
 
 def nombre_comprobante(comprobante: Comprobante) -> str:
@@ -184,6 +190,8 @@ def generar_comprobante(comprobante: Comprobante, datos_al: str | None = None) -
     ]
     if comprobante.azucar is not None:
         datos.append(("Azúcar", f"{float(comprobante.azucar):g} g/l"))
+    if comprobante.brix is not None:
+        datos.append(("°Brix (báscula)", f"{float(comprobante.brix):.1f}".replace(".", ",")))
     filas = [[Paragraph(f"<b>{clave}</b>", estilo["celda"]), Paragraph(valor, estilo["celda"])]
              for clave, valor in datos]
     tabla = Table(filas, colWidths=[40 * mm, 120 * mm])

@@ -3,7 +3,7 @@ from datetime import date
 import psycopg
 from consulta_publica.api.archivos import configurar, router
 from consulta_publica.bot.dialogo import (
-    OFERTA_SEDE,
+    OFERTA_VINEDO,
     OFERTA_VARIEDAD,
     PERIODO,
     Cuenta,
@@ -144,7 +144,7 @@ class BotConTurnos(Bot):
         return {"pedir_turnos"}
 
     def estado_y_caducidad(self, _):
-        return Estado(OFERTA_SEDE, "20-1", None, Borrador()), False
+        return Estado(OFERTA_VINEDO, "20-1", None, Borrador()), False
 
     def guardar_estado(self, _, estado):
         self.estados.append(estado)
@@ -157,14 +157,16 @@ class BotConTurnos(Bot):
         self.reintentos.append(args)
 
 
-def test_la_oferta_elige_bodega_y_muestra_las_variedades_del_productor(monkeypatch):
+def test_la_oferta_sigue_sin_viñedo_y_muestra_las_variedades_del_productor(monkeypatch):
     monkeypatch.setenv("BOT_PUBLIC_BASE_URL", "https://juviar-bot.duckdns.org")
     monkeypatch.setattr("consulta_publica.bot.transporte.fecha_hoy", lambda: date(2026, 3, 17))
     turnos = TurnosQueAnotan()
     bot, salida = BotConTurnos(turnos), Salida()
     procesar_una_vez(bot, Consultas(), salida)
     assert turnos.consultas == ["20-1"]
-    assert bot.estados[-1].paso == OFERTA_VARIEDAD and bot.estados[-1].turno.sede == "chimbas"
+    # «1»: «No sé el número» (sin censo). La planta no se elige: la fija la bodega (infra/052).
+    assert bot.estados[-1].paso == OFERTA_VARIEDAD and bot.estados[-1].turno.sede is None
+    assert bot.estados[-1].turno.vinedo is None
     assert "1 — Cereza" in salida.textos[0]
 
 

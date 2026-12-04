@@ -11,6 +11,7 @@ import { ResumenFila, TableroFila } from "./tablero-fila";
 import { CalendarioCosecha } from "./calendario-cosecha";
 import { OfertasUva } from "./ofertas-uva";
 import { LluviaYAvisos } from "./lluvia-cosecha";
+import { CensoYOrdenes, ReporteDescargas } from "./fila-uva";
 import { ErrorVisible, Pestanas } from "./compartidos";
 import { EppGestion } from "./epp-gestion";
 import { SeleccionGestion } from "./seleccion-gestion";
@@ -104,12 +105,12 @@ function PrimerIngreso({ listo }: { listo: (yo: Yo) => void }) {
 }
 
 function TurnosCosecha() {
-  const [pestana, setPestana] = useState<"ofertas" | "calendario" | "organica" | "lluvia">("ofertas");
-  const descripcion = { ofertas: "Lo que ofrece cada productor para la temporada y los días que le asigna la bodega.", calendario: "Cuántos kilos recibe cada bodega por día y qué productores vienen. Tocá un día para anotar.", organica: "Cuándo se recibe sólo uva orgánica en cada bodega, quién abre y cierra la sesión y el cierre de la cosecha orgánica.", lluvia: "Pasar los turnos de un día de lluvia a los días siguientes y ver qué contestó cada productor." }[pestana];
+  const [pestana, setPestana] = useState<"ofertas" | "calendario" | "censo" | "organica" | "lluvia">("ofertas");
+  const descripcion = { ofertas: "Lo que ofrece cada productor para la temporada y los días que le asigna la bodega.", calendario: "Cuántos kilos recibe cada bodega por día y qué productores vienen. Tocá un día para anotar.", censo: "El censo de viñedos del INV, las órdenes de compra que marcan la uva orgánica y los viñedos que se pasan del censo.", organica: "Cuándo se recibe sólo uva orgánica en cada bodega, quién abre y cierra la sesión y el cierre de la cosecha orgánica.", lluvia: "Pasar los turnos de un día de lluvia a los días siguientes y ver qué contestó cada productor." }[pestana];
   return <>
     <Encabezado titulo="Turnos de cosecha" descripcion={descripcion} />
-    <Pestanas activa={pestana} cambiar={setPestana} opciones={[["ofertas", "Ofertas de la temporada"], ["calendario", "Calendario"], ["organica", "Sesión orgánica"], ["lluvia", "Lluvia y avisos"]] as const} />
-    {pestana === "ofertas" ? <OfertasUva /> : pestana === "calendario" ? <CalendarioCosecha /> : pestana === "organica" ? <ConfigOrganica /> : <LluviaYAvisos />}
+    <Pestanas activa={pestana} cambiar={setPestana} opciones={[["ofertas", "Ofertas de la temporada"], ["calendario", "Calendario"], ["censo", "Censo y órdenes de compra"], ["organica", "Sesión orgánica"], ["lluvia", "Lluvia y avisos"]] as const} />
+    {pestana === "ofertas" ? <OfertasUva /> : pestana === "calendario" ? <CalendarioCosecha /> : pestana === "censo" ? <CensoYOrdenes /> : pestana === "organica" ? <ConfigOrganica /> : <LluviaYAvisos />}
   </>;
 }
 
@@ -167,10 +168,10 @@ function Produccion({ area, perfil }: { area: "recepcion" | "fila" | "bot"; perf
 }
 
 function FilaCamiones({ perfil }: { perfil?: Perfil }) {
-  const [vista, setVista] = useState<"tablero" | "consola">("tablero");
+  const [vista, setVista] = useState<"tablero" | "reporte" | "consola">("tablero");
   return <>
-    <Pestanas opciones={[["tablero", "Fila por bodega"], ["consola", "Consola del portón"]] as const} activa={vista} cambiar={setVista} />
-    {vista === "tablero" ? <TableroFila puedeOperarOrganica={perfil === "BASCULA" || perfil === "SUPERADMIN"} /> : <ProduccionGestion area="fila" />}
+    <Pestanas opciones={[["tablero", "Fila por bodega"], ["reporte", "Reporte de descargas"], ["consola", "Consola del portón"]] as const} activa={vista} cambiar={setVista} />
+    {vista === "tablero" ? <TableroFila puedeOperarOrganica={perfil === "BASCULA" || perfil === "SUPERADMIN"} /> : vista === "reporte" ? <ReporteDescargas /> : <ProduccionGestion area="fila" />}
   </>;
 }
 

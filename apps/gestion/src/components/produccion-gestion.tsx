@@ -4,12 +4,13 @@ import { FormEvent, useEffect, useState } from "react";
 import { api, ocultarMarcasPrueba } from "@/lib/api";
 import { ErrorVisible, Pestanas } from "./compartidos";
 import { ConversacionesBot } from "./simulador-bot";
+import { CargarBrix } from "./fila-uva";
 
 type Romaneo = { id: string; numero: number; estado: string };
 type Productor = { cuit: string; razon_social: string; codigos: string[]; ultima_entrega: string | null };
 type Vehiculo = { patente: string; patente_acoplado: string | null; chofer: string | null; productor: string | null };
 type DatosVehiculo = { patente: string; patente_acoplado: string | null; chofer_dni: string | null; productor_cuit: string | null; productor: string | null };
-type CamionFila = { id: number; numero_dia: number | null; patente: string; patente_acoplado: string | null; clientecuit: string | null; chofer_dni: string | null; chofer_nombre: string | null; productor: string | null; variedad_declarada: string | null; estado: string };
+type CamionFila = { id: number; numero_dia: number | null; patente: string; patente_acoplado: string | null; clientecuit: string | null; chofer_dni: string | null; chofer_nombre: string | null; productor: string | null; variedad_declarada: string | null; estado: string; numero_orden: number | null; destino: string | null; lagar: number | null; brix: number | null };
 const SEDES = [["chimbas", "Chimbas"], ["lavalle", "Lavalle"], ["media-agua", "Media Agua"]] as const;
 const VACIO = { productor_cuit: "", transportista_cuit: "", chofer_dni: "", patente_chasis: "", patente_acoplado: "", variedad: "", finca: "" };
 const cuitLegible = (c: string) => c.length === 11 ? `${c.slice(0, 2)}-${c.slice(2, 10)}-${c.slice(10)}` : c;
@@ -28,7 +29,8 @@ export function ProduccionGestion({ area = "recepcion" }: { area?: AreaProduccio
   const [variedades, setVariedades] = useState<string[]>([]); const [vehiculos, setVehiculos] = useState<Vehiculo[]>([]); const [vehiculo, setVehiculo] = useState<Vehiculo | null>(null); const [sede, setSede] = useState("chimbas"); const [camiones, setCamiones] = useState<CamionFila[]>([]); const [avisoDatos, setAvisoDatos] = useState("");
   const poner = (clave: keyof typeof VACIO, valor: string) => setCampos(c => ({ ...c, [clave]: valor }));
   useEffect(() => { if (area !== "recepcion") return; api<string[]>("recepcion-datos/variedades").then(setVariedades).catch(() => setAvisoDatos("No se pudo leer la lista de productores y variedades: cargá los datos a mano.")); }, [area]);
-  useEffect(() => { if (area !== "recepcion") return; api<CamionFila[]>(`recepcion-datos/camiones?sede=${sede}`).then(setCamiones).catch(() => setCamiones([])); }, [area, sede, creado]);
+  const [vueltaCamiones, setVueltaCamiones] = useState(0);
+  useEffect(() => { if (area !== "recepcion") return; api<CamionFila[]>(`recepcion-datos/camiones?sede=${sede}`).then(setCamiones).catch(() => setCamiones([])); }, [area, sede, creado, vueltaCamiones]);
   useEffect(() => { const q = busqueda.trim(); if (q.length < 2 || productor) { setResultados([]); return; } const r = setTimeout(() => api<Productor[]>(`recepcion-datos/productores?q=${encodeURIComponent(q)}`).then(setResultados).catch(() => setResultados([])), 250); return () => clearTimeout(r); }, [busqueda, productor]);
   useEffect(() => { const q = campos.patente_chasis.trim(); if (q.replace(/[^0-9A-Z]/gi, "").length < 3 || vehiculo) { setVehiculos([]); return; } const r = setTimeout(() => api<Vehiculo[]>(`recepcion-datos/vehiculos?q=${encodeURIComponent(q)}`).then(setVehiculos).catch(() => setVehiculos([])), 250); return () => clearTimeout(r); }, [campos.patente_chasis, vehiculo]);
   // Sin lista de productores o de variedades no se frena la recepción: se cargan a mano.
@@ -88,7 +90,7 @@ export function ProduccionGestion({ area = "recepcion" }: { area?: AreaProduccio
       {creado && <div className="resultado-operacion" role="status"><strong>Romaneo {creado.numero} abierto</strong><span>Estado: {creado.estado}</span><small>ID {creado.id}</small></div>}
       {avisoDatos && <p className="ayuda">{avisoDatos}</p>}
       <div className="camiones-recepcion"><div className="titulo-fila"><h3>Camiones en la fila</h3><label>Bodega<select value={sede} onChange={e => setSede(e.target.value)}>{SEDES.map(([v, n]) => <option key={v} value={v}>{n}</option>)}</select></label></div>
-        {camiones.length ? <><p className="ayuda">Tocá un camión para completar sus datos.</p><ul className="lista-camiones-recepcion">{camiones.map(c => <li key={c.id}><button type="button" onClick={() => tomarCamion(c)}><strong>{c.numero_dia ? `${c.numero_dia} · ` : ""}{c.patente}</strong><span>{c.productor ?? "Productor sin confirmar"}</span><small>{c.estado === "llamado" ? "Llamado" : c.estado === "en_bascula" ? "En báscula" : "En espera"}{c.variedad_declarada ? ` · ${c.variedad_declarada}` : ""}</small></button></li>)}</ul></> : <p className="ayuda">No hay camiones esperando en esta bodega. Podés cargar el ingreso a mano.</p>}
+        {camiones.length ? <><p className="ayuda">Tocá un camión para completar sus datos.</p><ul className="lista-camiones-recepcion">{camiones.map(c => <li key={c.id}><button type="button" onClick={() => tomarCamion(c)}><strong>{c.numero_dia ? `${c.numero_dia} · ` : ""}{c.patente}</strong><span>{c.productor ?? "Productor sin confirmar"}</span><small>{c.estado === "llamado" ? "Llamado" : c.estado === "en_bascula" ? "En báscula" : "En espera"}{c.variedad_declarada ? ` · ${c.variedad_declarada}` : ""}{c.numero_orden ? ` · N.º de orden ${c.numero_orden}` : ""}{c.destino ? ` · ${c.destino}` : ""}{c.lagar ? ` · lagar ${c.lagar}` : ""}{c.brix != null ? ` · ${c.brix.toLocaleString("es-AR")} °Brix` : ""}</small></button><CargarBrix viaje={c.id} brix={c.brix} listo={() => setVueltaCamiones((v) => v + 1)} /></li>)}</ul></> : <p className="ayuda">No hay camiones esperando en esta bodega. Podés cargar el ingreso a mano.</p>}
       </div>
       <form className="form-grid produccion-form" onSubmit={abrirRomaneo}>
         <label className="campo-ancho campo-buscable">Productor (nombre, CUIT o código)<input value={busqueda} onChange={e => { setBusqueda(e.target.value); setProductor(null); poner("productor_cuit", ""); }} placeholder="Escribí al menos 2 letras" autoComplete="off" />
