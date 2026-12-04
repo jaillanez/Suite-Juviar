@@ -308,3 +308,38 @@ def test_motivo_de_excepcion_sin_permiso_se_rechaza_siempre_y_tope_se_revisa_al_
     s.guardar_parametros(1, None, ["Médico"], ["Otro"], True, "admin")
     with pytest.raises(ValueError, match="motivo de la excepción"):
         s.resolver_cambio(tercero.id, True, "rrhh", puede_exceptuar=True)
+
+
+def _con_identidad_real(app, perfil):
+    from suite_juviar.plataforma.identidad.api.dependencias import (
+        PERMISOS_POR_PERFIL,
+        resolver_sesion,
+    )
+    from suite_juviar.plataforma.identidad.domain.sesion import Sesion
+
+    app.dependency_overrides[resolver_sesion] = lambda: Sesion(
+        f"{perfil.lower()}@empresa.test", "ENAV", PERMISOS_POR_PERFIL[perfil], identidad_simulada=False)
+    return TestClient(app)
+
+
+def test_con_identidad_real_la_cabecera_de_sector_no_vale_y_el_supervisor_queda_sin_acceso(tmp_path):
+    turnos, s, _ = armar(tmp_path)
+    turnos.cargar_cronograma("9001", "Bodega", date(2026, 9, 15), time(6), time(14), "sup")
+    pedido = {"legajo": "9003", "fecha": "2026-09-15", "desde_original": "06:00", "hasta_original": "14:00",
+              "desde_nuevo": "14:00", "hasta_nuevo": "22:00", "motivo": "x"}
+    sup = _con_identidad_real(crear_app(turnos, novedades=s), "SUPERVISOR")
+    cabecera = {"X-Sector-Simulado": "Fraccionamiento"}
+    for respuesta in (
+        sup.post("/cambios-turno", headers=cabecera, json=pedido),
+        sup.get("/cambios-turno", headers=cabecera),
+        sup.get("/personas/9003", headers=cabecera),
+        sup.get("/cronogramas", headers=cabecera),
+        sup.post("/cronogramas", headers=cabecera, json={
+            "legajo": "9003", "sector": "Fraccionamiento", "fecha": "2026-09-20", "desde": "06:00", "hasta": "14:00"}),
+    ):
+        assert respuesta.status_code == 403 and "no tiene sector asignado" in respuesta.json()["detail"]
+    # RRHH no depende del sector: sigue operando con identidad real.
+    rrhh = _con_identidad_real(crear_app(turnos, novedades=s), "RRHH")
+    assert rrhh.post("/cambios-turno", json=pedido).status_code == 200
+    assert rrhh.get("/personas/9003").status_code == 200
+    assert rrhh.get("/cronogramas").status_code == 200
