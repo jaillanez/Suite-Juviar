@@ -22,6 +22,10 @@ class EnEspera:
     declara_organica: bool
     con_turno: bool
     confirmado_en: datetime
+    # Fase 3: el número que pidió por el bot (su lugar en la fila) y para qué lagar sirve.
+    numero_orden: int | None = None
+    origen_uva: str | None = None
+    destino: str | None = None
 
 
 def grupo(elemento: EnEspera, certificados: frozenset[str]) -> int:
@@ -33,7 +37,18 @@ def grupo(elemento: EnEspera, certificados: frozenset[str]) -> int:
 
 
 def ordenar(fila: list[EnEspera], certificados: frozenset[str]) -> list[EnEspera]:
-    return sorted(fila, key=lambda e: (grupo(e, certificados), e.confirmado_en, e.id))
+    """Dentro de cada grupo, primero los que tienen número de orden (por número) y después
+    el resto por hora de llegada. Sin números se ordena igual que antes."""
+    return sorted(
+        fila,
+        key=lambda e: (
+            grupo(e, certificados),
+            e.numero_orden is None,
+            e.numero_orden or 0,
+            e.confirmado_en,
+            e.id,
+        ),
+    )
 
 
 class SalteoSinMotivo(ValueError):

@@ -495,7 +495,7 @@ def datos_pantalla(
     tablero = repositorio.tablero(sede)
     return {
         "llamados": [
-            {k: x[k] for k in ("id", "numero_dia", "patente", "llamado_en")}
+            {k: x.get(k) for k in ("id", "numero_dia", "patente", "llamado_en", "lagar")}
             for x in tablero["llamados"]
         ]
     }

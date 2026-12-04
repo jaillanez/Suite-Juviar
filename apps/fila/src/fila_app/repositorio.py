@@ -12,6 +12,8 @@ from modulos.fila.cupo import Reserva
 from modulos.fila.cupo import validar as validar_cupo
 from modulos.fila.estados import MINUTOS_VENCE_PENDIENTE
 from modulos.fila.estados import validar as validar_estado
+from modulos.fila.lagares import buscar as buscar_lagar
+from modulos.fila.lagares import lagares_compatibles, para_lagar
 from modulos.fila.orden import EnEspera, elegir_llamado, grupo, ordenar, posicion
 from modulos.fila.organica import (
     EstadoOrganica,
@@ -298,13 +300,76 @@ class RepositorioFila:
         """Camiones en espera y productores cuya orgánica pasa adelante en este momento."""
         filas = cn.execute(
             """SELECT v.id,v.clientecuit,v.declara_organica,v.confirmado_en,
-                      (v.turno_id IS NOT NULL) con_turno
+                      (v.turno_id IS NOT NULL) con_turno,v.numero_orden,v.origen_uva,v.destino
                FROM fila.viaje v WHERE v.sede=%s AND v.estado='en_espera'""",
             (sede,),
         ).fetchall()
         estado = EstadoOrganica.desde_fila(self._estado_organica(cn, sede))
         certificados = certificados_con_prioridad(estado, self._certificados(cn))
         return [EnEspera(**dict(fila)) for fila in filas], certificados
+
+    def _lagares(self, cn, sede: str) -> list[dict[str, Any]]:
+        """Los lagares de la planta (infra/052): Gestión → Parámetros → Fila de uva."""
+        fila = cn.execute("SELECT fila.lagares(%s) AS lagares", (sede,)).fetchone()
+        return list(fila["lagares"] or []) if fila else []
+
+    def _cupo_organica(self, cn, sede: str) -> dict[str, Any] | None:
+        """Cupo de kilos orgánicos de la planta, si la bodega lo cargó (infra/052)."""
+        fila = cn.execute("SELECT * FROM fila.cupo_organica(%s)", (sede,)).fetchone()
+        if not fila or fila["cupo_kg"] is None:
+            return None
+        return {"cupo_kg": int(fila["cupo_kg"]), "ingresado_kg": int(fila["ingresado_kg"] or 0),
+                "alcanzado": bool(fila["alcanzado"])}
+
+    def _turno_y_numero(self, cn, sede: str, fecha: date, clientecuit: str) -> dict[str, Any]:
+        """El turno que usa el camión al confirmarlo y, si el productor lo pidió por el bot, su
+        número de orden vigente (infra/052). El número vale las horas de la ventana: puede ser
+        de un turno de ayer. Sin número, el turno del día como siempre. También el destino del
+        turno (vino o mosto) y si la uva es de finca propia o de terceros, para el lagar."""
+        numero = cn.execute(
+            """SELECT n.id,n.numero,n.turno_id FROM fila.numero_orden n
+                 JOIN fila.turno t ON t.id=n.turno_id
+               WHERE n.sede=%s AND n.clientecuit=%s AND n.estado='vigente' AND n.vence_en>=now()
+                 AND t.estado='activo' AND t.camiones_usados<t.camiones
+               ORDER BY n.numero FOR UPDATE OF n,t LIMIT 1""",
+            (sede, clientecuit),
+        ).fetchone()
+        if numero:
+            turno = cn.execute(
+                "SELECT id,destino FROM fila.turno WHERE id=%s", (numero["turno_id"],)
+            ).fetchone()
+        else:
+            turno = cn.execute(
+                """SELECT id,destino FROM fila.turno WHERE sede=%s AND fecha=%s
+                     AND clientecuit=%s AND estado='activo' AND camiones_usados < camiones
+                   ORDER BY creado_en FOR UPDATE LIMIT 1""",
+                (sede, fecha, clientecuit),
+            ).fetchone()
+        if turno:
+            cn.execute(
+                "UPDATE fila.turno SET camiones_usados=camiones_usados+1 WHERE id=%s",
+                (turno["id"],),
+            )
+        propia = cn.execute(
+            "SELECT %s = ANY(cuits_finca_propia) AS propia FROM fila.parametro_fila WHERE id=1",
+            (clientecuit,),
+        ).fetchone()
+        return {
+            "turno_id": turno["id"] if turno else None,
+            "destino": turno["destino"] if turno else None,
+            "numero_id": numero["id"] if numero else None,
+            "numero_orden": numero["numero"] if numero else None,
+            "origen_uva": "propia" if propia and propia["propia"] else "terceros",
+        }
+
+    @staticmethod
+    def _usar_numero(cn, numero_id: int | None, viaje_id: int) -> None:
+        if numero_id is not None:
+            cn.execute(
+                """UPDATE fila.numero_orden SET estado='usado',viaje_id=%s,usado_en=now()
+                   WHERE id=%s""",
+                (viaje_id, numero_id),
+            )
 
     def tablero(self, sede: str) -> dict[str, list[dict[str, Any]]]:
         self.expirar()
@@ -323,30 +388,33 @@ class RepositorioFila:
                 for f in cn.execute(
                     f"""SELECT id,numero_dia,patente,productor_texto,variedad_declarada,
                               confirmado_en,clientecuit,declara_organica,
-                              (turno_id IS NOT NULL) con_turno,{HUELLA}
+                              (turno_id IS NOT NULL) con_turno,numero_orden,destino,origen_uva,{HUELLA}
                               EXISTS (SELECT 1 FROM fila.foto_patente f WHERE f.viaje_id=v.id) foto
                        FROM fila.viaje v WHERE sede=%s AND estado='en_espera'""",
                     (sede,),
                 ).fetchall()
             }
             todos_certificados = self._certificados(cn)
+            lagares = self._lagares(cn, sede)
             espera = []
             for elemento in ordenar(fila, certificados):
                 dato = por_id[elemento.id]
                 dato["grupo"] = grupo(elemento, certificados)
+                dato["lagares"] = lagares_compatibles(lagares, elemento.origen_uva, elemento.destino)
                 dato["organico"] = es_organico(
                     dato["declara_organica"], dato["clientecuit"], todos_certificados
                 )
                 espera.append(dato)
             llamados = cn.execute(
                 f"""SELECT id,numero_dia,patente,productor_texto,variedad_declarada,llamado_en,
-                          recibida_como,{HUELLA}
+                          recibida_como,numero_orden,destino,origen_uva,lagar,{HUELLA}
                           EXISTS (SELECT 1 FROM fila.foto_patente f WHERE f.viaje_id=v.id) foto
                    FROM fila.viaje v
                    WHERE sede=%s AND estado='llamado' ORDER BY llamado_en""",
                 (sede,),
             ).fetchall()
             organica = self._estado_organica(cn, sede)
+            cupo = self._cupo_organica(cn, sede)
             remitos = cn.execute("SELECT * FROM fila.remitos_por_salir(%s)", (sede,)).fetchall()
             recorridos = cn.execute("SELECT * FROM fila.recorridos_micro(%s)", (sede,)).fetchall()
         return {
@@ -354,6 +422,8 @@ class RepositorioFila:
             "espera": espera,
             "llamados": [dict(f) for f in llamados],
             "organica": organica,
+            "cupo_organica": cupo,
+            "lagares": lagares,
             "remitos": [dict(f) for f in remitos],
             "recorridos": [dict(f) for f in recorridos],
         }
@@ -404,17 +474,7 @@ class RepositorioFila:
             if not viaje or viaje["estado"] != "pendiente":
                 raise ValueError("el camión ya no está pendiente")
             fecha = _dia_operativo(momento_cliente)
-            turno = cn.execute(
-                """SELECT id FROM fila.turno WHERE sede=%s AND fecha=%s
-                     AND clientecuit=%s AND estado='activo' AND camiones_usados < camiones
-                   ORDER BY creado_en FOR UPDATE LIMIT 1""",
-                (viaje["sede"], fecha, clientecuit),
-            ).fetchone()
-            if turno:
-                cn.execute(
-                    "UPDATE fila.turno SET camiones_usados=camiones_usados+1 WHERE id=%s",
-                    (turno["id"],),
-                )
+            turno = self._turno_y_numero(cn, viaje["sede"], fecha, clientecuit)
             cn.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                 (f"{viaje['sede']}:{fecha.isoformat()}",),
@@ -424,7 +484,8 @@ class RepositorioFila:
                    WHERE sede=%s AND fecha_operativa=%s""",
                 (viaje["sede"], fecha),
             ).fetchone()["n"]
-            detalle: dict[str, Any] = {"turno": bool(turno)}
+            detalle: dict[str, Any] = {"turno": bool(turno["turno_id"]),
+                                       "numero_orden": turno["numero_orden"]}
             if cambiar_variedad and variedad != viaje.get("variedad_declarada"):
                 detalle["variedad_declarada"] = {
                     "antes": viaje.get("variedad_declarada"),
@@ -435,13 +496,14 @@ class RepositorioFila:
                           clientecodigo=%s,declara_organica=%s,turno_id=%s,
                           confirmado_en=%s,confirmado_por=%s,fecha_operativa=%s,numero_dia=%s,
                           productor_revision_manual=%s,
-                          variedad_declarada=CASE WHEN %s THEN %s ELSE variedad_declarada END
+                          variedad_declarada=CASE WHEN %s THEN %s ELSE variedad_declarada END,
+                          numero_orden=%s,destino=%s,origen_uva=%s
                    WHERE id=%s RETURNING *""",
                 (
                     clientecuit,
                     clientecodigo,
                     declara_organica,
-                    turno["id"] if turno else None,
+                    turno["turno_id"],
                     momento_cliente,
                     actor,
                     fecha,
@@ -449,9 +511,13 @@ class RepositorioFila:
                     productor_revision_manual,
                     cambiar_variedad,
                     variedad,
+                    turno["numero_orden"],
+                    turno["destino"],
+                    turno["origen_uva"],
                     viaje_id,
                 ),
             ).fetchone()
+            self._usar_numero(cn, turno["numero_id"], viaje_id)
             cn.execute(
                 """INSERT INTO fila.evento
                        (id_cliente,viaje_id,tipo,actor,momento_cliente,detalle)
@@ -492,17 +558,7 @@ class RepositorioFila:
                         Jsonb({"alta_directa_id_cliente": str(datos["id_cliente"])}),
                     ),
                 )
-            turno = cn.execute(
-                """SELECT id FROM fila.turno WHERE sede=%s AND fecha=%s
-                     AND clientecuit=%s AND estado='activo' AND camiones_usados<camiones
-                   ORDER BY creado_en FOR UPDATE LIMIT 1""",
-                (datos["sede"], fecha, datos["clientecuit"]),
-            ).fetchone()
-            if turno:
-                cn.execute(
-                    "UPDATE fila.turno SET camiones_usados=camiones_usados+1 WHERE id=%s",
-                    (turno["id"],),
-                )
+            turno = self._turno_y_numero(cn, datos["sede"], fecha, datos["clientecuit"])
             cn.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                 (f"{datos['sede']}:{fecha.isoformat()}",),
@@ -517,9 +573,9 @@ class RepositorioFila:
                    (id_cliente,ticket,productor_texto,sede,patente,chofer_tel,clientecuit,
                     clientecodigo,declara_organica,turno_id,origen,estado,fecha_operativa,
                     numero_dia,confirmado_en,confirmado_por,productor_revision_manual,
-                    variedad_declarada)
+                    variedad_declarada,numero_orden,destino,origen_uva)
                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'guardia','en_espera',
-                           %s,%s,%s,%s,%s,%s) RETURNING *""",
+                           %s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
                 (
                     datos["id_cliente"],
                     secrets.token_urlsafe(32),
@@ -530,15 +586,19 @@ class RepositorioFila:
                     datos["clientecuit"],
                     datos.get("clientecodigo"),
                     datos["declara_organica"],
-                    turno["id"] if turno else None,
+                    turno["turno_id"],
                     fecha,
                     numero,
                     momento,
                     actor,
                     datos.get("productor_revision_manual", False),
                     datos.get("variedad"),
+                    turno["numero_orden"],
+                    turno["destino"],
+                    turno["origen_uva"],
                 ),
             ).fetchone()
+            self._usar_numero(cn, turno["numero_id"], viaje["id"])
             cn.execute(
                 """INSERT INTO fila.evento
                    (id_cliente,viaje_id,tipo,actor,momento_cliente,detalle)
@@ -548,7 +608,7 @@ class RepositorioFila:
                     viaje["id"],
                     actor,
                     momento,
-                    Jsonb({"turno": bool(turno)}),
+                    Jsonb({"turno": bool(turno["turno_id"]), "numero_orden": turno["numero_orden"]}),
                 ),
             )
         return dict(viaje)
@@ -561,7 +621,10 @@ class RepositorioFila:
         id_cliente: UUID,
         momento_cliente: datetime,
         motivo: str | None = None,
+        lagar: int | None = None,
     ) -> dict[str, Any]:
+        """``lagar``: al llamar, para qué lagar (infra/052). Sólo compiten los camiones que pueden
+        ir a ese lagar por su origen (finca propia o terceros) y su destino (vino o mosto)."""
         momento_cliente = _validar_momento(momento_cliente)
         destinos = {
             "llamar": "llamado",
@@ -601,6 +664,14 @@ class RepositorioFila:
                 recibida = recibida_como(estado, organico)
             if accion == "llamar":
                 fila, certificados = self._fila(cn, viaje["sede"])
+                if lagar is not None:
+                    datos_lagar = buscar_lagar(self._lagares(cn, viaje["sede"]), lagar)
+                    if datos_lagar is None:
+                        raise ValueError("ese lagar no existe en esta planta")
+                    fila = para_lagar(fila, datos_lagar)
+                    if not any(e.id == viaje_id for e in fila):
+                        raise ValueError("ese camión no va a ese lagar: revisá el origen y el destino de la uva")
+                    detalle["lagar"] = lagar
                 elegido, salteados = elegir_llamado(fila, certificados, viaje_id, motivo)
                 detalle["salteados"] = salteados
                 for salteado in salteados:
@@ -617,15 +688,15 @@ class RepositorioFila:
                         ),
                     )
             campos = {
-                "llamar": "llamado_en=%s,llamado_por=%s,recibida_como=%s",
+                "llamar": "llamado_en=%s,llamado_por=%s,recibida_como=%s,lagar=%s",
                 "paso": "en_bascula_en=%s",
-                "no_vino": "llamado_en=NULL,llamado_por=NULL,recibida_como=NULL",
+                "no_vino": "llamado_en=NULL,llamado_por=NULL,recibida_como=NULL,lagar=NULL",
                 "rechazar": "cerrado_en=%s,motivo_cierre=%s",
                 "cancelar": "cerrado_en=%s,motivo_cierre=%s",
             }
             parametros: tuple[Any, ...]
             if accion == "llamar":
-                parametros = (destino, momento_cliente, actor, recibida, viaje_id)
+                parametros = (destino, momento_cliente, actor, recibida, lagar, viaje_id)
             elif accion == "paso":
                 parametros = (destino, momento_cliente, viaje_id)
             elif accion in {"rechazar", "cancelar"}:
