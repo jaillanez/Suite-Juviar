@@ -171,6 +171,66 @@ def foto_patente(viaje_id: int, _: Autorizado):
                     headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
+COLUMNAS_REPORTE = (
+    ("fecha", "Fecha"), ("bodega", "Bodega"), ("numero_dia", "N.º del día"), ("numero_orden", "N.º de orden"),
+    ("patente", "Patente"), ("productor", "Productor"), ("vinedo", "Viñedo"), ("variedad", "Variedad"),
+    ("neto", "Kilos"), ("azucar", "Azúcar"), ("brix", "°Brix"), ("destino", "Destino"), ("origen", "Origen"),
+    ("lagar", "Lagar"), ("recibida_como", "Entró como"),
+)
+
+
+def _decimal(valor: Any) -> str:
+    return str(valor).replace(".", ",") if valor is not None else ""
+
+
+def filas_reporte(filas: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Una fila por camión descargado, con el °Brix de báscula (infra/052)."""
+    return [{
+        "fecha": f["fecha"].astimezone(ZONA).strftime("%d/%m/%Y %H:%M") if f.get("fecha") else "",
+        "bodega": NOMBRES.get(f["sede"], f["sede"]), "numero_dia": f.get("numero_dia") or "",
+        "numero_orden": f.get("numero_orden") or "", "patente": f.get("patente") or "",
+        "productor": f.get("productor") or "", "vinedo": f.get("nroinscripto") or "",
+        "variedad": f.get("variedad") or "", "neto": f.get("neto") or "",
+        "azucar": _decimal(f.get("azucar")), "brix": _decimal(f.get("brix")),
+        "destino": {"vino": "Vino", "mosto": "Mosto"}.get(f.get("destino") or "", ""),
+        "origen": {"propia": "Finca propia", "terceros": "Terceros"}.get(f.get("origen_uva") or "", ""),
+        "lagar": f.get("lagar") or "",
+        "recibida_como": {"organica": "Orgánica", "convencional": "Convencional"}.get(f.get("recibida_como") or "", ""),
+    } for f in filas]
+
+
+@router.get("/reporte-descargas")
+def reporte_descargas(_: Autorizado, desde: date, hasta: date, sede: str | None = None):
+    """Camiones descargados en el período, con el °Brix que cargó Báscula. CSV para Excel."""
+    import csv
+    import io
+
+    if hasta < desde or (hasta - desde).days > 400:
+        raise HTTPException(422, "Elegí un período de hasta un año.")
+    lista = [sede] if sede else sedes()
+    if sede and sede not in sedes():
+        raise HTTPException(404, "Bodega inexistente")
+    filas = _leer(
+        """SELECT d.fecha, v.sede, v.numero_dia, v.numero_orden, v.patente,
+                  COALESCE(p.razonsocial, v.productor_texto) AS productor, d.nroinscripto, d.variedad, d.neto,
+                  d.azucar, v.brix, v.destino, v.origen_uva, v.lagar, v.recibida_como
+             FROM fila.viaje v JOIN consulta.descarga_publica d ON d.id_suite = v.descarga_id
+             LEFT JOIN fila.productor p ON p.clientecuit = v.clientecuit
+            WHERE v.sede = ANY(%(sedes)s) AND d.estado = 'descargado'
+              AND (d.fecha AT TIME ZONE 'America/Argentina/San_Juan')::date BETWEEN %(desde)s AND %(hasta)s
+            ORDER BY d.fecha, v.sede, v.numero_dia LIMIT 20000""",
+        {"sedes": lista, "desde": desde, "hasta": hasta})
+    salida = io.StringIO()
+    escritor = csv.writer(salida, delimiter=";")
+    escritor.writerow([titulo for _, titulo in COLUMNAS_REPORTE])
+    for fila in filas_reporte(filas):
+        escritor.writerow([fila[clave] for clave, _ in COLUMNAS_REPORTE])
+    nombre = f"descargas_{desde:%Y%m%d}_{hasta:%Y%m%d}.csv"
+    return Response(content="\ufeff" + salida.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{nombre}"',
+                             "Cache-Control": "private, no-store"})
+
+
 # --- Datos reales para Recepción (misma base y mismo rol de sólo lectura) ------------------
 recepcion = APIRouter(prefix="/recepcion-datos", tags=["recepción"])
 PuedeRecibir = Annotated[object, Depends(exigir_permiso("recepcion.romaneo.crear"))]

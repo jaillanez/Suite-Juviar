@@ -45,9 +45,9 @@ from suite_juviar.plataforma.terceros.api.conversaciones_bot import (
     router as conversaciones_bot_router,
 )
 from suite_juviar.plataforma.terceros.api.envio_clave import encolar_enlace_clave, estado_envios
+from suite_juviar.plataforma.terceros.api.fila_uva import router as fila_uva_router
 from suite_juviar.plataforma.terceros.api.guardias import router as guardias_router
 from suite_juviar.plataforma.terceros.api.lluvia import router as lluvia_router
-from suite_juviar.plataforma.terceros.api.fila_uva import router as fila_uva_router
 from suite_juviar.plataforma.terceros.api.ofertas_uva import router as ofertas_uva_router
 from suite_juviar.plataforma.terceros.api.personal_bot import router as personal_bot_router
 from suite_juviar.plataforma.terceros.api.sesion_organica import router as sesion_organica_router

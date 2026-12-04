@@ -275,6 +275,28 @@ def censo(_: GestionaTurnos, temporada: int | None = Query(default=None, ge=2000
     return {"temporada": t, "resumen": resumen, "filas": filas}
 
 
+@router.get("/turnos-bodega/censo/excesos")
+def excesos_inv(_: GestionaTurnos, temporada: int | None = Query(default=None, ge=2000, le=2100)):
+    """Viñedos que se pasan del censo (ofrecido más ingresado, en todas las plantas) contra los
+    kilos del censo más la tolerancia. Es sólo un aviso: la bodega decide (infra/052)."""
+    from .ofertas_uva import _control_inv
+
+    t = temporada or temporada_actual()
+    filas = _leer(
+        """SELECT DISTINCT o.clientecuit, p.razonsocial FROM fila.oferta o
+             JOIN fila.productor p USING (clientecuit)
+            WHERE o.temporada = %(t)s AND o.estado <> 'desestimada' AND o.vinedo IS NOT NULL""", {"t": t})
+    nombres = {f["clientecuit"]: f["razonsocial"] for f in filas}
+    control = _control_inv(t, list(nombres))
+    excesos = [{**c, "cuit": cuit, "productor": nombres.get(cuit)} for (cuit, _v), c in control.items()
+               if c["exceso_kg"]]
+    sin_censo = [{**c, "cuit": cuit, "productor": nombres.get(cuit)} for (cuit, _v), c in control.items()
+                 if c["censo_kg"] is None]
+    return {"temporada": t, "tolerancia": parametros_fila()["tolerancia_inv"],
+            "excesos": sorted(excesos, key=lambda x: -x["exceso_kg"]),
+            "sin_censo": sorted(sin_censo, key=lambda x: (x["productor"] or "", x["vinedo"]))[:200]}
+
+
 @router.post("/turnos-bodega/censo/vista-previa")
 def vista_previa_censo(entrada: Planilla, _: GestionaTurnos):
     lectura = leer_censo(leer_planilla(entrada.nombre, entrada.bytes()), _validar_mapeo(entrada.mapeo, CAMPOS_CENSO))
