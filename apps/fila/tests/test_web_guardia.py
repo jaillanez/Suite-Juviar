@@ -49,3 +49,10 @@ def test_la_clave_nueva_se_repite_y_se_puede_ver():
     html = guardia("chimbas")
     assert "Repetí la clave nueva" in html and "no coinciden" in html
     assert "const OJO=" in html and "pedirClaveNueva()" in html
+
+
+def test_llamar_por_lagar_y_datos_de_fase3():
+    html, script = _script()
+    assert 'id="porLagar"' in html
+    assert "Llamar al " in script and "siguienteLagar(" in script and "'Lagar '" in script
+    assert "N.º de orden" in script
