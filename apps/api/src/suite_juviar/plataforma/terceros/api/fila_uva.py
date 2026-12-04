@@ -41,7 +41,7 @@ router = APIRouter(tags=["fila de uva"])
 
 TAMANO_MAXIMO = 10 * 1024 * 1024
 FILAS_MAXIMAS = 50_000
-DESCOMPRIMIDO_MAXIMO = 150 * 1024 * 1024  # un .xlsx es un zip: se controla lo que ocupa abierto
+DESCOMPRIMIDO_MAXIMO = 60 * 1024 * 1024  # un .xlsx es un zip: se controla lo que ocupa abierto
 MUESTRA = 30
 
 
@@ -162,19 +162,35 @@ def guardar_planta(sede: str, entrada: ParametrosPlanta, sesion: GestionaTurnos)
 # --- Planillas -------------------------------------------------------------------------------
 
 
+def _controlar_xlsx(contenido: bytes) -> None:
+    """Un .xlsx es un zip: se mide lo que ocupa abierto leyéndolo de a pedazos (no se confía en
+    el tamaño que declara el propio archivo) y se corta apenas pasa el límite."""
+    demasiado = HTTPException(413, "El Excel es demasiado grande. Subí sólo la hoja con los datos.")
+    try:
+        with zipfile.ZipFile(io.BytesIO(contenido)) as comprimido:
+            partes = comprimido.infolist()
+            if len(partes) > 512:
+                raise demasiado
+            total = 0
+            for parte in partes:
+                with comprimido.open(parte) as abierto:
+                    while bloque := abierto.read(1024 * 1024):
+                        total += len(bloque)
+                        if total > DESCOMPRIMIDO_MAXIMO:
+                            raise demasiado
+    except HTTPException:
+        raise
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, ValueError, EOFError, RuntimeError) as exc:
+        raise HTTPException(422, "No se pudo abrir el Excel. Guardalo como .xlsx y probá de nuevo.") from exc
+
+
 def leer_planilla(nombre: str, contenido: bytes) -> list[list[Any]]:
     """Filas de un .xlsx (la primera hoja) o de un .csv (con «;» o «,»)."""
     extension = nombre.lower().rsplit(".", 1)[-1] if "." in nombre else ""
     if extension in {"xlsx", "xlsm"}:
         from openpyxl import load_workbook
 
-        try:
-            with zipfile.ZipFile(io.BytesIO(contenido)) as comprimido:
-                descomprimido = sum(info.file_size for info in comprimido.infolist())
-        except zipfile.BadZipFile as exc:
-            raise HTTPException(422, "No se pudo abrir el Excel. Guardalo como .xlsx y probá de nuevo.") from exc
-        if descomprimido > DESCOMPRIMIDO_MAXIMO:
-            raise HTTPException(413, "El Excel es demasiado grande. Subí sólo la hoja con los datos.")
+        _controlar_xlsx(contenido)
         try:
             libro = load_workbook(io.BytesIO(contenido), read_only=True, data_only=True)
         except Exception as exc:  # el archivo no es un Excel que openpyxl entienda

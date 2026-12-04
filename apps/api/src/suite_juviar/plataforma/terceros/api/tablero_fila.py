@@ -173,9 +173,12 @@ def foto_patente(viaje_id: int, _: Autorizado):
 
 def _celda_csv(valor: Any) -> Any:
     """Un texto que empieza con = + - @ se abriría como fórmula en Excel: se lo marca como texto."""
-    if isinstance(valor, str) and valor[:1] in ("=", "+", "-", "@", "\t", "\r"):
-        return "'" + valor
-    return valor
+    if not isinstance(valor, str):
+        return valor
+    limpio = valor.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    if limpio.lstrip(" \u00a0\ufeff")[:1] in ("=", "+", "-", "@"):
+        return "'" + limpio
+    return limpio
 
 
 COLUMNAS_REPORTE = (
