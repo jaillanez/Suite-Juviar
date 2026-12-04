@@ -171,6 +171,13 @@ def foto_patente(viaje_id: int, _: Autorizado):
                     headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
+def _celda_csv(valor: Any) -> Any:
+    """Un texto que empieza con = + - @ se abriría como fórmula en Excel: se lo marca como texto."""
+    if isinstance(valor, str) and valor[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + valor
+    return valor
+
+
 COLUMNAS_REPORTE = (
     ("fecha", "Fecha"), ("bodega", "Bodega"), ("numero_dia", "N.º del día"), ("numero_orden", "N.º de orden"),
     ("patente", "Patente"), ("productor", "Productor"), ("vinedo", "Viñedo"), ("variedad", "Variedad"),
@@ -224,7 +231,7 @@ def reporte_descargas(_: Autorizado, desde: date, hasta: date, sede: str | None 
     escritor = csv.writer(salida, delimiter=";")
     escritor.writerow([titulo for _, titulo in COLUMNAS_REPORTE])
     for fila in filas_reporte(filas):
-        escritor.writerow([fila[clave] for clave, _ in COLUMNAS_REPORTE])
+        escritor.writerow([_celda_csv(fila[clave]) for clave, _ in COLUMNAS_REPORTE])
     nombre = f"descargas_{desde:%Y%m%d}_{hasta:%Y%m%d}.csv"
     return Response(content="\ufeff" + salida.getvalue(), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{nombre}"',
