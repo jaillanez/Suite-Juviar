@@ -308,3 +308,17 @@ def test_la_foto_sale_a_la_ia_solo_con_clave_y_autorizacion(monkeypatch):
     # El catálogo avisa a la pantalla si la foto saldría de la empresa.
     s, _ = preparado(Lector(ia_externa=True))
     assert cliente("ADMINISTRACION", s).get("/controles-arca/catalogo").json()["lectura_ia_externa"] is True
+
+
+def test_con_qr_marcada_de_mosto_y_cambiar_el_tipo_desde_el_celular():
+    s, _ = preparado()
+    c = cliente("ADMINISTRACION", s)
+    r = c.post("/controles-arca/celular/qr", json={"qr": url_qr(), "foto_base64": FOTO, "tipo_actividad": "mosto"})
+    factura = r.json()["factura"]
+    assert factura["tipo_actividad"] == "mosto" and factura["tipo_actividad_nombre"] == "Mosto"
+    r = c.post(f"/controles-arca/celular/facturas/{factura['id']}/tipo", json={"tipo_actividad": "ninguna"})
+    assert r.status_code == 200 and r.json()["factura"]["tipo_actividad"] == "ninguna"
+    assert {x["numero"]: x["estado"] for x in r.json()["factura"]["controles"]}[6] == "no_aplica"
+    # El cliente de antes sigue mandando «es_uva».
+    r = c.post(f"/controles-arca/celular/facturas/{factura['id']}/uva", json={"es_uva": True})
+    assert r.json()["factura"]["tipo_actividad"] == "uva"

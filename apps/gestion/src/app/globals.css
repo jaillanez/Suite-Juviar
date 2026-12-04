@@ -1329,3 +1329,13 @@ label.tilde input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; f
 .datos-laborales { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px 16px; margin: 12px 0; }
 .datos-laborales dt { font-size: .75rem; color: var(--muted); }
 .datos-laborales dd { margin: 0; font-weight: 600; }
+
+/* Controles ARCA: factura de uva, de mosto o ninguna (control 6) */
+.tipo-actividad { border: 0; margin: 0; padding: 0; grid-column: 1 / -1; min-width: 0; }
+.tipo-actividad legend { padding: 0; margin-bottom: 6px; font-weight: 500; }
+.tipo-actividad div { display: flex; flex-wrap: wrap; gap: 8px; }
+.tipo-actividad .opcion-paso:has(input:checked) { background: #e3f3e8; border-color: #2e7d4f; }
+.tipo-actividad .opcion-paso:has(input:disabled) { opacity: .6; cursor: default; }
+.cel-tipo-actividad legend { font-size: 17px; font-weight: 600; color: #1f2a24; }
+.cel-tipo-actividad .opcion-paso { padding: 8px 16px; font-size: 17px; }
+.cel-tipo-actividad .opcion-paso input { width: 20px; height: 20px; }

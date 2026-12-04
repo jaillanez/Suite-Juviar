@@ -97,7 +97,7 @@ def test_facturas_guardadas_antes_de_la_moneda_se_leen_en_pesos(tmp_path):
     dolares = alta(servicio(), moneda="DOL", cotizacion=1524.5)
     assert pickle.loads(pickle.dumps(dolares)) == dolares
     with pytest.raises(ValueError):
-        object.__new__(Factura).__setstate__([*estado_viejo, "PES", 1.0, False, "de más"])
+        object.__new__(Factura).__setstate__([*estado_viejo, "PES", 1.0, False, "ninguna", "de más"])
 
 
 # --- QR en el servidor --------------------------------------------------------

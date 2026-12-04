@@ -22,6 +22,7 @@ from ..domain.modelos import (
     MONEDAS,
     NOMBRES_CONTROL,
     NOMBRES_ESTADO,
+    TIPOS_ACTIVIDAD,
     TIPOS_COMPROBANTE,
     AccesoARCA,
     Constancia,
@@ -84,6 +85,14 @@ def _clave_foto(factura_id: str) -> str:
     return f"{factura_id}:foto"
 
 
+def tipo_actividad(datos: dict[str, Any]) -> str:
+    """El tipo de la factura para el control 6; los clientes viejos mandan sólo ``es_uva``."""
+    tipo = datos.get("tipo_actividad")
+    if tipo:
+        return str(tipo)
+    return "uva" if datos.get("es_uva") else "ninguna"
+
+
 def _periodo(momento: datetime) -> str:
     """Período de Reproweb: el mes en curso (mm/aaaa), que es el que ARCA deja consultar."""
     return momento.astimezone(HORA_ARGENTINA).strftime("%m/%Y")
@@ -124,6 +133,7 @@ class GestionarControles:
             actualizado_por=actor, actualizado_en=self._reloj(),
             actividades_uva=tuple(datos.get("actividades_uva") or ()),
             reproweb_automatico=bool(datos.get("reproweb_automatico", True)),
+            actividades_mosto=tuple(datos.get("actividades_mosto") or ()),
         )
         self.repo.parametros[PARAMETROS] = nuevos
         return nuevos
@@ -136,6 +146,7 @@ class GestionarControles:
             "url_apocrifas": p.url_apocrifas, "url_rg18": p.url_rg18, "enlaces_impositivo": list(p.enlaces_impositivo),
             "actualizado_por": p.actualizado_por, "actualizado_en": p.actualizado_en,
             "actividades_uva": list(p.actividades_uva), "reproweb_automatico": p.reproweb_automatico,
+            "actividades_mosto": list(p.actividades_mosto),
         }
 
     def catalogo(self) -> dict[str, Any]:
@@ -143,7 +154,7 @@ class GestionarControles:
         acceso, motivo = self._acceso(p, descifrar=False)
         return {
             "empresas": list(EMPRESAS), "tipos_comprobante": {str(k): v for k, v in TIPOS_COMPROBANTE.items()},
-            "autorizaciones": AUTORIZACIONES, "monedas": MONEDAS, "estados": {e.value: n for e, n in NOMBRES_ESTADO.items()},
+            "autorizaciones": AUTORIZACIONES, "monedas": MONEDAS, "tipos_actividad": TIPOS_ACTIVIDAD, "estados": {e.value: n for e, n in NOMBRES_ESTADO.items()},
             "controles": [{"numero": int(c), "nombre": NOMBRES_CONTROL[c], "descripcion": DESCRIPCION_CONTROL[c],
                            "activo": int(c) in p.controles_activos} for c in Control],
             "enlaces_impositivo": list(p.enlaces_impositivo), "ambiente": p.ambiente,
@@ -176,7 +187,7 @@ class GestionarControles:
             "".join((datos.get("codigo_autorizacion") or "").split()), actor, self._reloj(),
             moneda=datos.get("moneda") or "PES",
             cotizacion=1.0 if datos.get("cotizacion") is None else float(datos["cotizacion"]),
-            es_uva=bool(datos.get("es_uva")),
+            tipo_actividad=tipo_actividad(datos),
         )
         with self._bloqueo:
             if any((f.empresa, f.cuit_emisor, f.tipo_comprobante, f.punto_venta, f.numero)
@@ -215,7 +226,8 @@ class GestionarControles:
             "codigo_autorizacion": factura.codigo_autorizacion, "cargada_por": factura.cargada_por,
             "cargada_en": factura.cargada_en, "alerta": factura.alerta, "controles": controles,
             "controlada": bool(factura.resultados), "tiene_foto": _clave_foto(factura.id) in self.repo.archivos,
-            "es_uva": factura.es_uva,
+            "es_uva": factura.es_uva, "tipo_actividad": factura.tipo_actividad,
+            "tipo_actividad_nombre": TIPOS_ACTIVIDAD[factura.tipo_actividad],
             "archivo_factura": ("pdf" if (c := self.repo.archivos.get(_clave_foto(factura.id))) and c.startswith(b"%PDF-")
                                 else "foto" if c else ""),
         }
@@ -244,11 +256,12 @@ class GestionarControles:
         if control is Control.IMPOSITIVO:
             return self._impositivo(factura, previo, p, acceso, motivo, actor)
         if control is Control.ACTIVIDAD:
-            if not factura.es_uva:
-                return self._resultado(control, Estado.NO_APLICA, "No es una factura de uva.", actor)
-            if not p.actividades_uva:
+            if factura.tipo_actividad not in {"uva", "mosto"}:
+                return self._resultado(control, Estado.NO_APLICA, "No es una factura de uva ni de mosto.", actor)
+            if not p.actividades(factura.tipo_actividad):
                 return self._resultado(control, Estado.SIN_CONFIGURAR,
-                                       "Faltan en Parámetros los códigos de actividad admitidos para uva.", actor)
+                                       "Faltan en Parámetros los códigos de actividad admitidos para "
+                                       f"{factura.tipo_actividad}.", actor)
         if control is Control.COMPROBANTE and factura.autorizacion == "CF":
             if p.excluir_controlador_fiscal:
                 return self._resultado(control, Estado.NO_APLICA,
@@ -274,10 +287,12 @@ class GestionarControles:
                     estado, detalle = evaluar_constancia(self._constancia(acceso, p, factura.cuit_emisor, constancias))
                     fuente = f"ARCA, constancia de inscripción (padrón A5), {ambiente}"
                 elif control is Control.ACTIVIDAD:
+                    tipo = factura.tipo_actividad
+                    codigos = p.actividades(tipo)
                     estado, detalle = evaluar_actividad(self._constancia(acceso, p, factura.cuit_emisor, constancias),
-                                                        p.actividades_uva)
+                                                        codigos, tipo)
                     fuente = (f"ARCA, actividades de la constancia de inscripción (padrón A5), {ambiente}; "
-                              f"códigos admitidos para uva: {', '.join(p.actividades_uva)}")
+                              f"lista de {tipo} de Parámetros: {', '.join(codigos)}")
                 else:
                     estado, detalle = evaluar_constatacion(
                         self.conector.constatar(acceso, p.cuit_representante, factura, cuit_empresa),
@@ -415,14 +430,20 @@ class GestionarControles:
         nombre = re.sub(r"[^A-Za-z0-9_-]", "_", f"constancias_{factura.cuit_emisor}_{factura.numero:08d}")
         return f"{nombre}.zip", salida.getvalue()
 
-    def marcar_uva(self, factura_id: str, es_uva: bool, actor: str) -> Factura:
-        """Marca (o desmarca) la factura como de uva y vuelve a correr los controles."""
+    def marcar_tipo(self, factura_id: str, tipo: str, actor: str) -> Factura:
+        """Marca la factura como de uva, de mosto o ninguna y vuelve a correr los controles."""
+        if tipo not in TIPOS_ACTIVIDAD:
+            raise ValueError("Elegí si la factura es de uva, de mosto o ninguna.")
         with self._bloqueo:
             factura = self.obtener(factura_id)
-            if factura.es_uva == bool(es_uva):
+            if factura.tipo_actividad == tipo:
                 return factura
-            self.repo.facturas[factura.id] = replace(factura, es_uva=bool(es_uva))
+            self.repo.facturas[factura.id] = replace(factura, tipo_actividad=tipo, es_uva=tipo == "uva")
         return self.correr(factura_id, actor)
+
+    def marcar_uva(self, factura_id: str, es_uva: bool, actor: str) -> Factura:
+        """Como antes del mosto: marca (o desmarca) la factura como de uva."""
+        return self.marcar_tipo(factura_id, "uva" if es_uva else "ninguna", actor)
 
     def archivo(self, factura_id: str, numero: int) -> tuple[str, bytes]:
         factura = self.obtener(factura_id)
@@ -469,7 +490,8 @@ class GestionarControles:
         return {"estado": "listo", "ya_cargada": ya_cargada, "factura": self.vista(factura)}
 
     def cargar_desde_qr(self, texto_qr: str, foto: bytes, empresa: str | None, actor: str,
-                        empresas: tuple[str, ...] | None = None, es_uva: bool = False) -> dict[str, Any]:
+                        empresas: tuple[str, ...] | None = None, es_uva: bool = False,
+                        tipo: str | None = None) -> dict[str, Any]:
         """Con el QR de ARCA los datos son los autorizados: se da de alta y se controla sin más."""
         validar_archivo(foto)
         qr = leer_qr(texto_qr)
@@ -477,7 +499,7 @@ class GestionarControles:
             "cuit_emisor": qr.cuit_emisor, "razon_social": "", "tipo_comprobante": qr.tipo_comprobante,
             "punto_venta": qr.punto_venta, "numero": qr.numero, "fecha": qr.fecha, "importe_total": qr.importe_total,
             "moneda": qr.moneda, "cotizacion": qr.cotizacion, "autorizacion": qr.autorizacion, "codigo_autorizacion": qr.codigo_autorizacion,
-            "es_uva": es_uva,
+            "tipo_actividad": tipo_actividad({"tipo_actividad": tipo, "es_uva": es_uva}),
         }
         receptora = self.empresa_de(qr.nro_doc_receptor) if qr.nro_doc_receptor else None
         elegida = receptora or empresa
@@ -513,7 +535,7 @@ class GestionarControles:
         return None
 
     def leer_foto(self, foto: bytes, actor: str, empresa: str | None = None, modo: str = "todo",
-                  empresas: tuple[str, ...] | None = None) -> dict[str, Any]:
+                  empresas: tuple[str, ...] | None = None, tipo_factura: str | None = None) -> dict[str, Any]:
         """Foto en la que el celular no encontró el QR.
 
         Primero se busca el QR en el servidor (``modo`` «todo» o «solo_qr»): si aparece uno de ARCA
@@ -526,7 +548,7 @@ class GestionarControles:
             raise ValueError("Modo de lectura desconocido.")
         if modo != "solo_texto" and (texto_qr := self.buscar_qr_en_foto(foto)):
             _registro.info("QR de la factura leído en el servidor (%s).", actor)
-            return {**self.cargar_desde_qr(texto_qr, foto, empresa, actor, empresas), "qr": texto_qr}
+            return {**self.cargar_desde_qr(texto_qr, foto, empresa, actor, empresas, tipo=tipo_factura), "qr": texto_qr}
         texto, motor, aviso = "", "ninguno", ""
         if modo == "solo_qr":
             return {"datos": extraer_datos("", {}, _dia(self._reloj())), "motor": motor, "texto_detectado": False,

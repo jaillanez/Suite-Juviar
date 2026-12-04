@@ -572,7 +572,19 @@ function FirmarCapacitacion({ volver }: { volver: () => void }) {
 
 type EstadoArca = "ok" | "alerta" | "pendiente" | "no_aplica" | "sin_configurar" | "error" | "sin_correr";
 type ControlArca = { numero: number; nombre: string; estado: EstadoArca; estado_nombre: string; detalle: string };
-type FacturaArca = { id: string; empresa: string; cuit_emisor: string; razon_social: string; comprobante: string; fecha: string; importe_total: number; moneda?: string; importe_texto?: string; alerta: boolean; controles: ControlArca[]; es_uva?: boolean };
+type FacturaArca = { id: string; empresa: string; cuit_emisor: string; razon_social: string; comprobante: string; fecha: string; importe_total: number; moneda?: string; importe_texto?: string; alerta: boolean; controles: ControlArca[]; es_uva?: boolean; tipo_actividad?: TipoActividad };
+type TipoActividad = "ninguna" | "uva" | "mosto";
+const TIPOS_ACTIVIDAD: [TipoActividad, string][] = [["uva", "Uva"], ["mosto", "Mosto"], ["ninguna", "Ninguna"]];
+
+/** Uva, mosto o ninguna (control 6): con `valor` cambia en el momento; sin él va dentro del formulario. */
+function ElegirTipoFactura({ valor, inicial, cambiar }: { valor?: TipoActividad; inicial?: TipoActividad; cambiar?: (t: TipoActividad) => void }) {
+  return <fieldset className="tipo-actividad cel-tipo-actividad"><legend>¿Es factura de uva o de mosto?</legend>
+    <div>{TIPOS_ACTIVIDAD.map(([t, nombre]) => <label key={t} className="opcion-paso">
+      <input type="radio" name="tipo_actividad" value={t}
+        {...(valor === undefined ? { defaultChecked: t === (inicial ?? "ninguna") } : { checked: valor === t, onChange: () => cambiar?.(t) })} /> {nombre}
+    </label>)}</div>
+  </fieldset>;
+}
 type DatosFactura = { empresa?: string | null; cuit_emisor: string | null; tipo_comprobante: number | null; punto_venta: number | null; numero: number | null; fecha: string | null; importe_total: number | null; autorizacion: string | null; codigo_autorizacion: string | null };
 // Con PIN, una factura que ya había cargado otra persona vuelve recortada: sin controles ni quién la cargó.
 type FacturaAjena = Pick<FacturaArca, "comprobante" | "empresa" | "cuit_emisor" | "fecha" | "importe_total" | "moneda" | "importe_texto">;
@@ -599,7 +611,7 @@ const pesosAR = (v: number) => v.toLocaleString("es-AR", { style: "currency", cu
 export function ControlarFactura({ volver, subida }: { volver: () => void; subida?: { salir: () => void } }) {
   const entrada = useRef<HTMLInputElement>(null);
   const archivo = useRef<HTMLInputElement>(null);
-  const [esUva, setEsUva] = useState(false); const [arrastrando, setArrastrando] = useState(false);
+  const [tipoActividad, setTipoActividad] = useState<TipoActividad>("ninguna"); const [arrastrando, setArrastrando] = useState(false);
   const [catalogo, setCatalogo] = useState<CatalogoArca | null>(null);
   const [foto, setFoto] = useState<Foto | null>(null);
   const [ocupado, setOcupado] = useState(""); const [error, setError] = useState("");
@@ -622,13 +634,13 @@ export function ControlarFactura({ volver, subida }: { volver: () => void; subid
   }
   async function conQr(f: Foto, empresa?: string) {
     setOcupado("Controlando en ARCA…"); setError("");
-    try { mostrar(await api<RespuestaFactura>("controles-arca/celular/qr", { method: "POST", body: JSON.stringify({ qr: f.qr, foto_base64: f.foto_base64, empresa, es_uva: esUva }) })); }
+    try { mostrar(await api<RespuestaFactura>("controles-arca/celular/qr", { method: "POST", body: JSON.stringify({ qr: f.qr, foto_base64: f.foto_base64, empresa, tipo_actividad: tipoActividad }) })); }
     catch (x) { setError(mensaje(x, "No se pudo controlar la factura. Revisá la conexión y probá de nuevo.")); }
     finally { setOcupado(""); }
   }
   const aMano: Propuesta = { datos: SIN_DATOS, motor: "ninguno", texto_detectado: false, mensaje: "Cargá los datos mirando la factura." };
   async function leer(f: Foto, modo: "todo" | "solo_qr" | "solo_texto") {
-    return api<RespuestaLeer>("controles-arca/celular/leer", { method: "POST", body: JSON.stringify({ foto_base64: f.foto_base64, modo }) });
+    return api<RespuestaLeer>("controles-arca/celular/leer", { method: "POST", body: JSON.stringify({ foto_base64: f.foto_base64, modo, tipo_actividad: tipoActividad }) });
   }
   /** El servidor encontró el QR (muchas veces borroso) que el celular no leyó: es como haberlo leído acá. */
   function conQrDelServidor(r: RespuestaLeer): boolean {
@@ -668,9 +680,9 @@ export function ControlarFactura({ volver, subida }: { volver: () => void; subid
     finally { if (entrada.current) entrada.current.value = ""; if (archivo.current) archivo.current.value = ""; }
   }
   function sacadaSinQr(f: Foto) { setEnVivo(false); otra(); setFoto(f); void sinQr(f); }
-  async function cambiarUva(fa: FacturaArca, valor: boolean) {
+  async function cambiarTipo(fa: FacturaArca, valor: TipoActividad) {
     setOcupado("Controlando en ARCA…"); setError("");
-    try { mostrar(await api<RespuestaFactura>(`controles-arca/celular/facturas/${fa.id}/uva`, { method: "POST", body: JSON.stringify({ es_uva: valor }) })); }
+    try { mostrar(await api<RespuestaFactura>(`controles-arca/celular/facturas/${fa.id}/tipo`, { method: "POST", body: JSON.stringify({ tipo_actividad: valor }) })); }
     catch (x) { setError(mensaje(x, "No se pudo cambiar.")); }
     finally { setOcupado(""); }
   }
@@ -683,7 +695,7 @@ export function ControlarFactura({ volver, subida }: { volver: () => void; subid
       importe_total: importeEscrito(String(f.get("importe_total"))), autorizacion, moneda,
       cotizacion: moneda === "PES" ? 1 : importeEscrito(String(f.get("cotizacion") ?? "")),
       codigo_autorizacion: autorizacion === "CF" ? "" : String(f.get("codigo_autorizacion") ?? "").replace(/\D/g, ""),
-      es_uva: Boolean(f.get("es_uva")),
+      tipo_actividad: String(f.get("tipo_actividad") ?? "ninguna"),
     };
     setOcupado("Controlando en ARCA…"); setError("");
     try { mostrar(await api<RespuestaFactura>("controles-arca/celular/confirmar", { method: "POST", body: JSON.stringify({ factura, foto_base64: foto.foto_base64 }) })); }
@@ -721,7 +733,7 @@ export function ControlarFactura({ volver, subida }: { volver: () => void; subid
       <span className="cel-luz" aria-hidden="true">{s.simbolo}</span>
       <span><strong>{c.nombre}</strong><em>{c.estado_nombre}</em>{c.detalle && <small>{c.detalle}</small>}</span>
     </li>; })}</ul>
-    <label className="cel-casilla"><input type="checkbox" checked={Boolean(fa.es_uva)} onChange={e => void cambiarUva(fa, e.target.checked)} /> Es factura de uva (controla la actividad del proveedor)</label>
+    <ElegirTipoFactura valor={fa.tipo_actividad ?? (fa.es_uva ? "uva" : "ninguna")} cambiar={t => void cambiarTipo(fa, t)} />
     <p className="cel-pie">{subida ? "Administración ve los PDF de cada control y hace el control impositivo en Gestión." : "Los PDF de cada control y el control impositivo están en Gestión, en Controles ARCA."}</p>
     <button className="cel-boton" onClick={camaraEnVivo}>Otra factura</button>
     {!subida && <button className="cel-boton cel-secundario" onClick={volver}>Volver al inicio</button>}
@@ -758,7 +770,7 @@ export function ControlarFactura({ volver, subida }: { volver: () => void; subid
       {moneda !== "PES" && <label>Cotización (pesos por unidad, la de la factura)<input name="cotizacion" inputMode="decimal" pattern="[0-9.,]+" required /></label>}
       <label>Autorización<select name="autorizacion" defaultValue={d.autorizacion ?? ""} required><option value="" disabled>CAE, CAEA, CAI o controlador fiscal</option>{Object.entries(catalogo?.autorizaciones ?? {}).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
       <label>Código de autorización (14 números; vacío si es controlador fiscal)<input name="codigo_autorizacion" inputMode="numeric" defaultValue={d.codigo_autorizacion ?? ""} pattern="[0-9]{14}" /></label>
-      <label className="cel-casilla"><input type="checkbox" name="es_uva" defaultChecked={esUva} /> Es factura de uva</label>
+      <ElegirTipoFactura inicial={tipoActividad} />
       <button className="cel-boton">Confirmar y controlar</button>
     </form>
     {camara}
@@ -771,7 +783,7 @@ export function ControlarFactura({ volver, subida }: { volver: () => void; subid
     {catalogo?.faltantes.map(f => <p key={f} className="cel-aviso">{f}</p>)}
     {error && <p className="cel-error" role="alert">{error}</p>}
     {camara}
-    <label className="cel-casilla"><input type="checkbox" checked={esUva} onChange={e => setEsUva(e.target.checked)} /> Es factura de uva</label>
+    <ElegirTipoFactura valor={tipoActividad} cambiar={setTipoActividad} />
     <div className={`cel-soltar${arrastrando ? " cel-soltar-activo" : ""}`} role="button" tabIndex={0}
       onClick={() => archivo.current?.click()} onKeyDown={e => { if (e.key === "Enter" || e.key === " ") archivo.current?.click(); }}
       onDragOver={e => { e.preventDefault(); setArrastrando(true); }} onDragLeave={() => setArrastrando(false)}

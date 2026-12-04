@@ -12,8 +12,8 @@ queda guardada en PDF.
 4. Autorización del comprobante (CAE, CAI o CAEA): servicio web ``wscdc``. Las facturas
    de controlador fiscal no se controlan (configurable: la normativa cambia).
 5. Agentes de retención (RG 18): listado completo que publica ARCA.
-6. Actividad del proveedor en facturas de uva: las actividades de la constancia de inscripción
-   tienen que estar entre los códigos admitidos para uva (Parámetros).
+6. Actividad del proveedor en facturas de uva o de mosto: las actividades de la constancia de
+   inscripción tienen que estar entre los códigos admitidos para ese tipo (Parámetros).
 
 Los nombres de los PDF siguen la costumbre de Administración:
 ``CUIT_N_DD-MM-AAAA`` y, para el control de la factura, ``CUIT_4_NNNNNNNN_DD-MM-AAAA``.
@@ -60,7 +60,7 @@ NOMBRES_CONTROL = {
     Control.APOCRIFAS: "Facturas apócrifas",
     Control.COMPROBANTE: "Autorización de la factura",
     Control.RG18: "Agentes de retención (RG 18)",
-    Control.ACTIVIDAD: "Actividad del proveedor (uva)",
+    Control.ACTIVIDAD: "Actividad del proveedor (uva y mosto)",
 }
 DESCRIPCION_CONTROL = {
     Control.IMPOSITIVO: "Reproweb (consulta puntual): cómo está calificado el proveedor para retenerle.",
@@ -68,8 +68,13 @@ DESCRIPCION_CONTROL = {
     Control.APOCRIFAS: "Que el proveedor no figure en la base de facturas apócrifas.",
     Control.COMPROBANTE: "Que el CAE, CAI o CAEA de la factura sea válido para esos datos.",
     Control.RG18: "Si el proveedor figura como agente de retención.",
-    Control.ACTIVIDAD: "En facturas de uva, que la actividad del proveedor sea una de las admitidas.",
+    Control.ACTIVIDAD: "En facturas de uva o de mosto, que la actividad del proveedor sea una de las admitidas.",
 }
+# Tipo de factura para el control 6: cada tipo se controla contra su propia lista de actividades.
+TIPOS_ACTIVIDAD = {"ninguna": "Ninguna", "uva": "Uva", "mosto": "Mosto"}
+# Códigos de actividad de ARCA (CLAE) que ENAV admite por defecto en cada tipo.
+ACTIVIDADES_UVA = ("012110", "012121")  # cultivo de vid para vinificar; cultivo de uva de mesa
+ACTIVIDADES_MOSTO = ("012110", "012121", "110211", "103020")  # + elaboración de mosto; de jugos naturales
 AUTOMATICOS = (Control.INSCRIPCION, Control.APOCRIFAS, Control.COMPROBANTE, Control.RG18, Control.ACTIVIDAD)
 
 
@@ -223,12 +228,21 @@ class Factura:
     # El importe total está en esa moneda: así lo constata ARCA.
     moneda: str = PESOS
     cotizacion: float = 1.0
-    # Factura de uva: se controla la actividad del proveedor (control 6).
+    # Factura de uva: se controla la actividad del proveedor (control 6). Queda por compatibilidad
+    # con las guardadas antes del mosto; ahora manda ``tipo_actividad`` (es_uva = tipo «uva»).
     es_uva: bool = False
+    # Tipo para el control 6: «ninguna», «uva» o «mosto».
+    tipo_actividad: str = "ninguna"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "empresa", normalizar_empresa(self.empresa))
-        object.__setattr__(self, "es_uva", bool(self.es_uva))
+        tipo = self.tipo_actividad or "ninguna"
+        if tipo == "ninguna" and self.es_uva:
+            tipo = "uva"
+        if tipo not in TIPOS_ACTIVIDAD:
+            raise ValueError("Elegí si la factura es de uva, de mosto o ninguna.")
+        object.__setattr__(self, "tipo_actividad", tipo)
+        object.__setattr__(self, "es_uva", tipo == "uva")
         if not isinstance(self.moneda, str) or not _MONEDA.match(self.moneda):
             raise ValueError("La moneda tiene que ser un código de ARCA de tres letras o números (PES, DOL, 060…).")
         if self.moneda == PESOS:
@@ -281,6 +295,10 @@ class Factura:
             object.__setattr__(self, campo.name, campo.default)
         # Las guardadas antes de corregir el nombre traen el código viejo de la empresa.
         object.__setattr__(self, "empresa", normalizar_empresa(self.empresa))
+        # Las guardadas antes del mosto sólo tienen «es_uva»: si estaba marcada, es de uva.
+        if self.tipo_actividad not in TIPOS_ACTIVIDAD or (self.tipo_actividad == "ninguna" and self.es_uva):
+            object.__setattr__(self, "tipo_actividad", "uva" if self.es_uva else "ninguna")
+        object.__setattr__(self, "es_uva", self.tipo_actividad == "uva")
 
     def resultado(self, control: Control) -> Resultado | None:
         return next((r for r in self.resultados if r.control == control), None)
@@ -315,17 +333,18 @@ class Parametros:
     enlaces_impositivo: tuple[str, ...] = ENLACES_IMPOSITIVO
     actualizado_por: str = ""
     actualizado_en: datetime | None = None
-    # Códigos de actividad de ARCA admitidos para facturas de uva (control 6).
-    actividades_uva: tuple[str, ...] = ()
+    # Códigos de actividad de ARCA admitidos para facturas de uva (control 6). Vacía, van los de
+    # siempre (ACTIVIDADES_UVA).
+    actividades_uva: tuple[str, ...] = ACTIVIDADES_UVA
     # Control 1 por el servicio web de Reproweb; apagado, queda a mano como antes.
     reproweb_automatico: bool = True
+    # Códigos de actividad de ARCA admitidos para facturas de mosto (control 6). Vacía, los de siempre.
+    actividades_mosto: tuple[str, ...] = ACTIVIDADES_MOSTO
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "cuit_empresas", normalizar_claves(self.cuit_empresas))
-        codigos = tuple(dict.fromkeys("".join(str(c).split()) for c in self.actividades_uva if str(c).strip()))
-        if len(codigos) > 30 or any(not _ACTIVIDAD.match(c) for c in codigos):
-            raise ValueError("Los códigos de actividad son números de ARCA (hasta 30 códigos, de hasta 10 números).")
-        object.__setattr__(self, "actividades_uva", codigos)
+        object.__setattr__(self, "actividades_uva", codigos_actividad(self.actividades_uva, ACTIVIDADES_UVA))
+        object.__setattr__(self, "actividades_mosto", codigos_actividad(self.actividades_mosto, ACTIVIDADES_MOSTO))
         if not self.controles_activos <= {int(c) for c in Control}:
             raise ValueError("Hay un control que no existe.")
         if self.ambiente not in AMBIENTES:
@@ -363,6 +382,28 @@ class Parametros:
         # cargados queda «Falta configurar», y en facturas que no son de uva, «No corresponde»).
         if len(estado) <= [f.name for f in campos].index("actividades_uva"):
             object.__setattr__(self, "controles_activos", frozenset(self.controles_activos) | {int(Control.ACTIVIDAD)})
+        # Una lista vacía (los guardados antes de cargar los códigos) usa los de siempre.
+        if not self.actividades_uva:
+            object.__setattr__(self, "actividades_uva", ACTIVIDADES_UVA)
+        if not self.actividades_mosto:
+            object.__setattr__(self, "actividades_mosto", ACTIVIDADES_MOSTO)
+
+    def actividades(self, tipo: str) -> tuple[str, ...]:
+        """Códigos admitidos para un tipo de factura (vacío si el tipo no se controla)."""
+        return {"uva": self.actividades_uva, "mosto": self.actividades_mosto}.get(tipo, ())
+
+
+def codigos_actividad(codigos: tuple[str, ...] | list[str], defecto: tuple[str, ...]) -> tuple[str, ...]:
+    """Limpia la lista de códigos de actividad; vacía, devuelve la de siempre."""
+    limpios = tuple(dict.fromkeys("".join(str(c).split()) for c in codigos if str(c).strip()))
+    if len(limpios) > 30 or any(not _ACTIVIDAD.match(c) for c in limpios):
+        raise ValueError("Los códigos de actividad son números de ARCA (hasta 30 códigos, de hasta 10 números).")
+    return limpios or defecto
+
+
+def _codigo_comparable(codigo: str) -> str:
+    """ARCA manda el código como número (12110) y la lista lo tiene con el cero adelante (012110)."""
+    return codigo.strip().lstrip("0") or "0"
 
 
 @dataclass(frozen=True, slots=True)
@@ -510,15 +551,17 @@ def evaluar_reproweb(c: CalificacionReproweb) -> tuple[Estado, str]:
     return Estado.OK, " ".join(partes)[:600]
 
 
-def evaluar_actividad(constancia: Constancia, codigos: tuple[str, ...]) -> tuple[Estado, str]:
-    """Factura de uva: alguna actividad del proveedor tiene que estar entre las admitidas."""
+def evaluar_actividad(constancia: Constancia, codigos: tuple[str, ...], tipo: str = "uva") -> tuple[Estado, str]:
+    """Factura de uva o de mosto: alguna actividad del proveedor tiene que estar en la lista de ese tipo."""
+    que = TIPOS_ACTIVIDAD.get(tipo, tipo).lower()
     if not constancia.encontrada:
         return Estado.ALERTA, "ARCA no tiene registrado ese CUIT: no se pueden ver sus actividades."
     if not constancia.actividades:
         return Estado.ALERTA, "La constancia de inscripción no trae actividades del proveedor."
-    admitidas = [f"{d} ({c})" if d else c for c, d in constancia.actividades if c in codigos]
+    lista = {_codigo_comparable(c) for c in codigos}
+    admitidas = [f"{d} ({c})" if d else c for c, d in constancia.actividades if _codigo_comparable(c) in lista]
     if admitidas:
-        return Estado.OK, "Actividad admitida para uva: " + "; ".join(admitidas)[:400] + "."
+        return Estado.OK, (f"Factura de {que}: actividad admitida para {que}: " + "; ".join(admitidas))[:450] + "."
     todas = "; ".join(f"{d} ({c})" if d else c for c, d in constancia.actividades)
-    return Estado.ALERTA, ("Ninguna actividad del proveedor está entre las admitidas para uva. "
-                           f"Figura con: {todas}"[:500] + ".")
+    return Estado.ALERTA, (f"Factura de {que}: ninguna actividad del proveedor está entre las admitidas para "
+                           f"{que} ({', '.join(codigos)}). Figura con: {todas}")[:550] + "."
