@@ -206,8 +206,8 @@ def test_registrar_crea_solo_las_que_faltan():
                                                   "enlace_clave_gestion", "enlace_clave_guardia",
                                                   "invitacion_contacto", "mantenimiento_semanal",
                                                   "mosto_virgen_demorado", "oferta_postergada",
-                                                  "reprogramacion_anulada", "turno_reprogramado_lluvia",
-                                                  "turno_suspendido_lluvia"]
+                                                  "orden_trabajo_nueva", "reprogramacion_anulada",
+                                                  "turno_reprogramado_lluvia", "turno_suspendido_lluvia"]
     # La que lleva un PDF arriba se carga a mano (Meta pide un PDF de ejemplo ya subido).
     assert any(linea.startswith("comprobante_descarga: lleva un PDF") for linea in lineas)
     assert all(c["language"] == "es_AR" and c["category"] == "UTILITY" for c in creadas)

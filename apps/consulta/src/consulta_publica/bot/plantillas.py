@@ -230,12 +230,23 @@ REPROGRAMACION_ANULADA = Plantilla(
                  "reprogramación."),
 )
 
+# Órdenes de trabajo internas de Mantenimiento (infra/054). Todavía NO está enviada a Meta: hasta que
+# se apruebe, el aviso sale como texto (llega si la persona escribió en las últimas 24 h).
+ORDEN_TRABAJO_NUEVA = Plantilla(
+    nombre="orden_trabajo_nueva",
+    cuerpo=("Orden de trabajo nueva {{1}} para {{2}}: {{3}}. La pidió {{4}}. Entrá a Gestión → Equipos y "
+            "activos → Órdenes de trabajo para aprobarla o rechazarla."),
+    ejemplos=("OT-0012", "BOM-0001 Bomba centrífuga", "pierde aceite por el sello", "operario de turno"),
+    descripcion=("Al jefe de Mantenimiento (los celulares elegidos en Parámetros → Órdenes de trabajo), "
+                 "cuando alguien pide una orden de trabajo y el aviso está puesto por WhatsApp."),
+)
+
 CATALOGO: dict[str, Plantilla] = {
     p.nombre: p for p in (TURNOS_ASIGNADOS, OFERTA_POSTERGADA, MOSTO_VIRGEN_DEMORADO, LLEGADA_MICRO,
                           MANTENIMIENTO_SEMANAL, ENLACE_CLAVE_GESTION, ENLACE_CLAVE_GUARDIA,
                           INVITACION_CONTACTO, CAMION_LLAMADO, COMPROBANTE_DESCARGA,
                           TURNO_REPROGRAMADO_LLUVIA, COSECHA_ORGANICA_CERRADA, TURNO_SUSPENDIDO_LLUVIA,
-                          REPROGRAMACION_ANULADA)
+                          REPROGRAMACION_ANULADA, ORDEN_TRABAJO_NUEVA)
 }
 
 

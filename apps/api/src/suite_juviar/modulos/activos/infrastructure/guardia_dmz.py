@@ -48,6 +48,9 @@ class PuertaSinConfigurar:
     def encolar_semanal(self, telefono, semana, texto, parametros) -> bool:
         raise RuntimeError("Falta configurar la conexión con la base de la fila.")
 
+    def encolar_aviso_ot(self, telefono, numero, texto, parametros) -> bool:
+        raise RuntimeError("Falta configurar la conexión con la base de la fila.")
+
 
 class PuertaDMZ:
     def __init__(self, dsn: str) -> None:
@@ -127,6 +130,16 @@ class PuertaDMZ:
                 fila = cn.execute(
                     "SELECT fila.encolar_aviso_semanal_mantenimiento(%s, %s, %s, %s::jsonb) AS nuevo",
                     (telefono, semana, texto, json.dumps(parametros))).fetchone()
+        except psycopg.errors.RaiseException as exc:
+            raise ValueError(exc.diag.message_primary or "la base rechazó el aviso") from exc
+        return bool(fila["nuevo"])
+
+    def encolar_aviso_ot(self, telefono: str, numero: int, texto: str, parametros: list[str]) -> bool:
+        try:
+            with self._conectar() as cn:
+                fila = cn.execute(
+                    "SELECT fila.encolar_aviso_ot_mantenimiento(%s, %s::integer, %s, %s::jsonb) AS nuevo",
+                    (telefono, numero, texto, json.dumps(parametros))).fetchone()
         except psycopg.errors.RaiseException as exc:
             raise ValueError(exc.diag.message_primary or "la base rechazó el aviso") from exc
         return bool(fila["nuevo"])

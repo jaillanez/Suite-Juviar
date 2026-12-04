@@ -17,12 +17,14 @@ from pydantic import BaseModel, Field
 from suite_juviar.plataforma.identidad.api.dependencias import (
     SesionActual,
     enviar_correo_interno,
+    exigir_alguno,
     exigir_identidad_configurada,
     exigir_permiso,
     usuarios_de_la_suite,
 )
 
 from ..application.costos import CostosDeEquipos
+from ..application.ordenes import OrdenesDeTrabajo
 from ..application.preventivo import EnviarCorreo, GestionarPreventivo, ListarUsuarios
 from ..application.remitos import GestionarRemitos
 from ..application.servicios import GestionarActivos
@@ -36,6 +38,7 @@ from ..infrastructure.remito_pdf import remito_pdf
 from ..infrastructure.sqlite import (
     ActivosSQLite,
     CostosSQLite,
+    OrdenesSQLite,
     PreventivoSQLite,
     RemitosSQLite,
     TrabajosSQLite,
@@ -83,6 +86,7 @@ class ActivoEntrada(BaseModel):
     usa_horometro: bool = False  # tiene contador de uso
     medidor: Medidor = "horas"
     horas_actuales: Horas | None = None
+    centro_costo_id: str = Field(default="", max_length=60)  # vacío: sin centro de costos
 
 
 class RepuestoEntrada(BaseModel):
@@ -208,6 +212,7 @@ class ParametrosCostosEntrada(BaseModel):
     costo_hora: Costo | None = None
     aviso_reemplazo: bool = True
     porcentaje_reemplazo: int = Field(default=60, ge=1, le=1000)
+    porcentaje_diferencia_oc: int | None = Field(default=None, ge=0, le=100)  # sin mandar: queda el que estaba
 
 
 class RegresoTallerEntrada(BaseModel):
@@ -217,6 +222,45 @@ class RegresoTallerEntrada(BaseModel):
     empresa: str
     repuestos: list[RepuestoEntrada] = Field(default=[], max_length=30)
     factura: ArchivoEntrada | None = None  # factura o remito valorizado del taller (foto o PDF), opcional
+
+
+class CentroEntrada(BaseModel):
+    codigo: str = Field(min_length=1, max_length=20)
+    nombre: str = Field(min_length=1, max_length=120)
+    activo: bool = True
+
+
+class OcEntrada(BaseModel):
+    numero: str = Field(min_length=1, max_length=40)
+    importe: float = Field(gt=0, lt=1e10, allow_inf_nan=False)
+
+
+class OrdenTrabajoEntrada(BaseModel):
+    codigo: str = Field(min_length=1, max_length=20)
+    pedido: str = Field(min_length=1, max_length=500)
+    origen: Literal["gestion", "celular"] = "gestion"
+
+
+class AprobarOrdenEntrada(BaseModel):
+    asignada_a: str = Field(default="", max_length=120)
+
+
+class RechazoOrdenEntrada(BaseModel):
+    motivo: str = Field(min_length=1, max_length=300)
+
+
+class CierreOrdenEntrada(BaseModel):
+    fecha: date | None = None  # sin fecha: hoy
+    hecho_por: str = Field(min_length=1, max_length=120)
+    trabajo_realizado: str = Field(min_length=1, max_length=1000)
+    minutos: int | None = Field(default=None, ge=1, le=10_000)
+    repuestos: list[RepuestoEntrada] = Field(default=[], max_length=30)
+
+
+class ParametrosOrdenesEntrada(BaseModel):
+    canal: Literal["mail", "whatsapp", "ninguno"] = "mail"
+    destinatarios: list[str] = Field(default=[], max_length=50)
+    telefonos: list[str] = Field(default=[], max_length=20)
 
 
 class BajaEntrada(BaseModel):
@@ -286,15 +330,20 @@ def crear_router(
     exigir_identidad_configurada(entorno)
     repo = ActivosSQLite(ruta_base)
     servicio = GestionarActivos(repo)
+    puerta_trabajos = puerta if puerta is not None and hasattr(puerta, "tomar_trabajos") else PuertaSinConfigurar()
     remitos = GestionarRemitos(RemitosSQLite(ruta_base), servicio, puerta or PuertaSinConfigurar())
     preventivo = GestionarPreventivo(
         PreventivoSQLite(ruta_base), servicio, listar_usuarios or _usuarios_de_la_suite, enviar_correo,
         dias_maximos_taller=lambda: remitos.parametros().dias_maximos_fuera)
     costos = CostosDeEquipos(CostosSQLite(ruta_base), preventivo)
+    servicio.porcentaje_oc = lambda: costos.parametros().porcentaje_diferencia_oc
+    # Órdenes de trabajo internas: el aviso al jefe sale por mail o por el WhatsApp del bot (infra/054).
+    ordenes = OrdenesDeTrabajo(OrdenesSQLite(ruta_base), preventivo, enviar_correo=enviar_correo,
+                               avisar_whatsapp=getattr(puerta_trabajos, "encolar_aviso_ot", None),
+                               celulares=puerta_trabajos.personal_mantenimiento)
     # Trabajo hecho por WhatsApp (infra/047): la misma base de la fila que los remitos.
     trabajos = TrabajosPorWhatsapp(
-        preventivo, TrabajosSQLite(ruta_base),
-        puerta if puerta is not None and hasattr(puerta, "tomar_trabajos") else PuertaSinConfigurar(),
+        preventivo, TrabajosSQLite(ruta_base), puerta_trabajos,
         interpretar=(ia_mantenimiento.interpretar if ia_mantenimiento.disponible() else None)
         if interpretar is _DEL_ENTORNO else interpretar,
         transcribir=(transcripcion.transcribir if transcripcion.disponible() else None)
@@ -312,6 +361,17 @@ def crear_router(
     firmar = [Depends(exigir_permiso("activos.remitos.firmar"))]
     planificar = [Depends(exigir_permiso("activos.preventivo.planificar"))]
     administrar = [Depends(exigir_permiso("parametros.gestionar"))]
+    # Compras y Mantenimiento tipean la OC de la OTT; Compras ve las OTT sin entrar al resto de Mantenimiento.
+    ver_ott = [Depends(exigir_alguno("activos.gestionar", "activos.ott.oc"))]
+    cargar_oc = [Depends(exigir_permiso("activos.ott.oc"))]
+    # El jefe de Mantenimiento (por perfil) aprueba, rechaza y cierra las órdenes de trabajo internas.
+    aprobar_ot = [Depends(exigir_permiso("activos.ot.aprobar"))]
+    ver_centros = [Depends(exigir_alguno("activos.gestionar", "parametros.gestionar"))]
+
+    def mes_actual(desde: date | None, hasta: date | None) -> tuple[date, date]:
+        """Las fechas nunca quedan vacías: del 1.º del mes a hoy."""
+        hoy = preventivo.hoy()
+        return desde or hoy.replace(day=1), hasta or hoy
 
     def hacer(funcion):
         try:
@@ -377,8 +437,14 @@ def crear_router(
     @app.get("/remitos/{remito_id}/pdf", dependencies=operar)
     def pdf_remito(remito_id: str):
         remito = hacer(lambda: remitos.obtener(remito_id))
-        ordenes = {codigo: o["ott"] for codigo, o in remitos.ordenes_de(remito).items()}
-        return Response(remito_pdf(remito, ordenes), media_type="application/pdf", headers={
+        ordenes_taller = {codigo: o["ott"] for codigo, o in remitos.ordenes_de(remito).items()}
+        centros = {}
+        for item in remito.items:
+            activo = repo.activos.get(item.codigo or "")
+            centro = repo.centros.get(activo.centro_costo_id) if activo and activo.centro_costo_id else None
+            if centro:
+                centros[activo.codigo] = centro.texto
+        return Response(remito_pdf(remito, ordenes_taller, centros), media_type="application/pdf", headers={
             "Content-Disposition": f'inline; filename="remito-{remito.numero:06d}.pdf"'})
 
     @app.get("/remitos/{remito_id}/foto", dependencies=operar)
@@ -427,6 +493,17 @@ def crear_router(
                 monto=entrada.monto, numero=entrada.numero))
         return hacer(accion)
 
+    @app.put("/reparaciones/{reparacion_id}/oc", dependencies=cargar_oc)
+    def cargar_orden_compra(reparacion_id: str, entrada: OcEntrada, sesion: SesionActual):
+        return hacer(lambda: servicio.vista_reparacion(servicio.cargar_oc(
+            reparacion_id, entrada.numero, entrada.importe, sesion.actor)))
+
+    @app.get("/ordenes-taller", dependencies=ver_ott)
+    def ordenes_taller(desde: date | None = None, hasta: date | None = None, sin_oc: bool = False,
+                       texto: str | None = None, centro_costo: str | None = None):
+        desde, hasta = mes_actual(desde, hasta)
+        return servicio.ordenes_taller(desde, hasta, sin_oc, texto, centro_costo)
+
     @app.get("/reparaciones/{reparacion_id}/adjuntos/{adjunto_id}", dependencies=operar)
     def ver_adjunto(reparacion_id: str, adjunto_id: str):
         contenido, adjunto = hacer(lambda: servicio.archivo(reparacion_id, adjunto_id))
@@ -437,6 +514,80 @@ def crear_router(
     @app.get("/equipos/{codigo}/gastos", dependencies=operar)
     def gastos_equipo(codigo: str):
         return hacer(lambda: costos.de_equipo(codigo))
+
+    @app.get("/costos/por-centro", dependencies=operar)
+    def gastos_por_centro(desde: date | None = None, hasta: date | None = None, centro_costo: str | None = None):
+        desde, hasta = mes_actual(desde, hasta)
+        return hacer(lambda: costos.por_centro(desde, hasta, centro_costo))
+
+    # --- Centros de costos (lista editable en Parámetros) ---------------------
+    @app.get("/centros-costo", dependencies=ver_centros)
+    def centros_costo(incluir_bajas: bool = True):
+        return [{**asdict(c), "texto": c.texto} for c in servicio.centros(incluir_bajas)]
+
+    @app.post("/centros-costo", status_code=201, dependencies=administrar)
+    def crear_centro(entrada: CentroEntrada, sesion: SesionActual):
+        return hacer(lambda: asdict(servicio.guardar_centro(entrada.codigo, entrada.nombre, sesion.actor,
+                                                            activo=entrada.activo)))
+
+    @app.put("/centros-costo/{centro_id}", dependencies=administrar)
+    def editar_centro(centro_id: str, entrada: CentroEntrada, sesion: SesionActual):
+        return hacer(lambda: asdict(servicio.guardar_centro(entrada.codigo, entrada.nombre, sesion.actor, centro_id,
+                                                            entrada.activo)))
+
+    @app.delete("/centros-costo/{centro_id}", dependencies=administrar)
+    def baja_centro(centro_id: str, sesion: SesionActual):
+        """Baja lógica: no se borra, deja de ofrecerse para los equipos."""
+        return hacer(lambda: asdict(servicio.baja_centro(centro_id, sesion.actor)))
+
+    # --- Órdenes de trabajo internas (OT) -------------------------------------
+    @app.get("/ordenes-trabajo", dependencies=operar)
+    def ordenes_trabajo(estado: str | None = None, desde: date | None = None, hasta: date | None = None,
+                        codigo: str | None = None):
+        desde, hasta = mes_actual(desde, hasta)
+        return hacer(lambda: ordenes.listar(estado, desde, hasta, codigo))
+
+    @app.post("/ordenes-trabajo", status_code=201, dependencies=operar)
+    def pedir_orden(entrada: OrdenTrabajoEntrada, sesion: SesionActual):
+        return hacer(lambda: ordenes.vista(ordenes.pedir(entrada.codigo, entrada.pedido, sesion.actor,
+                                                         entrada.origen)))
+
+    @app.get("/ordenes-trabajo/{orden_id}", dependencies=operar)
+    def ver_orden(orden_id: str):
+        return hacer(lambda: ordenes.vista(ordenes.obtener(orden_id)))
+
+    @app.post("/ordenes-trabajo/{orden_id}/aprobar", dependencies=aprobar_ot)
+    def aprobar_orden(orden_id: str, entrada: AprobarOrdenEntrada, sesion: SesionActual):
+        return hacer(lambda: ordenes.vista(ordenes.aprobar(orden_id, sesion.actor, entrada.asignada_a)))
+
+    @app.post("/ordenes-trabajo/{orden_id}/rechazar", dependencies=aprobar_ot)
+    def rechazar_orden(orden_id: str, entrada: RechazoOrdenEntrada, sesion: SesionActual):
+        return hacer(lambda: ordenes.vista(ordenes.rechazar(orden_id, entrada.motivo, sesion.actor)))
+
+    @app.post("/ordenes-trabajo/{orden_id}/empezar", dependencies=operar)
+    def empezar_orden(orden_id: str, sesion: SesionActual):
+        return hacer(lambda: ordenes.vista(ordenes.empezar(orden_id, sesion.actor)))
+
+    @app.post("/ordenes-trabajo/{orden_id}/cerrar", dependencies=aprobar_ot)
+    def cerrar_orden(orden_id: str, entrada: CierreOrdenEntrada, sesion: SesionActual):
+        return hacer(lambda: ordenes.vista(ordenes.cerrar(
+            orden_id, sesion.actor, fecha=entrada.fecha or preventivo.hoy(), hecho_por=entrada.hecho_por,
+            trabajo_realizado=entrada.trabajo_realizado, minutos=entrada.minutos,
+            repuestos=[r.dominio() for r in entrada.repuestos])))
+
+    @app.get("/parametros-ordenes", dependencies=administrar)
+    def ver_parametros_ordenes():
+        return ordenes.vista_parametros()
+
+    @app.get("/parametros-ordenes/celulares", dependencies=administrar)
+    def celulares_mantenimiento():
+        return ordenes.celulares()
+
+    @app.put("/parametros-ordenes", dependencies=administrar)
+    def guardar_parametros_ordenes(entrada: ParametrosOrdenesEntrada, sesion: SesionActual):
+        hacer(lambda: ordenes.guardar_parametros(entrada.canal, entrada.destinatarios, entrada.telefonos,
+                                                 sesion.actor))
+        return ordenes.vista_parametros()
 
     @app.get("/costos/para-reemplazo", dependencies=operar)
     def para_reemplazo():
@@ -449,7 +600,8 @@ def crear_router(
     @app.put("/parametros-costos", dependencies=administrar)
     def guardar_parametros_costos(entrada: ParametrosCostosEntrada, sesion: SesionActual):
         hacer(lambda: costos.guardar_parametros(entrada.costo_hora, entrada.aviso_reemplazo,
-                                                entrada.porcentaje_reemplazo, sesion.actor))
+                                                entrada.porcentaje_reemplazo, sesion.actor,
+                                                entrada.porcentaje_diferencia_oc))
         return costos.vista_parametros()
 
     @app.post("/mensajes-whatsapp/{mensaje_id}/descartar", status_code=204, dependencies=operar)
@@ -541,8 +693,8 @@ def crear_router(
 
     @app.get("/equipos", dependencies=operar)
     def listar(tipo_id: str | None = None, sector_id: str | None = None, texto: str | None = None,
-               mas_reparados: bool = False, bodega: str | None = None):
-        return servicio.listar(tipo_id, sector_id, texto, mas_reparados, bodega)
+               mas_reparados: bool = False, bodega: str | None = None, centro_costo: str | None = None):
+        return servicio.listar(tipo_id, sector_id, texto, mas_reparados, bodega, centro_costo)
 
     @app.post("/equipos", status_code=201, dependencies=operar)
     def alta(entrada: AltaEntrada, sesion: SesionActual):

@@ -792,7 +792,7 @@ def enviar_avisos_personal(bot, salida) -> int:
             return LLEGADA_MICRO.nombre, [aviso["recorrido"]]
         if aviso["tipo"] == "semanal":
             return aviso.get("plantilla") or MANTENIMIENTO_SEMANAL.nombre, aviso.get("parametros")
-        if aviso["tipo"] == "clave":  # enlace para elegir la clave (infra/048)
+        if aviso["tipo"] in {"clave", "ot"}:  # enlace de la clave (infra/048) y OT nueva (infra/054)
             return aviso.get("plantilla"), aviso.get("parametros")
         return None, None
 

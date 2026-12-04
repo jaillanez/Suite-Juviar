@@ -24,9 +24,11 @@ def _fecha(momento: datetime | None) -> str:
     return momento.astimezone(_ZONA).strftime("%d/%m/%Y %H:%M") if momento else ""
 
 
-def remito_pdf(remito: Remito, ordenes: dict[str, str] | None = None) -> bytes:
-    """`ordenes`: la orden de taller (OTT) de cada equipo que ya salió, por código."""
-    ordenes = ordenes or {}
+def remito_pdf(remito: Remito, ordenes: dict[str, str] | None = None,
+               centros: dict[str, str] | None = None) -> bytes:
+    """`ordenes`: la orden de taller (OTT) de cada equipo que ya salió, por código.
+    `centros`: el centro de costos de cada equipo, por código (va debajo de la descripción)."""
+    ordenes, centros = ordenes or {}, centros or {}
     estilos = getSampleStyleSheet()
     normal = ParagraphStyle("n", parent=estilos["Normal"], fontSize=10, leading=13)
     celda = ParagraphStyle("c", parent=normal, fontSize=9.5, leading=12)
@@ -40,7 +42,9 @@ def remito_pdf(remito: Remito, ordenes: dict[str, str] | None = None) -> bytes:
     filas = [[Paragraph(t, blanca) for t in ("Código", "Orden de taller", "Descripción", "Cant.", "Volvió")]]
     for item in remito.items:
         filas.append([Paragraph(e(item.codigo or "Sin código"), celda),
-                      Paragraph(e(ordenes.get(item.codigo or "", "")), celda), Paragraph(e(item.descripcion), celda),
+                      Paragraph(e(ordenes.get(item.codigo or "", "")), celda),
+                      Paragraph(e(item.descripcion) + (f"<br/><font size=8>Centro de costos: {e(centros[item.codigo])}</font>"
+                                                       if item.codigo in centros else ""), celda),
                       Paragraph(str(item.cantidad), celda), Paragraph(_fecha(item.volvio_en), celda)])
     tabla = Table(filas, colWidths=[28 * mm, 24 * mm, 80 * mm, 13 * mm, 29 * mm], repeatRows=1)
     tabla.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), _VERDE),

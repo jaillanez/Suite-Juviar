@@ -79,6 +79,11 @@ por WhatsApp ahora» sirve para probar y cuenta como el de esa semana.
    `python -m consulta_publica.bot.registrar_plantillas` (sólo crea las que faltan). Mientras
    Meta no la apruebe, el aviso sale como texto común, que sólo llega si la persona escribió en
    las últimas 24 horas.
+4. **Órdenes de trabajo (OT) por WhatsApp** (opcional, sólo si en Parámetros → Órdenes de trabajo
+   el aviso al jefe va por WhatsApp): aplicar `infra/054_ot_mantenimiento_whatsapp.sql` en la DMZ
+   antes de instalar el bot y Gestión nuevos, y mandar a revisión la plantilla
+   `orden_trabajo_nueva` con el mismo `registrar_plantillas`. Por defecto el aviso va por mail y
+   no hace falta nada de esto.
 
 En Parámetros se ve si la IA y la transcripción están configuradas.
 
