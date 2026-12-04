@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Callable, Mapping
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -24,44 +25,59 @@ class FuenteLegajosSimulada:
         return _filtrar(self._personas.values(), apellido, legajo, sector, empresa, texto, dni)
 
 
-class FuenteLegajosDesdePuerto:
-    """Traduce estructuralmente el puerto existente sin importar RRHH/EPP."""
+ORIGEN_EXCEL = "Excel de Nexus"
+ORIGEN_SIMULADO = "Nexus simulado"
 
-    def __init__(self, fuente_existente):
+
+class FuenteLegajosDesdePuerto:
+    """Traduce estructuralmente el puerto existente sin importar RRHH/EPP.
+
+    `extras` devuelve, por legajo, los datos del Excel de Nexus que EPP no usa (CUIL, convenio,
+    categoría, centro de costos, fecha de ingreso, condición y mail)."""
+
+    def __init__(self, fuente_existente,
+                 extras: Callable[[], Mapping[str, Mapping[str, object]]] | None = None):
         self._fuente = fuente_existente
+        self._extras = extras
 
     @property
     def simulada(self) -> bool:
         return self._fuente.fuente != "NEXUS"
 
+    def _datos_extra(self) -> Mapping[str, Mapping[str, object]]:
+        return self._extras() if self._extras is not None else {}
+
+    @staticmethod
+    def _proyectar(p, extras: Mapping[str, Mapping[str, object]]) -> PersonaLegajo:
+        extra = extras.get(p.legajo)
+        if extra is None:
+            return PersonaLegajo(p.legajo, p.nombre_completo, p.empresa, p.sector, p.puesto, _dni(p),
+                                 origen=ORIGEN_SIMULADO)
+
+        def dato(clave: str) -> str:
+            return str(extra.get(clave) or "")
+        return PersonaLegajo(
+            p.legajo, p.nombre_completo, p.empresa, p.sector, p.puesto, _dni(p),
+            cuil=dato("cuil"), convenio=dato("convenio"), categoria=dato("categoria"),
+            centro_costos=dato("centro_costos"), fecha_ingreso=dato("fecha_ingreso"),
+            condicion=dato("condicion"), correo_nexus=dato("correo"), origen=ORIGEN_EXCEL,
+        )
+
     def obtener(self, legajo: str) -> PersonaLegajo | None:
         persona = self._fuente.obtener(legajo)
         if persona is None:
             return None
-        return PersonaLegajo(
-            legajo=persona.legajo,
-            nombre_completo=persona.nombre_completo,
-            empresa=persona.empresa,
-            sector=persona.sector,
-            puesto=persona.puesto,
-            dni=_dni(persona),
-        )
+        return self._proyectar(persona, self._datos_extra())
 
     def buscar(self, *, apellido=None, legajo=None, sector=None, empresa=None, texto=None, dni=None):
-        personas = self._fuente.listar_activos()
-        proyectadas = [
-            PersonaLegajo(p.legajo, p.nombre_completo, p.empresa, p.sector, p.puesto, _dni(p))
-            for p in personas
-        ]
+        extras = self._datos_extra()
+        proyectadas = [self._proyectar(p, extras) for p in self._fuente.listar_activos()]
         return _filtrar(proyectadas, apellido, legajo, sector, empresa, texto, dni)
 
     def buscar_texto(self, texto: str):
         """Busca por cualquier dato que soporte la fuente original (nombre, DNI o legajo)."""
-        personas = self._fuente.buscar(texto)
-        return [
-            PersonaLegajo(p.legajo, p.nombre_completo, p.empresa, p.sector, p.puesto, _dni(p))
-            for p in personas
-        ]
+        extras = self._datos_extra()
+        return [self._proyectar(p, extras) for p in self._fuente.buscar(texto)]
 
 
 def _dni(persona) -> str:

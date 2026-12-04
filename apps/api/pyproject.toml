@@ -83,6 +83,7 @@ containers = [
     "suite_juviar.plataforma.bitacora",
     "suite_juviar.plataforma.outbox",
     "suite_juviar.plataforma.parametria",
+    "suite_juviar.plataforma.padron",
 ]
 
 [[tool.importlinter.contracts]]
@@ -129,6 +130,7 @@ source_modules = [
     "suite_juviar.plataforma.bitacora.domain",
     "suite_juviar.plataforma.outbox.domain",
     "suite_juviar.plataforma.parametria.domain",
+    "suite_juviar.plataforma.padron.domain",
 ]
 forbidden_modules = ["sqlalchemy", "fastapi", "asyncpg", "redis", "alembic", "pydantic"]
 

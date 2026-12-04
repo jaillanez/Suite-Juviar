@@ -89,6 +89,18 @@ def _domicilio_en_linea(d: dict) -> str:
     return " · ".join(partes)
 
 
+def _laborales(datos: dict) -> str:
+    """CUIL, convenio, categoría, centro de costos e ingreso, si los trajo el Excel de Nexus."""
+    partes = [f"{titulo} {escape(str(datos[clave]))}" for clave, titulo in (
+        ("cuil", "CUIL"), ("convenio", "Convenio"), ("categoria", "Categoría"),
+        ("centro_costos", "Centro de costos")) if datos.get(clave)]
+    if datos.get("fecha_ingreso"):
+        partes.append(f"Ingreso {_fecha(str(datos['fecha_ingreso']))}")
+    if datos.get("condicion"):
+        partes.append("Temporario" if datos["condicion"] == "TEMPORARIO" else "Permanente")
+    return f"<p>{' · '.join(partes)}</p>" if partes else ""
+
+
 def _fecha(iso: str | None) -> str:
     return date.fromisoformat(iso).strftime("%d/%m/%Y") if iso else ""
 
@@ -163,9 +175,9 @@ def crear_router(servicio: GestionarLegajo, entorno: str = "prueba") -> APIRoute
             f'{marca}<div class="cabecera">{imagen}<div><h1>{titulo}</h1>'
             f"<p>{escape(datos['nombre_completo'])}</p>"
             f"<p>Legajo {escape(datos['legajo'])}{dni} · {escape(datos['empresa'])} · "
-            f"{escape(datos['sector'])} · {escape(datos['puesto'])}</p></div></div>"
+            f"{escape(datos['sector'])} · {escape(datos['puesto'])}</p>{_laborales(datos)}</div></div>"
             f"{domicilio}"
-            "<p>Datos provenientes de Nexus · sólo lectura</p>"
+            f"<p>Datos provenientes de {escape(str(datos['origen']))} · sólo lectura</p>"
         )
 
     @app.post("/adjuntos", dependencies=[Depends(exigir_permiso("legajo.adjuntos.gestionar"))])
