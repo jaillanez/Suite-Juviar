@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from threading import RLock
 from typing import Any
 from uuid import uuid4
 
+from ..domain.costos import PORCENTAJE_DIFERENCIA_OC, control_oc
 from ..domain.modelos import (
     BODEGAS,
     CLASES_ADJUNTO,
     EMPRESAS,
     Activo,
     AdjuntoReparacion,
+    CentroCosto,
     EstadoActivo,
     LecturaHorometro,
     Movimiento,
@@ -34,7 +37,9 @@ from ..domain.puertos import RepositorioActivos
 ZONA_LOCAL = timezone(timedelta(hours=-3), "San Juan")
 # Datos de la ficha ampliada que se pueden cambiar desde «Editar datos».
 CAMPOS_FICHA = ("descripcion", "marca", "modelo", "numero_serie", "fecha_instalacion", "proveedor",
-                "garantia_hasta", "valor", "datos_tecnicos", "importancia", "usa_horometro", "medidor")
+                "garantia_hasta", "valor", "datos_tecnicos", "importancia", "usa_horometro", "medidor",
+                "centro_costo_id")
+SIN_CENTRO = "sin"  # filtro: los equipos que todavía no tienen centro de costos
 
 
 def _ahora() -> datetime:
@@ -58,8 +63,11 @@ def _mismo_nombre(a: str, b: str) -> bool:
 
 
 class GestionarActivos:
-    def __init__(self, repo: RepositorioActivos) -> None:
+    def __init__(self, repo: RepositorioActivos,
+                 porcentaje_oc: Callable[[], int] = lambda: PORCENTAJE_DIFERENCIA_OC) -> None:
         self.repo = repo
+        # Diferencia con la OC desde la que avisa la OTT (Parámetros → Costos de equipos).
+        self.porcentaje_oc = porcentaje_oc
         # Una sola escritura a la vez: el correlativo no se repite y no se borra un tipo o sector en uso.
         self._bloqueo = RLock()
         self._numerar_reparaciones()
@@ -119,10 +127,80 @@ class GestionarActivos:
             raise LookupError("Ese papel no está en la reparación.")
         return contenido, adjunto
 
-    def vista_reparacion(self, reparacion: Reparacion) -> dict[str, Any]:
+    def vista_reparacion(self, reparacion: Reparacion, porcentaje_oc: int | None = None) -> dict[str, Any]:
         activo = self.repo.activos.get(reparacion.codigo)
+        centro = self.repo.centros.get(activo.centro_costo_id) if activo and activo.centro_costo_id else None
+        porcentaje = self.porcentaje_oc() if porcentaje_oc is None else porcentaje_oc
         return {**asdict(reparacion), "ott": reparacion.ott, "abierta": reparacion.abierta,
-                "descripcion": activo.descripcion if activo else ""}
+                "descripcion": activo.descripcion if activo else "",
+                "centro_costo_id": centro.id if centro else "", "centro_costo": centro.texto if centro else "",
+                **control_oc(reparacion, porcentaje), "porcentaje_oc": porcentaje}
+
+    # --- Orden de Compra (la carga Compras en Oracle; acá se tipea el número y el importe) ---
+    def cargar_oc(self, reparacion_id: str, numero: str, importe: float, actor: str) -> Reparacion:
+        numero = numero.strip().upper()
+        if not numero:
+            raise ValueError("Escribí el número de la orden de compra.")
+        with self._bloqueo:
+            reparacion = self.obtener_reparacion(reparacion_id)
+            nueva = replace(reparacion, oc_numero=numero[:40], oc_importe=importe, oc_por=actor, oc_en=_ahora())
+            self.repo.reparaciones[nueva.id] = nueva
+            return nueva
+
+    def ordenes_taller(self, desde: date | None = None, hasta: date | None = None, sin_oc: bool = False,
+                       texto: str | None = None, centro_costo: str | None = None) -> list[dict[str, Any]]:
+        """Las OTT que salieron entre esas fechas (todas si no se eligen), con o sin OC."""
+        buscado = (texto or "").strip().casefold()
+        porcentaje = self.porcentaje_oc()
+        filas = []
+        for r in self.repo.reparaciones.values():
+            dia = fecha_local(r.salida_en)
+            if (desde and dia < desde) or (hasta and dia > hasta) or (sin_oc and r.tiene_oc):
+                continue
+            fila = self.vista_reparacion(r, porcentaje)
+            if centro_costo and fila["centro_costo_id"] != ("" if centro_costo == SIN_CENTRO else centro_costo):
+                continue
+            if buscado and buscado not in " ".join(str(fila[c]) for c in (
+                    "ott", "codigo", "descripcion", "taller", "motivo", "oc_numero")).casefold():
+                continue
+            filas.append(fila)
+        return sorted(filas, key=lambda f: f["numero"] or 0, reverse=True)
+
+    # --- Centros de costos (se cargan en Parámetros) -----------------------
+    def centros(self, incluir_bajas: bool = True) -> list[CentroCosto]:
+        return sorted((c for c in self.repo.centros.values() if incluir_bajas or c.activo),
+                      key=lambda c: (not c.activo, c.codigo.casefold()))
+
+    def guardar_centro(self, codigo: str, nombre: str, actor: str, centro_id: str | None = None,
+                       activo: bool = True) -> CentroCosto:
+        codigo, nombre = codigo.strip().upper(), nombre.strip()
+        with self._bloqueo:
+            if any(c.id != centro_id and c.codigo.casefold() == codigo.casefold() for c in self.repo.centros.values()):
+                raise ValueError(f"Ya hay un centro de costos con el código {codigo}.")
+            if centro_id:
+                self._centro(centro_id)
+            centro = CentroCosto(centro_id or str(uuid4()), codigo, nombre, activo, actor, _ahora())
+            self.repo.centros[centro.id] = centro
+            return centro
+
+    def baja_centro(self, centro_id: str, actor: str) -> CentroCosto:
+        """Baja lógica: deja de ofrecerse para equipos nuevos; los que ya lo tienen lo siguen mostrando."""
+        with self._bloqueo:
+            centro = replace(self._centro(centro_id), activo=False, actualizado_por=actor, actualizado_en=_ahora())
+            self.repo.centros[centro.id] = centro
+            return centro
+
+    def _centro(self, centro_id: str) -> CentroCosto:
+        try:
+            return self.repo.centros[centro_id]
+        except KeyError:
+            raise LookupError("Centro de costos inexistente.") from None
+
+    def _validar_centro(self, centro_id: str, anterior: str = "") -> None:
+        if not centro_id or centro_id == anterior:
+            return  # sin centro, o el mismo que ya tenía (aunque después se haya dado de baja)
+        if not self._centro(centro_id).activo:
+            raise ValueError("Ese centro de costos está dado de baja: elegí otro.")
 
     def reparaciones_abiertas(self) -> list[dict[str, Any]]:
         """Las que siguen en el taller: a una de ellas se le puede asignar un presupuesto que llegó por WhatsApp."""
@@ -198,6 +276,7 @@ class GestionarActivos:
         tipo = self._tipo(tipo_id)
         self._sector(sector_id)
         extra = {c: _limpio(c, v) for c, v in ficha.items() if c in CAMPOS_FICHA}
+        self._validar_centro(extra.get("centro_costo_id") or "")
         with self._bloqueo:
             patron = re.compile(rf"^{tipo.prefijo}-(\d+)$")
             usados = [int(m.group(1)) for c in self.repo.activos if (m := patron.match(c))]
@@ -223,6 +302,7 @@ class GestionarActivos:
             actual = self.obtener(codigo)
             self._no_de_baja(actual)
             activo = replace(actual, **{c: _limpio(c, v) for c, v in cambios.items()})
+            self._validar_centro(activo.centro_costo_id, actual.centro_costo_id)
             # Sin contador, o con otro contador (de horas a ciclos…), la lectura anterior ya no vale.
             if activo.horas_actuales is not None and (not activo.usa_horometro or activo.medidor != actual.medidor):
                 activo = replace(activo, horas_actuales=None)
@@ -350,9 +430,13 @@ class GestionarActivos:
     def vista(self, activo: Activo) -> dict[str, Any]:
         tipo = self.repo.tipos.get(activo.tipo_id)
         sector = self.repo.sectores.get(activo.sector_id)
+        centro = self.repo.centros.get(activo.centro_costo_id) if activo.centro_costo_id else None
         reparaciones = self._reparaciones_de(activo.codigo)
         return {
             **asdict(activo),
+            "centro_costo": centro.texto if centro else "",
+            "centro_costo_codigo": centro.codigo if centro else "",
+            "centro_costo_activo": centro.activo if centro else True,
             "tipo": tipo.nombre if tipo else "",
             "sector": sector.nombre if sector else "",
             "bodega": sector.bodega if sector else "",
@@ -366,7 +450,8 @@ class GestionarActivos:
 
     def listar(self, tipo_id: str | None = None, sector_id: str | None = None,
                texto: str | None = None, mas_reparados: bool = False,
-               bodega: str | None = None) -> list[dict[str, Any]]:
+               bodega: str | None = None, centro_costo: str | None = None) -> list[dict[str, Any]]:
+        """`centro_costo`: el id del centro, o «sin» para los equipos sin centro."""
         buscado = (texto or "").strip().casefold()
         ott = texto_ott(numero_ott(texto or ""))  # «ott 3» encuentra el equipo de la OTT-0003
         filas = []
@@ -375,11 +460,14 @@ class GestionarActivos:
                 continue
             if sector_id and activo.sector_id != sector_id:
                 continue
+            if centro_costo and activo.centro_costo_id != ("" if centro_costo == SIN_CENTRO else centro_costo):
+                continue
             fila = self.vista(activo)
             if bodega and fila["bodega"] != bodega:
                 continue
             if buscado and buscado not in " ".join(
-                str(fila[c]) for c in ("codigo", "descripcion", "marca", "modelo", "numero_serie", "tipo", "sector", "bodega_nombre")
+                str(fila[c]) for c in ("codigo", "descripcion", "marca", "modelo", "numero_serie", "tipo", "sector",
+                                       "bodega_nombre", "centro_costo")
             ).casefold() and not (ott and ott in fila["ordenes_taller"]):
                 continue
             filas.append(fila)

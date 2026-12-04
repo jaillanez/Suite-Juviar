@@ -20,6 +20,7 @@ class ActivosSQLite:
         self.reparaciones = MapaSQLite(base, "activos.reparaciones")
         self.archivos = MapaSQLite(base, "activos.reparaciones_archivos")
         self.impresora = MapaSQLite(base, "activos.impresora")
+        self.centros = MapaSQLite(base, "activos.centros_costo")
         self._movimientos = ListaSQLite(base, "activos.movimientos")
         self._lecturas = ListaSQLite(base, "activos.lecturas_horometro")
 
@@ -50,6 +51,15 @@ class PreventivoSQLite:
 class CostosSQLite:
     def __init__(self, ruta: str | Path) -> None:
         self.parametros = MapaSQLite(BaseColeccionesSQLite(ruta), "activos.parametros_costos")
+
+
+class OrdenesSQLite:
+    """Órdenes de trabajo internas (OT) y por dónde le llega el aviso al jefe."""
+
+    def __init__(self, ruta: str | Path) -> None:
+        base = BaseColeccionesSQLite(ruta)
+        self.ordenes = MapaSQLite(base, "activos.ordenes_trabajo")
+        self.parametros = MapaSQLite(base, "activos.parametros_ordenes")
 
 
 class RemitosSQLite:

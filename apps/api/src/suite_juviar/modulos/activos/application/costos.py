@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from ..domain.costos import ParametrosCostos, conviene_evaluar, porcentaje_del_valor
@@ -13,7 +13,7 @@ from ..domain.modelos import Activo, EstadoActivo, Reparacion
 from ..domain.preventivo import MantenimientoHecho
 from ..domain.puertos import RepositorioCostos
 from .preventivo import GestionarPreventivo
-from .servicios import fecha_local
+from .servicios import SIN_CENTRO, fecha_local
 
 
 def _ahora() -> datetime:
@@ -33,10 +33,13 @@ class CostosDeEquipos:
         return self.repo.parametros.get("costos") or ParametrosCostos()
 
     def guardar_parametros(self, costo_hora: float | None, aviso_reemplazo: bool, porcentaje_reemplazo: int,
-                           actor: str) -> ParametrosCostos:
-        nuevos = replace(self.parametros(), costo_hora=costo_hora or None, aviso_reemplazo=aviso_reemplazo,
+                           actor: str, porcentaje_diferencia_oc: int | None = None) -> ParametrosCostos:
+        actuales = self.parametros()
+        nuevos = replace(actuales, costo_hora=costo_hora or None, aviso_reemplazo=aviso_reemplazo,
                          porcentaje_reemplazo=porcentaje_reemplazo, actualizado_por=actor,
-                         actualizado_en=self._reloj())
+                         actualizado_en=self._reloj(),
+                         porcentaje_diferencia_oc=actuales.porcentaje_diferencia_oc
+                         if porcentaje_diferencia_oc is None else porcentaje_diferencia_oc)
         self.repo.parametros["costos"] = nuevos
         return nuevos
 
@@ -128,4 +131,54 @@ class CostosDeEquipos:
             "costo_hora": parametros.costo_hora,
             "equipos": sorted(evaluar, key=lambda f: -f["porcentaje"]),
             "sin_valor": sorted(sin_valor, key=lambda f: -f["total"]),
+        }
+
+    # --- Gastos por centro de costos ---------------------------------------
+    def por_centro(self, desde: date, hasta: date, centro_costo: str | None = None) -> dict[str, Any]:
+        """Lo gastado entre esas fechas (talleres, repuestos y tiempo propio), por equipo y con el total de
+        cada centro de costos. `centro_costo`: el id, o «sin» para los equipos sin centro."""
+        if desde > hasta:
+            raise ValueError("La fecha «desde» no puede ser posterior a «hasta».")
+        parametros = self.parametros()
+        centros = {c.id: c for c in self.activos.repo.centros.values()}
+        reparaciones: dict[str, list[Reparacion]] = defaultdict(list)
+        for r in self.activos.repo.reparaciones.values():
+            reparaciones[r.codigo].append(r)
+        hechos: dict[str, list[MantenimientoHecho]] = defaultdict(list)
+        for h in self.preventivo.repo.hechos.values():
+            hechos[h.codigo].append(h)
+        equipos: list[dict[str, Any]] = []
+        totales: dict[str, dict[str, Any]] = {}
+        for activo in self.activos.repo.activos.values():
+            centro_id = activo.centro_costo_id if activo.centro_costo_id in centros else ""
+            if centro_costo and centro_id != ("" if centro_costo == SIN_CENTRO else centro_costo):
+                continue
+            lineas, _ = self._detalle(reparaciones[activo.codigo], hechos[activo.codigo], parametros.costo_hora)
+            lineas = [x for x in lineas if desde <= x["fecha"] <= hasta]
+            if not lineas:
+                continue
+            fila = {
+                "codigo": activo.codigo, "descripcion": activo.descripcion, "estado": activo.estado.value,
+                "centro_costo_id": centro_id, "centro_costo": centros[centro_id].texto if centro_id else "",
+                "taller": round(sum(x["taller"] or 0 for x in lineas), 2),
+                "repuestos": round(sum(x["repuestos"] or 0 for x in lineas), 2),
+                "minutos": sum(x["minutos"] or 0 for x in lineas),
+                "mano_de_obra": round(sum(x["mano_de_obra"] or 0 for x in lineas), 2),
+                "total": round(sum(x["total"] for x in lineas), 2), "trabajos": len(lineas),
+            }
+            equipos.append(fila)
+            total = totales.setdefault(centro_id, {
+                "centro_costo_id": centro_id, "centro_costo": fila["centro_costo"] or "Sin centro de costos",
+                "codigo": centros[centro_id].codigo if centro_id else "",
+                "activo": centros[centro_id].activo if centro_id else True,
+                "equipos": 0, "taller": 0.0, "repuestos": 0.0, "minutos": 0, "mano_de_obra": 0.0, "total": 0.0})
+            total["equipos"] += 1
+            for clave in ("taller", "repuestos", "minutos", "mano_de_obra", "total"):
+                total[clave] = round(total[clave] + fila[clave], 2)
+        return {
+            "desde": desde, "hasta": hasta, "costo_hora": parametros.costo_hora,
+            "centros": sorted(totales.values(), key=lambda t: (not t["codigo"], t["codigo"].casefold())),
+            "equipos": sorted(equipos, key=lambda f: (f["centro_costo"] == "", f["centro_costo"].casefold(),
+                                                      -f["total"])),
+            "total": round(sum(t["total"] for t in totales.values()), 2),
         }

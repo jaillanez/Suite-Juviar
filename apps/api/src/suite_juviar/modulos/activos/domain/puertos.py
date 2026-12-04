@@ -6,7 +6,16 @@ from datetime import datetime
 from typing import Any, Protocol
 
 from .costos import ParametrosCostos
-from .modelos import Activo, LecturaHorometro, Movimiento, Reparacion, Sector, TipoActivo
+from .modelos import (
+    Activo,
+    CentroCosto,
+    LecturaHorometro,
+    Movimiento,
+    Reparacion,
+    Sector,
+    TipoActivo,
+)
+from .ordenes import OrdenTrabajo, ParametrosOrdenes
 from .preventivo import (
     AjusteTarea,
     EnvioAviso,
@@ -23,6 +32,7 @@ class RepositorioActivos(Protocol):
     activos: MutableMapping[str, Activo]
     reparaciones: MutableMapping[str, Reparacion]
     archivos: MutableMapping[str, bytes]  # papeles de las reparaciones, por id del adjunto
+    centros: MutableMapping[str, CentroCosto]
 
     def registrar_movimiento(self, movimiento: Movimiento) -> None: ...
 
@@ -44,6 +54,11 @@ class RepositorioPreventivo(Protocol):
 
 class RepositorioCostos(Protocol):
     parametros: MutableMapping[str, ParametrosCostos]
+
+
+class RepositorioOrdenes(Protocol):
+    ordenes: MutableMapping[str, OrdenTrabajo]
+    parametros: MutableMapping[str, ParametrosOrdenes]
 
 
 class Impresora(Protocol):
@@ -123,6 +138,10 @@ class PuertaTrabajos(Protocol):
         ...
 
     def encolar_semanal(self, telefono: str, semana: str, texto: str, parametros: list[str]) -> bool: ...
+
+    def encolar_aviso_ot(self, telefono: str, numero: int, texto: str, parametros: list[str]) -> bool:
+        """Aviso al jefe de una orden de trabajo nueva (infra/054). False si ya estaba encolado."""
+        ...
 
 
 class RepositorioTrabajos(Protocol):

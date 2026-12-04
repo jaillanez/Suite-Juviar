@@ -208,7 +208,7 @@ function LeerEquipo({ volver, nombre }: { volver: () => void; nombre: string }) 
   const [equipo, setEquipo] = useState<Equipo | null>(null); const [error, setError] = useState(""); const [buscando, setBuscando] = useState(false);
   const [manual, setManual] = useState(false); const [intento, setIntento] = useState(0);
   // Mantenimiento preventivo del equipo: lo que toca hacer, el checklist y la lectura del contador.
-  const [plan, setPlan] = useState<PlanEquipo | null>(null); const [trabajo, setTrabajo] = useState<FilaPlan | "otro" | "lectura" | null>(null);
+  const [plan, setPlan] = useState<PlanEquipo | null>(null); const [trabajo, setTrabajo] = useState<FilaPlan | "otro" | "lectura" | "ot" | null>(null);
   const [listo, setListo] = useState("");
   const leerPlan = useCallback(async (codigo: string) => {
     try { setPlan(await api<PlanEquipo>(`activos/equipos/${encodeURIComponent(codigo)}/preventivo`)); } catch { setPlan(null); }
@@ -220,6 +220,7 @@ function LeerEquipo({ volver, nombre }: { volver: () => void; nombre: string }) 
     finally { setBuscando(false); }
   }, [leerPlan]);
   if (equipo && listo) return <Listo titulo={listo} otra={() => { setListo(""); void leerPlan(equipo.codigo); }} textoOtra="Volver al equipo" inicio={volver} />;
+  if (equipo && trabajo === "ot") return <PedirOrdenCelular codigo={equipo.codigo} volver={() => setTrabajo(null)} guardado={t => { setTrabajo(null); setListo(t); }} />;
   if (equipo && plan && trabajo === "lectura") return <CargarLectura plan={plan} volver={() => setTrabajo(null)} guardado={t => { setTrabajo(null); setListo(t); }} />;
   if (equipo && plan && trabajo) return <Checklist plan={plan} fila={typeof trabajo === "string" ? null : trabajo} nombre={nombre} volver={() => setTrabajo(null)} guardado={t => { setTrabajo(null); setListo(t); }} />;
   if (equipo) return <Pantalla titulo={equipo.descripcion} volver={() => { setEquipo(null); setPlan(null); setIntento(n => n + 1); }}>
@@ -234,6 +235,7 @@ function LeerEquipo({ volver, nombre }: { volver: () => void; nombre: string }) 
       </dl>
     </div>
     {plan && !plan.dado_de_baja && <TareasDelEquipo plan={plan} elegir={setTrabajo} />}
+    {equipo.estado !== "DE_BAJA" && <button className="cel-boton cel-secundario" onClick={() => setTrabajo("ot")}>Pedir una orden de trabajo</button>}
     <h2 className="cel-subtitulo">Reparaciones ({equipo.detalle_reparaciones.length})</h2>
     {equipo.detalle_reparaciones.length ? <ul className="cel-historia">{equipo.detalle_reparaciones.map(r => <li key={r.id}><strong>{r.motivo}</strong><span>{r.taller} · salió {dia(r.salida_en)}{r.regreso_en ? ` · volvió ${dia(r.regreso_en)}` : " · todavía en el taller"}</span>{r.trabajo_realizado && <span>{r.trabajo_realizado}</span>}</li>)}</ul> : <p className="cel-texto">Nunca se mandó a reparar.</p>}
     <h2 className="cel-subtitulo">Movimientos</h2>
@@ -391,6 +393,27 @@ function CargarLectura({ plan, volver, guardado }: { plan: PlanEquipo; volver: (
       <label>Lo que marca ahora ({medidor.unidad})<input name="lectura" type="number" inputMode="decimal" min={0} step="any" required autoFocus /></label>
       {error && <p className="cel-error" role="alert">{error}</p>}
       <button className="cel-boton" disabled={enviando}>{enviando ? "Guardando…" : "Guardar"}</button>
+    </form>
+  </Pantalla>;
+}
+
+/** Orden de trabajo interna (OT) pedida desde el celular: la aprueba el jefe de Mantenimiento. */
+function PedirOrdenCelular({ codigo, volver, guardado }: { codigo: string; volver: () => void; guardado: (texto: string) => void }) {
+  const [error, setError] = useState(""); const [enviando, setEnviando] = useState(false);
+  async function enviar(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault(); setError(""); setEnviando(true);
+    const pedido = String(new FormData(e.currentTarget).get("pedido") || "");
+    try {
+      const ot = await api<{ ot: string }>("activos/ordenes-trabajo", { method: "POST", body: JSON.stringify({ codigo, pedido, origen: "celular" }) });
+      guardado(`Se pidió la ${ot.ot}. Le avisamos al jefe de Mantenimiento.`);
+    } catch (x) { setError(mensaje(x, "No se pudo pedir. Probá de nuevo.")); setEnviando(false); }
+  }
+  return <Pantalla titulo="Pedir una orden de trabajo" paso={codigo} volver={volver}>
+    <p className="cel-texto">Contá qué hay que hacer o qué le pasa al equipo. El jefe de Mantenimiento la aprueba.</p>
+    <form className="cel-form" onSubmit={enviar}>
+      <label>Qué hay que hacer<textarea name="pedido" required maxLength={500} rows={4} autoFocus placeholder="Pierde aceite por el sello…" /></label>
+      {error && <p className="cel-error" role="alert">{error}</p>}
+      <button className="cel-boton" disabled={enviando}>{enviando ? "Enviando…" : "Pedir"}</button>
     </form>
   </Pantalla>;
 }

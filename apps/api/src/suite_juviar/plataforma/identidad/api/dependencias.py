@@ -52,16 +52,19 @@ PERMISOS_POR_PERFIL: dict[str, frozenset[str]] = {
         "epp.matriz.editar", "epp.stock.leer", "epp.entrega.leer",
         "epp.analitica.leer", "capacitacion.gestionar",
     }),
+    # Compras también tipea la Orden de Compra (cargada en Oracle) de cada OTT de Mantenimiento.
     "COMPRAS": frozenset({"suite.acceder", "epp.catalogo.leer", "epp.stock.leer", "epp.stock.editar", "epp.aviso.gestionar", "epp.analitica.leer",
-                         "mosto.leer", "mosto.compras.gestionar", "controles_fiscales.operar"}),
+                         "mosto.leer", "mosto.compras.gestionar", "controles_fiscales.operar", "activos.ott.oc"}),
     # El supervisor pide y aprueba cambios de turno; pasar el tope del mes es excepción de RRHH.
     "SUPERVISOR": frozenset({"suite.acceder", "capacitacion.leer", "turnos.cronograma.leer", "turnos.cronograma.editar",
                              "turnos.cambios.pedir", "turnos.cambios.aprobar"}),
-    "MANTENIMIENTO": frozenset({"suite.acceder", "activos.gestionar"}),
+    "MANTENIMIENTO": frozenset({"suite.acceder", "activos.gestionar", "activos.ott.oc"}),
     # Sólo el Encargado autoriza (firma) los remitos de salida de equipos y herramientas.
-    # También arma el plan de mantenimiento preventivo (tareas por tipo y ajustes por equipo).
+    # También arma el plan de mantenimiento preventivo (tareas por tipo y ajustes por equipo)
+    # y, como jefe de Mantenimiento, aprueba, rechaza y cierra las órdenes de trabajo internas (OT).
     "ENCARGADO_MANTENIMIENTO": frozenset({"suite.acceder", "activos.gestionar", "activos.remitos.firmar",
-                                          "activos.preventivo.planificar"}),
+                                          "activos.preventivo.planificar", "activos.ott.oc",
+                                          "activos.ot.aprobar"}),
     # Mosto: Laboratorio analiza y decide por Calidad; el Jefe de Producción puede aprobar lo
     # que rechazó Calidad y registra descargas; Comercial decide con escasez y cierra contratos.
     "LABORATORIO": frozenset({"suite.acceder", "mosto.leer", "mosto.laboratorio"}),

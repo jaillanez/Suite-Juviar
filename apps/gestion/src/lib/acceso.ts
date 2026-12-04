@@ -12,7 +12,8 @@ export const perfiles: Record<Perfil, { nombre: string; secciones: Seccion[] }> 
   RRHH: { nombre: "RRHH general", secciones: ["inicio", "epp", "seleccion", "capacitaciones", "legajo", "turnos", "whatsapp-rrhh", "configuracion"] },
   MEDICO: { nombre: "Servicio médico", secciones: ["inicio", "salud", "configuracion"] },
   HYS: { nombre: "Higiene y Seguridad", secciones: ["inicio", "epp", "analitica", "capacitaciones", "configuracion"] },
-  COMPRAS: { nombre: "Compras", secciones: ["inicio", "epp", "analitica", "mosto", "controles", "configuracion"] },
+  // En «Equipos y activos» sólo ve las órdenes de taller (OTT) para cargarles la orden de compra.
+  COMPRAS: { nombre: "Compras", secciones: ["inicio", "epp", "analitica", "mosto", "activos", "controles", "configuracion"] },
   SUPERVISOR: { nombre: "Supervisión", secciones: ["inicio", "capacitaciones", "turnos", "configuracion"] },
   MANTENIMIENTO: { nombre: "Mantenimiento", secciones: ["inicio", "activos", "configuracion"] },
   // Además firma (autoriza) los remitos de salida de equipos y herramientas.

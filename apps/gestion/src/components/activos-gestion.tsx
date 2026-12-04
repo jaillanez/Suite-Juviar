@@ -8,6 +8,7 @@ import { Confirmacion, ErrorVisible, FormularioVentana as Formulario, Pestanas, 
 import { LectorCamara } from "./lector-camara";
 import { archivoParaEnviar, CamposArchivo, RemitosGestion } from "./remitos-gestion";
 import { dia, EditorRepuestos, MEDIDORES, PlanDelEquipo, PreventivoGestion, repuestosParaEnviar, type Medidor, type Repuesto, type RepuestoEditable } from "./preventivo-gestion";
+import { FiltroCentro, FormularioOC, GastosPorCentro, leerCentros, OrdenesTaller, OrdenesTrabajo, PedirOrden, puedeCargarOC, SelectorCentro, TextoOC, type CentroCosto, type DatosOC } from "./ordenes-gestion";
 
 type Tipo = { id: string; nombre: string; prefijo: string };
 type Sector = { id: string; nombre: string; bodega: string; bodega_nombre: string };
@@ -19,13 +20,13 @@ type Equipo = Record<string, unknown> & {
   baja_motivo: string; baja_en: string | null; baja_por: string;
   fecha_instalacion: string | null; proveedor: string; garantia_hasta: string | null; valor: number | null;
   datos_tecnicos: string; importancia: "" | "alta" | "media" | "baja"; usa_horometro: boolean; horas_actuales: number | null;
-  medidor?: Medidor;
+  medidor?: Medidor; centro_costo_id?: string; centro_costo?: string; centro_costo_activo?: boolean;
 };
 type Lectura = { horas: number; fecha: string; actor: string; origen: string; medidor?: Medidor };
 const ORIGEN_LECTURA: Record<string, string> = { mantenimiento: "Un mantenimiento", ficha: "La ficha", celular: "El celular", whatsapp: "WhatsApp" };
 type Movimiento = { tipo: string; fecha: string; actor: string; desde_sector: string; hacia_sector: string; detalle: string };
 type Adjunto = { id: string; clase: "presupuesto" | "factura"; tipo: string; nombre: string; monto: number | null; numero: string; origen: string; cargado_por: string; cargado_en: string };
-type Reparacion = { id: string; ott: string; taller: string; motivo: string; salida_en: string; regreso_en: string | null; costo: number | null; trabajo_realizado: string; empresa: string | null; repuestos: Repuesto[]; adjuntos: Adjunto[] };
+type Reparacion = DatosOC & { id: string; ott: string; taller: string; motivo: string; salida_en: string; regreso_en: string | null; costo: number | null; trabajo_realizado: string; empresa: string | null; repuestos: Repuesto[]; adjuntos: Adjunto[] };
 type LineaGasto = { fecha: string; origen: "taller" | "mantenimiento"; ott: string; que: string; detalle: string; minutos: number | null; taller: number | null; repuestos: number; mano_de_obra: number | null; total: number; en_taller: boolean };
 type Gastos = {
   codigo: string; descripcion: string; valor: number | null; taller: number; reparaciones: number; repuestos_taller: number; repuestos_propios: number;
@@ -34,7 +35,7 @@ type Gastos = {
   movimientos?: LineaGasto[]; por_anio?: Array<{ anio: number; total: number; minutos: number }>;
 };
 type ParaReemplazo = { aviso_activo: boolean; porcentaje_aviso: number; costo_hora: number | null; equipos: Gastos[]; sin_valor: Gastos[] };
-type ParametrosCostosDatos = { costo_hora: number | null; aviso_reemplazo: boolean; porcentaje_reemplazo: number; actualizado_por: string; actualizado_en: string | null };
+type ParametrosCostosDatos = { costo_hora: number | null; aviso_reemplazo: boolean; porcentaje_reemplazo: number; porcentaje_diferencia_oc?: number; actualizado_por: string; actualizado_en: string | null };
 type Ficha = Equipo & { historial: Movimiento[]; detalle_reparaciones: Reparacion[]; lecturas_horometro: Lectura[] };
 
 const ESTADOS = { EN_PLANTA: "En planta", EN_TALLER: "En taller externo", DE_BAJA: "De baja" };
@@ -96,6 +97,7 @@ function datosFicha(f: FormData) {
     valor: valor ? Number(valor) : null, datos_tecnicos: texto("datos_tecnicos"), importancia: texto("importancia"), usa_horometro: usa,
     ...(usa && medidor ? { medidor } : {}),
     ...(usa && horas ? { horas_actuales: Number(horas) } : {}),
+    ...(f.has("centro_costo_id") ? { centro_costo_id: texto("centro_costo_id") } : {}),
   };
 }
 
@@ -142,9 +144,10 @@ function SelectorSector({ sectores, nombre = "sector_id", excluir, etiqueta = "S
   </select></label>;
 }
 
-function VentanaEquipo({ codigo, sectores, perfil, cerrar, cambio, vistaInicial = "datos" }: { codigo: string; sectores: Sector[]; perfil: string; cerrar: () => void; cambio: () => void; vistaInicial?: "datos" | "gastos" | "reparaciones" }) {
+function VentanaEquipo({ codigo, sectores, centros, perfil, cerrar, cambio, vistaInicial = "datos" }: { codigo: string; sectores: Sector[]; centros: CentroCosto[]; perfil: string; cerrar: () => void; cambio: () => void; vistaInicial?: "datos" | "gastos" | "reparaciones" }) {
   const [ficha, setFicha] = useState<Ficha | null>(null); const [error, setError] = useState(""); const [aviso, setAviso] = useState("");
-  const [accion, setAccion] = useState<"traslado" | "taller" | "regreso" | "editar" | "etiqueta" | "baja" | "horas" | null>(null);
+  const [accion, setAccion] = useState<"traslado" | "taller" | "regreso" | "editar" | "etiqueta" | "baja" | "horas" | "ot" | null>(null);
+  const [ocDe, setOcDe] = useState<Reparacion | null>(null);
   const [vista, setVista] = useState<"datos" | "gastos" | "preventivo" | "reparaciones" | "historial">(vistaInicial);
   const [gastos, setGastos] = useState<Gastos | null>(null); const [adjuntando, setAdjuntando] = useState<Reparacion | null>(null);
   const [repuestos, setRepuestos] = useState<RepuestoEditable[]>([]);
@@ -173,6 +176,7 @@ function VentanaEquipo({ codigo, sectores, perfil, cerrar, cambio, vistaInicial 
         {ficha.estado !== "DE_BAJA" && <>
           <button onClick={() => { setAviso(""); setAccion("etiqueta"); }}>Imprimir etiqueta</button>
           <button onClick={() => { setAviso(""); setAccion("editar"); }}>Editar datos</button>
+          <button onClick={() => { setAviso(""); setAccion("ot"); }}>Pedir orden de trabajo</button>
         </>}
         {ficha.estado === "EN_PLANTA" && <>
           <button className="peligro" onClick={() => { setAviso(""); setAccion("baja"); }}>Dar de baja</button>
@@ -188,6 +192,7 @@ function VentanaEquipo({ codigo, sectores, perfil, cerrar, cambio, vistaInicial 
       {vista === "datos" && <dl className="ficha">
         <div><dt>Tipo</dt><dd>{ficha.tipo}</dd></div>
         <div><dt>Ubicación</dt><dd>{ubicacion(ficha)}</dd></div>
+        <div><dt>Centro de costos</dt><dd>{ficha.centro_costo ? `${ficha.centro_costo}${ficha.centro_costo_activo === false ? " (de baja)" : ""}` : "Sin cargar"}</dd></div>
         <div><dt>Marca y modelo</dt><dd>{[ficha.marca, ficha.modelo].filter(Boolean).join(" ") || "—"}</dd></div>
         <div><dt>Número de serie</dt><dd>{ficha.numero_serie || "—"}</dd></div>
         <div><dt>Reparaciones externas</dt><dd>{ficha.reparaciones} · {pesos(ficha.costo_reparaciones)}</dd></div>
@@ -218,6 +223,7 @@ function VentanaEquipo({ codigo, sectores, perfil, cerrar, cambio, vistaInicial 
         { clave: "regreso_en", titulo: "Volvió", valor: r => r.regreso_en ? fecha(r.regreso_en) : "En el taller" },
         { clave: "costo", titulo: "Costo", valor: r => r.costo === null ? "—" : pesos(r.costo) },
         { clave: "empresa", titulo: "Factura a", valor: r => r.empresa ? EMPRESAS[r.empresa] ?? r.empresa : "—" },
+        { clave: "oc_numero", titulo: "Orden de compra", valor: r => <span className="acciones"><TextoOC r={r} />{puedeCargarOC(perfil) && <button className="boton-chico" onClick={() => { setAviso(""); setOcDe(r); }}>{r.oc_numero ? "Corregir OC" : "Cargar OC"}</button>}</span> },
         { clave: "trabajo_realizado", titulo: "Trabajo", valor: r => r.trabajo_realizado || "—" },
         { clave: "repuestos", titulo: "Repuestos", valor: r => r.repuestos?.length ? r.repuestos.map(x => `${x.cantidad} × ${x.descripcion}${x.costo != null ? ` (${pesos(x.costo)})` : ""}`).join(", ") : "—" },
         { clave: "adjuntos", titulo: "Presupuesto y factura", valor: r => <span className="acciones">
@@ -269,8 +275,11 @@ function VentanaEquipo({ codigo, sectores, perfil, cerrar, cambio, vistaInicial 
         <label>Marca<input name="marca" maxLength={60} defaultValue={ficha.marca} /></label>
         <label>Modelo<input name="modelo" maxLength={60} defaultValue={ficha.modelo} /></label>
         <label>Número de serie<input name="numero_serie" maxLength={60} defaultValue={ficha.numero_serie} /></label>
+        <SelectorCentro centros={centros} actual={ficha.centro_costo_id ?? ""} />
         <CamposFicha equipo={ficha} />
       </Formulario>}
+      {accion === "ot" && <PedirOrden codigo={ficha.codigo} cerrar={() => setAccion(null)} guardado={ot => { setAccion(null); setAviso(`Se pidió la ${ot.ot}. ${ot.aviso}`); }} />}
+      {ocDe && <FormularioOC reparacion={ocDe} cerrar={() => setOcDe(null)} guardado={() => { setOcDe(null); void hecho("Orden de compra guardada."); }} />}
       {accion === "baja" && <Formulario titulo="Dar de baja" boton="Dar de baja" cerrar={() => setAccion(null)} enviar={async f => { await enviar("/baja", { motivo: f.get("motivo") }); await hecho("Equipo dado de baja."); }}>
         <p className="ayuda">El equipo sigue en la lista marcado «De baja», con todo su historial. Ya no se puede trasladar ni mandar a taller.</p>
         <label>Motivo<input name="motivo" required maxLength={300} autoFocus placeholder="Se reemplazó por una nueva" /></label>
@@ -313,7 +322,14 @@ function Catalogo<T extends Record<string, unknown> & { id: string; nombre: stri
 }
 
 export function ActivosGestion({ perfil }: { perfil: string }) {
-  const [pestana, setPestana] = useState<"equipos" | "preventivo" | "remitos" | "tipos" | "sectores" | "reparados">("equipos");
+  // Compras sólo carga la orden de compra de las OTT: no entra al resto de Mantenimiento.
+  if (perfil === "COMPRAS") return <OrdenesTaller perfil={perfil} />;
+  return <ActivosMantenimiento perfil={perfil} />;
+}
+
+function ActivosMantenimiento({ perfil }: { perfil: string }) {
+  const [pestana, setPestana] = useState<"equipos" | "ot" | "preventivo" | "remitos" | "ott" | "gastos" | "tipos" | "sectores" | "reparados">("equipos");
+  const [centros, setCentros] = useState<CentroCosto[]>([]); const [filtroCentro, setFiltroCentro] = useState(""); const [totalesCentro, setTotalesCentro] = useState(false);
   const [filtroBodegaSector, setFiltroBodegaSector] = useState("");
   const [tipos, setTipos] = useState<Tipo[]>([]); const [sectores, setSectores] = useState<Sector[]>([]);
   const [equipos, setEquipos] = useState<Equipo[] | null>(null); const [masReparados, setMasReparados] = useState<Equipo[]>([]);
@@ -326,8 +342,8 @@ export function ActivosGestion({ perfil }: { perfil: string }) {
 
   async function cargarCatalogos() {
     try {
-      const [t, s] = await Promise.all([api<Tipo[]>("activos/tipos"), api<Sector[]>("activos/sectores")]);
-      setTipos(t); setSectores(s);
+      const [t, s, c] = await Promise.all([api<Tipo[]>("activos/tipos"), api<Sector[]>("activos/sectores"), leerCentros().catch(() => [])]);
+      setTipos(t); setSectores(s); setCentros(c);
     } catch (x) { setError(mensaje(x, "No se pudieron leer los tipos y sectores.")); }
   }
   async function cargarEquipos() {
@@ -335,13 +351,14 @@ export function ActivosGestion({ perfil }: { perfil: string }) {
     if (filtroTipo) filtros.set("tipo_id", filtroTipo);
     if (filtroSector) filtros.set("sector_id", filtroSector);
     if (filtroBodega) filtros.set("bodega", filtroBodega);
+    if (filtroCentro) filtros.set("centro_costo", filtroCentro);
     try {
       const [lista, ranking] = await Promise.all([api<Equipo[]>(`activos/equipos?${filtros}`), api<Equipo[]>("activos/equipos?mas_reparados=true")]);
       setEquipos(lista); setMasReparados(ranking.filter(e => e.reparaciones > 0).slice(0, 10)); setError("");
     } catch (x) { setEquipos([]); setError(mensaje(x, "No se pudieron leer los equipos.")); }
   }
   useEffect(() => { void cargarCatalogos(); }, []);
-  useEffect(() => { void cargarEquipos(); }, [filtroTipo, filtroSector, filtroBodega]);
+  useEffect(() => { void cargarEquipos(); }, [filtroTipo, filtroSector, filtroBodega, filtroCentro]);
   useEffect(() => {
     if (pestana === "reparados") api<ParaReemplazo>("activos/costos/para-reemplazo").then(setReemplazo).catch(x => setError(mensaje(x, "No se pudieron leer los gastos de los equipos.")));
   }, [pestana]);
@@ -367,7 +384,14 @@ export function ActivosGestion({ perfil }: { perfil: string }) {
   }
 
   const faltaCatalogo = !tipos.length || !sectores.length;
-  const pestanas = [["equipos", "Equipos"], ["preventivo", "Preventivo"], ["remitos", "Remitos de salida"], ["tipos", "Tipos"], ["sectores", "Sectores"], ["reparados", "Reparar o reemplazar"]] as const;
+  const pestanas = [["equipos", "Equipos"], ["ot", "Órdenes de trabajo"], ["preventivo", "Preventivo"], ["remitos", "Remitos de salida"], ["ott", "Órdenes de taller"], ["gastos", "Gastos"], ["tipos", "Tipos"], ["sectores", "Sectores"], ["reparados", "Reparar o reemplazar"]] as const;
+  // Totales del listado por centro de costos (con los filtros elegidos).
+  const totales = Object.values((equipos ?? []).reduce<Record<string, { id: string; centro: string; equipos: number; valor: number; reparaciones: number; costo: number }>>((acc, e) => {
+    const id = e.centro_costo_id || "";
+    const t = acc[id] ??= { id, centro: e.centro_costo || "Sin centro de costos", equipos: 0, valor: 0, reparaciones: 0, costo: 0 };
+    t.equipos += 1; t.valor += e.valor ?? 0; t.reparaciones += e.reparaciones; t.costo += e.costo_reparaciones;
+    return acc;
+  }, {})).sort((a, b) => (a.id ? 0 : 1) - (b.id ? 0 : 1) || a.centro.localeCompare(b.centro));
 
   return <>
     <div className="pestanas">
@@ -383,14 +407,23 @@ export function ActivosGestion({ perfil }: { perfil: string }) {
         <label>Tipo<select value={filtroTipo} onChange={e => setFiltroTipo(e.target.value)}><option value="">Todos</option>{tipos.map(t => <option key={t.id} value={t.id}>{t.nombre}</option>)}</select></label>
         <label>Bodega<select value={filtroBodega} onChange={e => { setFiltroBodega(e.target.value); setFiltroSector(""); }}><option value="">Todas</option>{Object.entries(BODEGAS).map(([id, n]) => <option key={id} value={id}>{n}</option>)}</select></label>
         <label>Sector<select value={filtroSector} onChange={e => setFiltroSector(e.target.value)}><option value="">Todos</option>{sectores.filter(s => !filtroBodega || s.bodega === filtroBodega).map(s => <option key={s.id} value={s.id}>{filtroBodega ? s.nombre : `${s.nombre} · ${s.bodega_nombre}`}</option>)}</select></label>
+        <FiltroCentro centros={centros} valor={filtroCentro} cambiar={setFiltroCentro} />
+        <label className="tilde"><input type="checkbox" checked={totalesCentro} onChange={e => setTotalesCentro(e.target.checked)} /> Ver totales por centro de costos</label>
       </div>
       {errorLectura && <ErrorVisible mensaje={errorLectura} />}
       {faltaCatalogo ? <div className="vacio-accion"><p>Para dar de alta equipos primero cargá al menos un tipo y un sector.</p>
         <div className="acciones">{!tipos.length && <button onClick={() => setPestana("tipos")}>Cargar tipos</button>}{!sectores.length && <button onClick={() => setPestana("sectores")}>Cargar sectores</button>}</div></div>
-        : equipos === null ? <p className="ayuda">Cargando…</p> : equipos.length ? <Tabla etiqueta="Equipos" filas={equipos} porPagina={15} alElegir={e => setAbierto(e.codigo)} columnas={[
+        : equipos === null ? <p className="ayuda">Cargando…</p> : equipos.length && totalesCentro ? <Tabla etiqueta="Totales por centro de costos" filas={totales} porPagina={15} alElegir={t => { setFiltroCentro(t.id || "sin"); setTotalesCentro(false); }} columnas={[
+          { clave: "centro", titulo: "Centro de costos" },
+          { clave: "equipos", titulo: "Equipos", valor: t => String(t.equipos) },
+          { clave: "valor", titulo: "Valor de los equipos", valor: t => pesos(t.valor) },
+          { clave: "reparaciones", titulo: "Reparaciones externas", valor: t => String(t.reparaciones) },
+          { clave: "costo", titulo: "Gastado en talleres", valor: t => pesos(t.costo) },
+        ]} /> : equipos.length ? <Tabla etiqueta="Equipos" filas={equipos} porPagina={15} alElegir={e => setAbierto(e.codigo)} columnas={[
           { clave: "codigo", titulo: "Código" },
           { clave: "descripcion", titulo: "Descripción" },
           { clave: "tipo", titulo: "Tipo" },
+          { clave: "centro_costo", titulo: "Centro de costos", valor: e => e.centro_costo || "—" },
           { clave: "bodega_nombre", titulo: "Bodega" },
           { clave: "sector", titulo: "Sector", valor: e => e.estado === "EN_TALLER" ? "En taller" : e.sector },
           { clave: "estado", titulo: "Estado", valor: e => <span className={`estado estado-equipo-${e.estado.toLowerCase()}`}>{ESTADOS[e.estado]}</span> },
@@ -398,6 +431,9 @@ export function ActivosGestion({ perfil }: { perfil: string }) {
         ]} /> : <Vacio>No hay equipos cargados con estos filtros.</Vacio>}
     </section>}
 
+    {pestana === "ot" && <OrdenesTrabajo perfil={perfil} />}
+    {pestana === "ott" && <OrdenesTaller perfil={perfil} />}
+    {pestana === "gastos" && <GastosPorCentro abrirEquipo={c => abrirEn(c, "gastos")} />}
     {pestana === "preventivo" && <PreventivoGestion perfil={perfil} tipos={tipos} sectores={sectores} abrirEquipo={setAbierto} />}
     {pestana === "remitos" && <RemitosGestion perfil={perfil} sectores={sectores} />}
     {pestana === "tipos" && <Catalogo titulo="Tipos de activo" nuevo="Nuevo tipo" ayuda="Bombas, maquinarias, muebles… El prefijo es el comienzo del código de barras: por ejemplo BOM da BOM-0001." items={tipos} ruta="activos/tipos" cambio={() => void cargarCatalogos()}
@@ -452,11 +488,12 @@ export function ActivosGestion({ perfil }: { perfil: string }) {
       <label>Modelo<input name="modelo" maxLength={60} /></label>
       <label>Número de serie<input name="numero_serie" maxLength={60} /></label>
       <SelectorSector sectores={sectores} />
+      <SelectorCentro centros={centros} />
       <details className="mas-datos"><summary>Más datos (opcional): compra, garantía, horómetro…</summary><CamposFicha fechaPorDefecto={hoyLocal()} /></details>
       <p className="ayuda">El código se genera solo y no se repite.</p>
     </Formulario>}
     {camara && <LectorCamara cerrar={() => setCamara(false)} leido={c => { setCamara(false); void abrir(c); }} />}
-    {abierto && <VentanaEquipo key={abierto} codigo={abierto} sectores={sectores} perfil={perfil} vistaInicial={vistaAbierto} cerrar={() => { setAbierto(null); setVistaAbierto("datos"); lector.current?.focus(); }} cambio={() => void cargarEquipos()} />}
+    {abierto && <VentanaEquipo key={abierto} codigo={abierto} sectores={sectores} centros={centros} perfil={perfil} vistaInicial={vistaAbierto} cerrar={() => { setAbierto(null); setVistaAbierto("datos"); lector.current?.focus(); }} cambio={() => void cargarEquipos()} />}
   </>;
 }
 
@@ -469,7 +506,7 @@ export function ParametrosCostos() {
     setOcupado(true); setError(""); setAviso("");
     try {
       const hora = String(f.get("costo_hora") || "").trim();
-      setDatos(await api<ParametrosCostosDatos>("activos/parametros-costos", { method: "PUT", body: JSON.stringify({ costo_hora: hora ? Number(hora) : null, aviso_reemplazo: activo, porcentaje_reemplazo: Number(f.get("porcentaje_reemplazo") || datos?.porcentaje_reemplazo || 60) }) }));
+      setDatos(await api<ParametrosCostosDatos>("activos/parametros-costos", { method: "PUT", body: JSON.stringify({ costo_hora: hora ? Number(hora) : null, aviso_reemplazo: activo, porcentaje_reemplazo: Number(f.get("porcentaje_reemplazo") || datos?.porcentaje_reemplazo || 60), porcentaje_diferencia_oc: Number(f.get("porcentaje_diferencia_oc") ?? datos?.porcentaje_diferencia_oc ?? 10) }) }));
       setAviso("Guardado.");
     } catch (x) { setError(mensaje(x, "No se pudo guardar.")); }
     setOcupado(false);
@@ -483,6 +520,8 @@ export function ParametrosCostos() {
       <label className="tilde"><input type="checkbox" checked={activo} onChange={e => setActivo(e.target.checked)} /> Avisar cuando lo gastado en un equipo se acerque a lo que vale</label>
       <label>Avisar cuando lo gastado pase este porcentaje del valor del equipo (%)<input name="porcentaje_reemplazo" type="number" min={1} max={1000} required disabled={!activo} defaultValue={datos.porcentaje_reemplazo} /></label>
       <p className="ayuda">El aviso sale en la ficha del equipo y en «Equipos y activos → Reparar o reemplazar». Cuenta talleres externos, repuestos y, si está cargado, el costo de la hora. Un equipo sin valor cargado no se puede comparar.</p>
+      <label>Avisar cuando lo que cobró el taller se aleje de la orden de compra más de este porcentaje (%)<input name="porcentaje_diferencia_oc" type="number" min={0} max={100} required defaultValue={datos.porcentaje_diferencia_oc ?? 10} /></label>
+      <p className="ayuda">Se compara la OC de cada orden de taller (OTT) con el costo cargado al volver del taller y con el importe de la factura. Si se aleja más, la OTT lo marca.</p>
       <div className="acciones"><button className="primario" disabled={ocupado}>Guardar</button>{aviso && <span className="ayuda">{aviso}</span>}</div>
       {datos.actualizado_por && <p className="ayuda">Último cambio: {datos.actualizado_por}, {fecha(datos.actualizado_en)}.</p>}
     </form>}

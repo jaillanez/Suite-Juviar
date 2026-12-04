@@ -155,6 +155,32 @@ class Sector:
             raise ValueError("Elegí la bodega: Chimbas, Media Agua o Lavalle.")
 
 
+@dataclass(frozen=True, slots=True)
+class CentroCosto:
+    """Centro de costos al que se imputa lo que se gasta en un equipo. Se da de baja sin borrarlo:
+    los equipos y los gastos viejos siguen mostrando a qué centro fueron."""
+
+    id: str
+    codigo: str
+    nombre: str
+    activo: bool = True
+    actualizado_por: str = ""
+    actualizado_en: datetime | None = None
+
+    __getstate__ = estado_guardado
+    __setstate__ = leer_estado_guardado
+
+    def __post_init__(self) -> None:
+        _obligatorio("El código del centro de costos", self.codigo)
+        _obligatorio("El nombre del centro de costos", self.nombre)
+        if len(self.codigo) > 20:
+            raise ValueError("El código del centro de costos puede tener hasta 20 caracteres.")
+
+    @property
+    def texto(self) -> str:
+        return f"{self.codigo} · {self.nombre}"
+
+
 class EstadoActivo(StrEnum):
     EN_PLANTA = "EN_PLANTA"
     EN_TALLER = "EN_TALLER"
@@ -187,6 +213,8 @@ class Activo:
     horas_actuales: float | None = None  # lo que marca el contador, en la unidad de `medidor`
     # Al final: los equipos guardados antes cuentan horas.
     medidor: str = "horas"  # horas | ciclos | km
+    # Al final: los equipos guardados antes quedan sin centro de costos.
+    centro_costo_id: str = ""
 
     __getstate__ = estado_guardado
     __setstate__ = leer_estado_guardado
@@ -309,6 +337,12 @@ class Reparacion:
     # Al final: las guardadas antes cargan igual (sin número hasta que se les asigna uno, sin papeles).
     numero: int | None = None  # OTT correlativa
     adjuntos: tuple[AdjuntoReparacion, ...] = ()
+    # Orden de Compra que Compras cargó en Oracle y alguien con permiso tipea acá (al final: las
+    # guardadas antes quedan sin OC).
+    oc_numero: str = ""
+    oc_importe: float | None = None
+    oc_por: str = ""
+    oc_en: datetime | None = None
 
     __getstate__ = estado_guardado
 
@@ -325,6 +359,8 @@ class Reparacion:
         _obligatorio("El motivo", self.motivo)
         if self.costo is not None and self.costo < 0:
             raise ValueError("El costo no puede ser negativo.")
+        if self.oc_importe is not None and not 0 < self.oc_importe < 1e10:
+            raise ValueError("El importe de la orden de compra tiene que ser más de cero.")
         if len(self.adjuntos) > ADJUNTOS_MAXIMOS:
             raise ValueError(f"Una reparación puede tener hasta {ADJUNTOS_MAXIMOS} papeles adjuntos.")
 
@@ -335,3 +371,7 @@ class Reparacion:
     @property
     def ott(self) -> str:
         return texto_ott(self.numero)
+
+    @property
+    def tiene_oc(self) -> bool:
+        return bool(self.oc_numero)
