@@ -8,6 +8,7 @@ from pathlib import Path
 from suite_juviar.modulos.activos.api.app import crear_router as crear_activos
 from suite_juviar.modulos.activos.infrastructure.guardia_dmz import PuertaDMZ
 from suite_juviar.modulos.capacitacion.api.app import crear_router as crear_capacitacion
+from suite_juviar.modulos.capacitacion.api.app import crear_router_asistencia_qr
 from suite_juviar.modulos.capacitacion.infrastructure.configuracion_yaml import (
     ConfiguracionCapacitacionYAML,
 )
@@ -34,7 +35,13 @@ from suite_juviar.modulos.legajo.application.servicios import GestionarLegajo
 from suite_juviar.modulos.legajo.infrastructure.simulados import (
     FuenteLegajosDesdePuerto,
 )
-from suite_juviar.modulos.legajo.infrastructure.sqlite import AdjuntosCifradosSQLite, correos_sqlite
+from suite_juviar.modulos.legajo.infrastructure.sqlite import (
+    AdjuntosCifradosSQLite,
+    correos_sqlite,
+    domicilios_sqlite,
+    fotos_sqlite,
+    parametros_sqlite,
+)
 from suite_juviar.modulos.mosto.api.app import crear_router as crear_mosto
 from suite_juviar.modulos.mosto.application.servicios import GestionarMosto
 from suite_juviar.modulos.mosto.infrastructure import avisos as avisos_mosto
@@ -99,6 +106,9 @@ def construir_routers(rrhh):
         fuente_legajos,
         AdjuntosCifradosSQLite(clave_adjuntos, ruta_modulos),
         correos_sqlite(ruta_modulos),
+        fotos=fotos_sqlite(ruta_modulos),
+        domicilios=domicilios_sqlite(ruta_modulos),
+        parametros=parametros_sqlite(ruta_modulos),
     )
     configurar_personal_bot(legajo.buscar, legajo.legajos.obtener)
     salud = GestionarSalud(
@@ -152,7 +162,12 @@ def construir_routers(rrhh):
         "capacitaciones": crear_capacitacion(
             # La invitación a cada dictado sale por la casilla de RRHH al correo cargado en el legajo.
             configuracion_capacitacion, entorno, ruta_modulos, fuente_legajos, correo_de=legajo.correo_de,
+            # El QR de cada dictado lleva a la página pública /asistencia de Gestión.
+            url_publica=os.getenv("SJ_URL_PUBLICA_GESTION", "").strip() or "https://juviar-enav.com.ar",
         ),
+        # Pública, sin sesión: el celular de quien asiste registra la asistencia con el QR del dictado.
+        # Confirma legajo y DNI contra la misma fuente de personal que Legajo.
+        "asistencia-qr": crear_router_asistencia_qr(ruta_modulos, fuente_legajos.obtener),
         "activos": crear_activos(
             entorno, ruta_modulos, puerta=PuertaDMZ(dsn_fila) if dsn_fila else None,
             sincronizar_cada=60 if dsn_fila and os.getenv("SJ_SINCRONIZAR_REMITOS", "1").strip() not in {"0", "false", "no"}

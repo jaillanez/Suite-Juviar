@@ -23,6 +23,10 @@ class CapacitacionEnMemoria:
         # La imagen va aparte para que listar la bandeja no cargue todos los archivos.
         self.archivos_planillas: dict[str, bytes] = {}
         self.invitaciones: dict[str, EnvioInvitacion] = {}
+        # Asistencia por QR: código → dictado, dictado → código, y la ventana de Parámetros.
+        self.qr_codigos: dict[str, str] = {}
+        self.qr_por_dictado: dict[str, str] = {}
+        self.parametros: dict[str, object] = {}
 
     def guardar_tema(self, tema: Tema) -> None:
         self.temas[tema.id] = tema

@@ -1274,6 +1274,25 @@ label.tilde input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; f
 .cel-soltar strong { font-size: 18px; color: #174f3b; }
 .cel-soltar-activo { border-color: #174f3b; background: #e2efe8; }
 .cel-soltar:focus-visible { outline: 3px solid #174f3b; outline-offset: 2px; }
+
+/* Asistencia a capacitación por QR */
+.cel-registrado { font-size: 34px; text-align: center; padding: 32px 16px; }
+.qr-dictado { display: grid; grid-template-columns: minmax(180px, 260px) 1fr; gap: 24px; align-items: start; }
+.qr-dictado .qr-dibujo svg, .qr-proyeccion .qr-dibujo svg { width: 100%; height: auto; display: block; background: #fff; }
+.qr-proyeccion { display: grid; justify-items: center; gap: 12px; text-align: center; }
+.qr-proyeccion .qr-dibujo { width: min(72vh, 90vw); }
+.qr-proyeccion h3 { font-size: 2rem; margin: 0; }
+.qr-proyeccion p { font-size: 1.3rem; margin: 0; }
+@media (max-width: 700px) { .qr-dictado { grid-template-columns: 1fr; } }
+
+/* Foto del trabajador y DDJJ de domicilio en el legajo */
+.ficha-cabecera { display: flex; gap: 16px; align-items: flex-start; }
+.foto-legajo { width: 96px; height: 120px; object-fit: cover; border-radius: 8px; border: 1px solid var(--borde); background: #f2f4f3; flex: none; }
+.foto-legajo-grande { width: 180px; height: 225px; }
+.foto-vacia { display: grid; place-items: center; color: var(--muted); font-size: .85rem; text-align: center; }
+.estado-vencida { background: #fdecee; color: #8a1424; border: 1px solid #f0b8c0; }
+.camara-foto video { width: 100%; max-height: 60vh; border-radius: 12px; background: #000; }
+
 /* Checklist de mantenimiento desde el celular (Fase 2) */
 .cel-prev { border-left-width: 8px; }
 .cel-prev-vencida { border-left-color: #c0392b; }

@@ -31,6 +31,17 @@ la marca `SIN VALIDEZ LEGAL` y también puede imprimirse para firma en papel.
   invitación» en el dictado; la pantalla muestra cuántos convocados no tienen correo. Sin
   casilla configurada el dictado se crea igual y se avisa con un mensaje claro.
 
+- Asistencia por QR: el QR de cada dictado (`GET /dictados/{id}/qr`) se proyecta en la sala y
+  cambia cada minuto (HMAC del dictado y del minuto; vale el actual y el anterior); no se imprime.
+  Lleva a la página pública `/asistencia` de Gestión, que al abrirse recibe un pase firmado de 5
+  minutos para completar legajo y DNI completo. Si el dictado tiene convocados, sólo ellos se
+  registran; si no, cualquiera del padrón. Queda presente con `estado_firma = QR_CELULAR`, la hora
+  del celular y la del servidor; el instructor la anula con motivo como cualquier asistencia. Sólo
+  dentro de la ventana (30 minutos antes a 30 después, en Parámetros), una vez por persona y
+  dictado. La API pública (`/api/v1/asistencia-qr/{código}`) nunca devuelve datos de personas y
+  corta los intentos fallidos por equipo y por legajo (escrito y real); los contadores están en
+  memoria porque la API de Gestión corre en un solo proceso.
+
 ## Deuda técnica y datos pendientes
 
 | Deuda o dato | Estado | Para resolverla |
@@ -40,4 +51,5 @@ la marca `SIN VALIDEZ LEGAL` y también puede imprimirse para firma en papel.
 | API con identidad | PENDIENTE | Exponer el repositorio PostgreSQL sólo cuando exista el perfil real autorizado. |
 | Bitácora de consultas | PENDIENTE | Registrar quién consulta planillas y reportes al incorporar la API con identidad. |
 | Turno e invitación en PostgreSQL | PENDIENTE | El repositorio PostgreSQL (no conectado a la API) no guarda turno ni envíos; agregar columnas al conectarlo. |
+| QR en PostgreSQL | PENDIENTE | El repositorio PostgreSQL no guarda el código del QR ni la hora del celular; agregar columnas al conectarlo. |
 | Transporte de avisos a supervisores | PENDIENTE | Definir destinatarios y conectar el notificador cuando exista la API con identidad. |

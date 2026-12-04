@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import MISSING, dataclass, fields
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta, tzinfo
 from uuid import UUID
 
 
@@ -100,6 +100,13 @@ class Participante:
         _obligatorio("El nombre", self.nombre_completo)
 
 
+# Asistencia que la propia persona registró escaneando el QR del dictado con su celular.
+QR_CELULAR = "QR_CELULAR"
+# Ventana por defecto para registrarse con el QR; se cambia en Parámetros.
+MINUTOS_ANTES_QR = 30
+MINUTOS_DESPUES_QR = 30
+
+
 @dataclass(frozen=True, slots=True)
 class Asistencia:
     dictado_id: str
@@ -107,12 +114,27 @@ class Asistencia:
     presente: bool
     firma_id: UUID | None
     estado_firma: str
+    # Van al final: las asistencias guardadas antes no los tienen y se leen en None.
+    registrada_en: datetime | None = None
+    hora_dispositivo: str | None = None
+
+    __getstate__ = _estado
+    __setstate__ = _leer_estado_guardado
 
     def __post_init__(self) -> None:
         _obligatorio("El dictado", self.dictado_id)
         _obligatorio("El estado de firma", self.estado_firma)
         if not self.presente and self.firma_id is not None:
             raise ValueError("Una ausencia no puede tener firma de asistencia")
+
+
+def ventana_qr(dictado: Dictado, minutos_antes: int, minutos_despues: int,
+              zona: tzinfo) -> tuple[datetime, datetime]:
+    """Desde cuándo y hasta cuándo se puede registrar la asistencia con el QR. Un dictado sin turno
+    (los cargados antes de que existiera) abre todo el día de la fecha."""
+    desde = datetime.combine(dictado.fecha, dictado.hora_desde or time(0, 0), zona)
+    hasta = datetime.combine(dictado.fecha, dictado.hora_hasta or time(23, 59, 59), zona)
+    return desde - timedelta(minutes=minutos_antes), hasta + timedelta(minutes=minutos_despues)
 
 
 @dataclass(frozen=True, slots=True)

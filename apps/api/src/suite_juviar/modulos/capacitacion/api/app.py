@@ -5,8 +5,8 @@ from dataclasses import asdict
 from datetime import UTC, date, datetime, time
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException
-from fastapi.responses import PlainTextResponse
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from suite_juviar.plataforma.firma.domain.entidades import MetodoFirmaElectronica
@@ -18,6 +18,7 @@ from suite_juviar.plataforma.identidad.api.dependencias import (
     exigir_permiso,
 )
 
+from ..application.asistencia_qr import AsistenciaPorQR, ErrorQR, ObtenerPersona
 from ..application.importacion_historica import ImportacionesHistoricas
 from ..application.invitaciones import CorreoDe, EnviarCorreo, InvitarDictado
 from ..application.planillas import PlanillasEscaneadas
@@ -25,9 +26,11 @@ from ..application.servicios import (
     AnularAsistencia,
     RegistrarAsistencia,
     ReportesCapacitacion,
+    planilla_html,
     planilla_imprimible,
 )
 from ..domain.modelos import (
+    QR_CELULAR,
     Dictado,
     EnvioInvitacion,
     FilaPlanilla,
@@ -37,6 +40,7 @@ from ..domain.modelos import (
 )
 from ..domain.puertos import LectorPlanillas, PadronPersonal
 from ..infrastructure.lector_planillas import LectorPlanillasIA, usaria_ia_externa
+from ..infrastructure.qr import qr_svg
 from ..infrastructure.sqlite import CapacitacionSQLite
 
 
@@ -94,6 +98,25 @@ class DescarteEntrada(BaseModel):
     motivo: str = Field(min_length=1, max_length=300)
 
 
+class ParametrosQREntrada(BaseModel):
+    minutos_antes: int = Field(ge=0, le=1440)
+    minutos_despues: int = Field(ge=0, le=1440)
+
+
+class RegistroQREntrada(BaseModel):
+    pase: str = Field(min_length=1, max_length=80)
+    legajo: str = Field(min_length=1, max_length=20)
+    dni: str = Field(min_length=1, max_length=20)
+    hora_dispositivo: str | None = Field(default=None, max_length=40)
+
+
+URL_PUBLICA_GESTION = "https://juviar-enav.com.ar"
+
+
+def _url_asistencia(url_publica: str, codigo: str, clave: str) -> str:
+    return f"{url_publica.rstrip('/')}/asistencia/?c={codigo}&t={clave}"
+
+
 def crear_router(
     configuracion,
     entorno: str = "prueba",
@@ -102,6 +125,7 @@ def crear_router(
     lector: LectorPlanillas | None = None,
     correo_de: CorreoDe | None = None,
     enviar_correo: EnviarCorreo | None = enviar_correo_interno,
+    url_publica: str = URL_PUBLICA_GESTION,
 ) -> APIRouter:
     exigir_identidad_configurada(entorno)
     app = APIRouter(dependencies=[Depends(exigir_permiso("capacitacion.gestionar"))])
@@ -112,6 +136,7 @@ def crear_router(
     importaciones = ImportacionesHistoricas(repo)
     planillas = PlanillasEscaneadas(repo, repo, lector or LectorPlanillasIA())
     invitar = InvitarDictado(enviar_correo, correo_de)
+    qr = AsistenciaPorQR(repo, repo.qr_codigos, repo.qr_por_dictado, repo.parametros)
 
     def padron_para(sesion) -> PadronPersonal | None:
         """El padrón de personal sólo lo ve quien tiene acceso a legajos."""
@@ -268,14 +293,42 @@ def crear_router(
         return [{"legajo": f.legajo, "nombre_completo": f.nombre_completo} for f in esperados(dictado, sesion)]
 
     @app.get("/dictados/{dictado_id}/planilla", response_class=PlainTextResponse)
-    def planilla(dictado_id: str, sesion: SesionActual):
+    def planilla(dictado_id: str, sesion: SesionActual, formato: str = "texto"):
+        """`formato=html`: la planilla para imprimir desde Gestión, con el QR del dictado."""
         dictado = repo.obtener_dictado(dictado_id)
         if dictado is None:
             raise HTTPException(404, "Dictado inexistente")
         tema = repo.obtener_tema(dictado.tema_id)
         personas = [(f.legajo, f.nombre_completo) for f in esperados(dictado, sesion)]
-        return planilla_imprimible(tema.nombre if tema else dictado.tema_id, dictado.fecha, personas,
-                                   dictado.horario)
+        nombre_tema = tema.nombre if tema else dictado.tema_id
+        if formato == "html":
+            # Sin QR: el de asistencia cambia cada minuto y sólo se muestra en la pantalla de la sala.
+            return HTMLResponse(planilla_html(nombre_tema, dictado.fecha, personas, dictado.horario))
+        return planilla_imprimible(nombre_tema, dictado.fecha, personas, dictado.horario)
+
+    @app.get("/dictados/{dictado_id}/qr")
+    def ver_qr(dictado_id: str):
+        """El QR para proyectar (cambia cada minuto; la pantalla lo vuelve a pedir sola), el dibujo y
+        cuántos se anotaron con él (sin nombres)."""
+        dictado = repo.obtener_dictado(dictado_id)
+        if dictado is None:
+            raise HTTPException(404, "Dictado inexistente")
+        clave, segundos = qr.clave_rotativa(dictado)
+        url = _url_asistencia(url_publica, qr.codigo_de(dictado), clave)
+        registrados = sum(1 for a in repo.asistencias_del_dictado(dictado_id) if a.estado_firma == QR_CELULAR)
+        return {**qr.resumen(dictado), "url": url, "svg": qr_svg(url), "registrados_qr": registrados,
+                "segundos_restantes": segundos}
+
+    @app.get("/parametros-qr")
+    def ver_parametros_qr():
+        return qr.vista_parametros()
+
+    @app.put("/parametros-qr", dependencies=[Depends(exigir_permiso("parametros.gestionar"))])
+    def guardar_parametros_qr(entrada: ParametrosQREntrada, sesion: SesionActual):
+        try:
+            return qr.guardar_parametros(entrada.minutos_antes, entrada.minutos_despues, sesion.actor)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     @app.get("/planillas-escaneadas/ia-externa")
     def ia_externa(nombre: str):
@@ -365,6 +418,42 @@ def crear_router(
     return app
 
 
+def crear_router_asistencia_qr(
+    ruta_base: str = "datos/modulos.sqlite3",
+    obtener_persona: ObtenerPersona | None = None,
+    servicio: AsistenciaPorQR | None = None,
+) -> APIRouter:
+    """Página pública del QR (sin sesión): sólo dice el tema y si se registró; nunca datos de nadie."""
+    app = APIRouter(tags=["asistencia por QR"])
+    if servicio is None:
+        repo = CapacitacionSQLite(ruta_base)
+        servicio = AsistenciaPorQR(repo, repo.qr_codigos, repo.qr_por_dictado, repo.parametros, obtener_persona)
+    estados = {"codigo": 404, "vencido": 410, "todavia_no": 409, "cerrada": 409, "anulada": 409,
+               "datos": 400, "demasiados": 429}
+
+    def origen_de(request: Request) -> str:
+        # Como en el ingreso y /subir: uvicorn sólo acepta X-Forwarded-For de Caddy (FORWARDED_ALLOW_IPS).
+        return request.client.host if request.client else ""
+
+    @app.get("/{codigo}")
+    def ver(codigo: str, request: Request, t: str = ""):
+        try:
+            return servicio.abrir(codigo, t, origen_de(request))
+        except ErrorQR as exc:
+            raise HTTPException(estados.get(exc.motivo, 400), str(exc)) from exc
+
+    @app.post("/{codigo}")
+    def registrar(codigo: str, entrada: RegistroQREntrada, request: Request):
+        try:
+            servicio.registrar(codigo, entrada.pase, entrada.legajo, entrada.dni, entrada.hora_dispositivo,
+                               origen_de(request))
+        except ErrorQR as exc:
+            raise HTTPException(estados.get(exc.motivo, 400), str(exc)) from exc
+        return {"registrado": True, "mensaje": "Registrado ✓"}
+
+    return app
+
+
 def crear_app(
     configuracion,
     entorno: str = "prueba",
@@ -373,7 +462,9 @@ def crear_app(
     lector: LectorPlanillas | None = None,
     correo_de: CorreoDe | None = None,
     enviar_correo: EnviarCorreo | None = enviar_correo_interno,
+    url_publica: str = URL_PUBLICA_GESTION,
 ) -> FastAPI:
     app = FastAPI(title="Capacitaciones")
-    app.include_router(crear_router(configuracion, entorno, ruta_base, padron, lector, correo_de, enviar_correo))
+    app.include_router(crear_router(configuracion, entorno, ruta_base, padron, lector, correo_de, enviar_correo,
+                                    url_publica))
     return app

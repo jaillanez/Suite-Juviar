@@ -22,3 +22,6 @@ class CapacitacionSQLite(CapacitacionEnMemoria):
         self.planillas = MapaSQLite(base, "capacitacion.planillas")
         self.archivos_planillas = MapaSQLite(base, "capacitacion.planillas_archivos")
         self.invitaciones = MapaSQLite(base, "capacitacion.invitaciones")
+        self.qr_codigos = MapaSQLite(base, "capacitacion.qr_codigos")
+        self.qr_por_dictado = MapaSQLite(base, "capacitacion.qr_por_dictado")
+        self.parametros = MapaSQLite(base, "capacitacion.parametros")

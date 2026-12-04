@@ -8,7 +8,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from suite_juviar.plataforma.empresas import normalizar_empresa
 
-from ..domain.modelos import Adjunto, PersonaLegajo, dni_buscado
+from ..domain.modelos import TIPO_DOCUMENTO, Adjunto, PersonaLegajo, dni_buscado
 
 
 class FuenteLegajosSimulada:
@@ -120,7 +120,7 @@ class AdjuntosCifradosMemoria:
             {"id": adjunto.id, "legajo": adjunto.legajo, "nombre": adjunto.nombre,
              "activo": adjunto.activo, "dado_baja_por": adjunto.dado_baja_por,
              "dado_baja_en": adjunto.dado_baja_en.isoformat() if adjunto.dado_baja_en else None,
-             "motivo_baja": adjunto.motivo_baja}
+             "motivo_baja": adjunto.motivo_baja, "tipo": adjunto.tipo}
         ).encode() + b"\0" + adjunto.contenido
         self._filas[adjunto.id] = (nonce, self._aes.encrypt(nonce, plano, b"legajo-adjunto"))
 
@@ -134,7 +134,7 @@ class AdjuntosCifradosMemoria:
         return Adjunto(datos["id"], datos["legajo"], datos["nombre"], contenido,
                        datos.get("activo", True), datos.get("dado_baja_por"),
                        datetime.fromisoformat(datos["dado_baja_en"]) if datos.get("dado_baja_en") else None,
-                       datos.get("motivo_baja"))
+                       datos.get("motivo_baja"), datos.get("tipo") or TIPO_DOCUMENTO)
 
     def listar(self, legajo: str, incluir_bajas: bool = True) -> list[Adjunto]:
         adjuntos = [self.obtener(i) for i in self._filas]

@@ -19,3 +19,18 @@ class AdjuntosCifradosSQLite(AdjuntosCifradosMemoria):
 def correos_sqlite(ruta: str | Path) -> MapaSQLite[str, str]:
     """Correo de contacto por legajo (lo carga RRHH en la ficha)."""
     return MapaSQLite(BaseColeccionesSQLite(ruta), "legajo.correos")
+
+
+def fotos_sqlite(ruta: str | Path) -> MapaSQLite[str, str]:
+    """Foto actual de cada legajo: el id del adjunto cifrado (la imagen va cifrada con el resto)."""
+    return MapaSQLite(BaseColeccionesSQLite(ruta), "legajo.fotos")
+
+
+def domicilios_sqlite(ruta: str | Path) -> MapaSQLite[str, tuple]:
+    """Historial de declaraciones juradas de domicilio por legajo; el papel firmado va cifrado."""
+    return MapaSQLite(BaseColeccionesSQLite(ruta), "legajo.ddjj_domicilio")
+
+
+def parametros_sqlite(ruta: str | Path) -> MapaSQLite[str, object]:
+    """Parámetros de Legajo que se cambian desde la pantalla Parámetros."""
+    return MapaSQLite(BaseColeccionesSQLite(ruta), "legajo.parametros")
