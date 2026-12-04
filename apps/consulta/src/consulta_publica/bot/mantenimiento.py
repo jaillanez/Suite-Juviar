@@ -70,7 +70,9 @@ _FALLA = re.compile(
 _TRABAJO = re.compile(
     r"\b(hice|hicimos|hecho|hecha|revis[eé]|revisamos|revisi[oó]n|cambi[eé]|cambiamos|engras\w*|lubric\w*|"
     r"limpi[eé]|limpiamos|limpieza|ajust[eé]|ajustamos|calibr\w*|termin[eé]|terminamos|listo|"
-    r"preventivo|service|sin novedad|todo (?:bien|ok|en orden)|\d+\s*(?:min|mins|minutos|hs|horas))\b",
+    r"preventivo|service|sin novedad|todo (?:bien|ok|en orden)|\d+\s*(?:min|mins|minutos|hs|horas)|"
+    # La lectura del contador de uso (horómetro, ciclos o km), sola o con el trabajo.
+    r"hor[oó]metro|contador|cuentakil[oó]metros|kilometraje|\d+\s*(?:ciclos|km))\b",
     re.IGNORECASE)
 _SALUDO = re.compile(r"^\W*(hola|buen[oa]s?(?: d[ií]as?| tardes| noches)?|qu[eé] tal|menu|men[uú]|ayuda)\W*$",
                      re.IGNORECASE)

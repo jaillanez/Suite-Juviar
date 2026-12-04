@@ -76,8 +76,10 @@ from suite_juviar.modulos.seleccion.api.app import crear_router as crear_selecci
 from suite_juviar.modulos.seleccion.infrastructure import lectura_nocturna
 from suite_juviar.modulos.seleccion.infrastructure.perfiles_yaml import CriteriosPerfilYAML
 from suite_juviar.modulos.turnos.api.app import crear_router as crear_turnos
+from suite_juviar.modulos.turnos.application.novedades import GestionarNovedades
 from suite_juviar.modulos.turnos.application.servicios import ConciliarTurnos
 from suite_juviar.modulos.turnos.infrastructure.sqlite import (
+    EstadoNovedadesSQLite,
     EstadoTurnosSQLite,
     ExportadorArchivoLocal,
     FuenteFichadasSQLite,
@@ -119,6 +121,8 @@ def construir_routers(rrhh):
         ExportadorArchivoLocal(Path("var/turnos/bandeja")),
         estado=EstadoTurnosSQLite(ruta_modulos),
     )
+    # Cambios de turno, banco de horas y permisos: el legajo se lee del padrón de personal.
+    novedades_turnos = GestionarNovedades(turnos, fuente_legajos, EstadoNovedadesSQLite(ruta_modulos))
     raiz_modulos = Path(__file__).parents[1] / "modulos"
     perfiles_seleccion = CriteriosPerfilYAML(
         raiz_modulos / "seleccion" / "data" / "criterios_perfil.yaml"
@@ -153,7 +157,7 @@ def construir_routers(rrhh):
         "epp-analitica": crear_analitica(analitica, entorno, NombresDesdePuerto(rrhh)),
         "legajo": crear_legajo(legajo, entorno),
         "salud": crear_salud(salud, entorno),
-        "turnos": crear_turnos(turnos, entorno),
+        "turnos": crear_turnos(turnos, entorno, novedades_turnos),
         "seleccion": crear_seleccion(perfiles_seleccion, entorno, ruta_modulos),
         "capacitaciones": crear_capacitacion(
             # La invitación a cada dictado sale por la casilla de RRHH al correo cargado en el legajo.

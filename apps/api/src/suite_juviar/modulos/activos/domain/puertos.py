@@ -39,6 +39,7 @@ class RepositorioPreventivo(Protocol):
     hechos: MutableMapping[str, MantenimientoHecho]
     parametros: MutableMapping[str, ParametrosPreventivo]
     envios: MutableMapping[str, EnvioAviso]
+    fotos: MutableMapping[str, bytes]  # fotos de los trabajos hechos, por id de la foto
 
 
 class RepositorioCostos(Protocol):

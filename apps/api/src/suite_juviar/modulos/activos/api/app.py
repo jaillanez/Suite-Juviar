@@ -49,8 +49,11 @@ from ..infrastructure.zebra import (
 )
 
 Costo = Annotated[float, Field(ge=0, lt=1e10, allow_inf_nan=False)]
-Horas = Annotated[float, Field(ge=0, lt=1e7, allow_inf_nan=False)]
-Frecuencia = Literal["dias", "horas", "vendimia"]
+# Lo que marca el contador de uso: horas, ciclos o km (un contador de ciclos pasa los mil millones).
+Horas = Annotated[float, Field(ge=0, lt=1e10, allow_inf_nan=False)]
+Frecuencia = Literal["dias", "horas", "ciclos", "km", "vendimia"]
+Medidor = Literal["horas", "ciclos", "km"]
+CADA_MAXIMO = 1_000_000_000
 _registro = logging.getLogger(__name__)
 SEGUNDOS_TRABAJOS = 15
 
@@ -77,7 +80,8 @@ class ActivoEntrada(BaseModel):
     valor: Costo | None = None
     datos_tecnicos: str = Field(default="", max_length=2000)
     importancia: Literal["", "alta", "media", "baja"] = ""
-    usa_horometro: bool = False
+    usa_horometro: bool = False  # tiene contador de uso
+    medidor: Medidor = "horas"
     horas_actuales: Horas | None = None
 
 
@@ -94,20 +98,31 @@ class TareaEntrada(BaseModel):
     tipo_id: str
     nombre: str = Field(min_length=1, max_length=120)
     frecuencia: Frecuencia
-    cada: int | None = Field(default=None, ge=1, le=100_000)
+    cada: int | None = Field(default=None, ge=1, le=CADA_MAXIMO)
     pasos: list[Annotated[str, Field(max_length=200)]] = Field(default=[], max_length=40)
 
 
 class AjusteEntrada(BaseModel):
     activa: bool = True
     frecuencia: Frecuencia | None = None
-    cada: int | None = Field(default=None, ge=1, le=100_000)
+    cada: int | None = Field(default=None, ge=1, le=CADA_MAXIMO)
 
 
 class PasoEntrada(BaseModel):
     paso: str = Field(min_length=1, max_length=200)
     resultado: Literal["ok", "problema", "no_hecho"] = "ok"
     nota: str = Field(default="", max_length=300)
+
+
+class FotoEntrada(BaseModel):
+    contenido_base64: str = Field(min_length=4, max_length=14_000_000)  # hasta 10 MB
+    paso: str = Field(default="", max_length=200)  # vacío: foto de todo el trabajo
+
+    def contenido(self) -> bytes:
+        try:
+            return base64.b64decode(self.contenido_base64.split(",")[-1], validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("Una foto no llegó bien; sacala de nuevo.") from None
 
 
 class HechoEntrada(BaseModel):
@@ -122,10 +137,13 @@ class HechoEntrada(BaseModel):
     pasos_resultado: list[PasoEntrada] = Field(default=[], max_length=40)
     horas: Horas | None = None
     repuestos: list[RepuestoEntrada] = Field(default=[], max_length=30)
+    fotos: list[FotoEntrada] = Field(default=[], max_length=12)
+    origen: Literal["gestion", "celular"] = "gestion"
 
 
 class HorasEntrada(BaseModel):
-    horas: Horas
+    horas: Horas  # lo que marca el contador de uso (horas, ciclos o km)
+    origen: Literal["ficha", "celular"] = "ficha"
 
 
 class ParametrosPreventivoEntrada(BaseModel):
@@ -139,6 +157,9 @@ class ParametrosPreventivoEntrada(BaseModel):
     hora_envio: int = Field(default=7, ge=0, le=23)
     aviso_whatsapp: bool = False
     hora_whatsapp: int = Field(default=7, ge=0, le=23)
+    aviso_uso: int = Field(default=90, ge=50, le=99)
+    recordar_lecturas: bool = True
+    dias_lecturas: int = Field(default=7, ge=1, le=90)
 
 
 class EnviarResumenEntrada(BaseModel):
@@ -550,7 +571,7 @@ def crear_router(
 
     @app.post("/equipos/{codigo}/horometro", dependencies=operar)
     def cargar_horas(codigo: str, entrada: HorasEntrada, sesion: SesionActual):
-        return hacer(lambda: servicio.vista(servicio.cargar_horas(codigo, entrada.horas, sesion.actor)))
+        return hacer(lambda: servicio.vista(servicio.cargar_horas(codigo, entrada.horas, sesion.actor, entrada.origen)))
 
     @app.post("/equipos/{codigo}/traslado", dependencies=operar)
     def trasladar(codigo: str, entrada: TrasladoEntrada, sesion: SesionActual):
@@ -652,7 +673,18 @@ def crear_router(
             pasos_hechos=entrada.pasos_hechos, horas=entrada.horas,
             repuestos=[r.dominio() for r in entrada.repuestos],
             pasos_resultado=[PasoResultado(p.paso.strip(), p.resultado, p.nota.strip())
-                             for p in entrada.pasos_resultado])))
+                             for p in entrada.pasos_resultado],
+            fotos=[(f.contenido(), f.paso) for f in entrada.fotos], origen_fotos=entrada.origen)))
+
+    @app.get("/preventivo/hechos/{hecho_id}/fotos/{foto_id}", dependencies=operar)
+    def foto_hecho(hecho_id: str, foto_id: str):
+        contenido, foto = hacer(lambda: preventivo.foto(hecho_id, foto_id))
+        return Response(contenido, media_type=foto.tipo, headers={
+            "Content-Disposition": "inline", "X-Content-Type-Options": "nosniff"})
+
+    @app.get("/preventivo/lecturas-pendientes", dependencies=operar)
+    def lecturas_pendientes(bodega: str | None = None):
+        return preventivo.lecturas_pendientes(bodega=bodega)
 
     @app.delete("/preventivo/hechos/{hecho_id}", status_code=204, dependencies=planificar)
     def eliminar_hecho(hecho_id: str):

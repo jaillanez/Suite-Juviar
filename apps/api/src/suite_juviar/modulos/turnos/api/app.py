@@ -2,16 +2,18 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from datetime import date, time
-from typing import Annotated
 
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from suite_juviar.plataforma.identidad.api.dependencias import SesionActual, exigir_permiso
 
+from ..application.novedades import GestionarNovedades
 from ..application.servicios import ConciliarTurnos
 from ..domain.entidades import EstadoImputacion, FuenteSimuladaEnProduccion
+from .alcance import SectorSimulado, sector_de_sesion
+from .novedades import crear_router_novedades
 
 
 class CronogramaEntrada(BaseModel):
@@ -45,14 +47,12 @@ class ResolucionLoteEntrada(BaseModel):
     motivo_cambio: str | None = None
 
 
-SectorSimulado = Annotated[str, Header(alias="X-Sector-Simulado")]
-
-
 def tabla_de_errores() -> list[tuple[type[BaseException], int]]:
     return [(FuenteSimuladaEnProduccion, 503)]
 
 
-def crear_router(servicio: ConciliarTurnos, entorno: str = "prueba") -> APIRouter:
+def crear_router(servicio: ConciliarTurnos, entorno: str = "prueba",
+                 novedades: GestionarNovedades | None = None) -> APIRouter:
     if entorno.lower() == "produccion" and servicio.simulada:
         raise FuenteSimuladaEnProduccion("Turnos no arranca en producción con fichadas simuladas.")
     app = APIRouter()
@@ -60,9 +60,11 @@ def crear_router(servicio: ConciliarTurnos, entorno: str = "prueba") -> APIRoute
     editar = exigir_permiso("turnos.cronograma.editar")
     aprobar = exigir_permiso("turnos.imputacion.aprobar")
 
-    def sector_habilitado(sesion, pedido: str | None, propio: str) -> str | None:
+    def sector_habilitado(sesion, pedido: str | None, cabecera: str | None) -> str | None:
         es_supervisor = sesion.puede("turnos.cronograma.editar") and not sesion.puede(
             "turnos.imputacion.aprobar")
+        # El sector del supervisor sólo se conoce con identidad simulada; con la real, sin acceso.
+        propio = sector_de_sesion(sesion, cabecera) if es_supervisor else ""
         if es_supervisor and pedido and pedido.casefold() != propio.casefold():
             raise HTTPException(403, "El supervisor sólo puede operar su sector.")
         return propio if es_supervisor else pedido
@@ -78,7 +80,7 @@ def crear_router(servicio: ConciliarTurnos, entorno: str = "prueba") -> APIRoute
         )
 
     @app.get("/cronogramas", dependencies=[Depends(leer)])
-    def listar_cronogramas(sesion: SesionActual, sector_propio: SectorSimulado = "Bodega",
+    def listar_cronogramas(sesion: SesionActual, sector_propio: SectorSimulado = None,
                            sector: str | None = None, desde: date | None = None,
                            hasta: date | None = None):
         alcance = sector_habilitado(sesion, sector, sector_propio)
@@ -87,7 +89,7 @@ def crear_router(servicio: ConciliarTurnos, entorno: str = "prueba") -> APIRoute
 
     @app.post("/cronogramas", dependencies=[Depends(editar)])
     def cargar(entrada: CronogramaEntrada, sesion: SesionActual,
-               sector_propio: SectorSimulado = "Bodega"):
+               sector_propio: SectorSimulado = None):
         sector_habilitado(sesion, entrada.sector, sector_propio)
         try:
             return asdict(servicio.cargar_cronograma(
@@ -98,7 +100,7 @@ def crear_router(servicio: ConciliarTurnos, entorno: str = "prueba") -> APIRoute
 
     @app.post("/cronogramas/semana", dependencies=[Depends(editar)])
     def cargar_semana(entrada: SemanaEntrada, sesion: SesionActual,
-                      sector_propio: SectorSimulado = "Bodega"):
+                      sector_propio: SectorSimulado = None):
         sector_habilitado(sesion, entrada.sector, sector_propio)
         try:
             filas = [x.model_dump() for x in entrada.asignaciones]
@@ -108,7 +110,7 @@ def crear_router(servicio: ConciliarTurnos, entorno: str = "prueba") -> APIRoute
 
     @app.post("/cronogramas/{cronograma_id}/cambio-tardio", dependencies=[Depends(editar)])
     def cambio_tardio(cronograma_id: str, entrada: CambioTardioEntrada,
-                      sesion: SesionActual, sector_propio: SectorSimulado = "Bodega"):
+                      sesion: SesionActual, sector_propio: SectorSimulado = None):
         plan = next((x for x in servicio.cronogramas if str(x.id) == cronograma_id), None)
         if plan is None:
             raise HTTPException(404, "Cronograma inexistente.")
@@ -121,14 +123,14 @@ def crear_router(servicio: ConciliarTurnos, entorno: str = "prueba") -> APIRoute
             raise HTTPException(409, str(exc)) from exc
 
     @app.get("/cronogramas/historial", dependencies=[Depends(leer)])
-    def historial(sesion: SesionActual, sector_propio: SectorSimulado = "Bodega",
+    def historial(sesion: SesionActual, sector_propio: SectorSimulado = None,
                   sector: str | None = None):
         alcance = sector_habilitado(sesion, sector, sector_propio)
         return [asdict(x) for x in servicio.historial(sector=alcance)]
 
     @app.get("/conciliacion", dependencies=[Depends(leer)])
     def conciliacion(sesion: SesionActual, desde: date, hasta: date,
-                     sector_propio: SectorSimulado = "Bodega",
+                     sector_propio: SectorSimulado = None,
                      sector: str | None = None, legajo: str | None = None):
         alcance = sector_habilitado(sesion, sector, sector_propio)
         return [asdict(x) for x in servicio.conciliar(
@@ -164,10 +166,13 @@ def crear_router(servicio: ConciliarTurnos, entorno: str = "prueba") -> APIRoute
     def reporte_tardias(desde: date, hasta: date):
         return servicio.reporte_tardias(desde, hasta)
 
+    if novedades is not None:
+        app.include_router(crear_router_novedades(novedades))
     return app
 
 
-def crear_app(servicio: ConciliarTurnos, entorno: str = "prueba") -> FastAPI:
+def crear_app(servicio: ConciliarTurnos, entorno: str = "prueba",
+              novedades: GestionarNovedades | None = None) -> FastAPI:
     app = FastAPI(title="Conciliación de turnos")
-    app.include_router(crear_router(servicio, entorno))
+    app.include_router(crear_router(servicio, entorno, novedades))
     return app

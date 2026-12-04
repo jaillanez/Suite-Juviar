@@ -6,6 +6,10 @@ y cierra la sesión (guardia, báscula o ambos), si las franjas horarias son fij
 se abren en el momento, y los días de prioridad de la orgánica al empezar la cosecha.
 
 Bodega configura (fila.turnos.gestionar); Báscula abre y cierra (fila.organica.operar).
+
+Cierre de la cosecha orgánica (infra/051): la bodega o Báscula (si los parámetros la dejan abrir
+la sesión) cierran la orgánica de la temporada; los turnos y ofertas orgánicos que quedan pasan a
+convencional y se avisa a cada productor. Sólo la bodega la reabre.
 """
 
 from __future__ import annotations
@@ -18,7 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field, model_validator
 
-from suite_juviar.plataforma.identidad.api.dependencias import exigir_permiso
+from suite_juviar.plataforma.identidad.api.dependencias import exigir_alguno, exigir_permiso
 from suite_juviar.plataforma.identidad.domain.sesion import Sesion
 
 from . import tablero_fila
@@ -27,6 +31,7 @@ from .tablero_fila import NOMBRES, GestionaTurnos, _escribir, _leer, _sede_valid
 router = APIRouter(prefix="/fila-organica", tags=["fila"])
 Lee = Annotated[Sesion, Depends(exigir_permiso("fila.tablero.leer"))]
 Opera = Annotated[Sesion, Depends(exigir_permiso("fila.organica.operar"))]
+CierraCosecha = Annotated[Sesion, Depends(exigir_alguno("fila.turnos.gestionar", "fila.organica.operar"))]
 DIAS = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
 
 
@@ -73,6 +78,11 @@ def configuracion(_: Lee):
         """SELECT sede, dia_semana, desde, hasta FROM fila.franja_organica
             WHERE sede = ANY(%(sedes)s) ORDER BY dia_semana, desde""", {"sedes": lista})
     estados = {e["sede"]: e for e in _leer(tablero_fila.ESTADO_ORGANICA, {"sedes": lista})}
+    cierres = _leer(
+        """SELECT id, sede, temporada, cerrada_en, cerrada_por, cerrada_desde, reabierta_en, reabierta_por,
+                  cardinality(turnos) AS turnos, cardinality(ofertas) AS ofertas
+             FROM fila.cierre_organica WHERE sede = ANY(%(sedes)s) ORDER BY cerrada_en DESC LIMIT 30""",
+        {"sedes": lista})
     sesiones = _leer(
         """SELECT sede, abierta_en, abierta_por, abierta_desde, cerrada_en, cerrada_por, cerrada_desde
              FROM fila.sesion_organica WHERE sede = ANY(%(sedes)s)
@@ -85,6 +95,7 @@ def configuracion(_: Lee):
                     for f in franjas if f["sede"] == s],
         "estado": estados.get(s),
         "sesiones": [x for x in sesiones if x["sede"] == s][:10],
+        "cierres": [x for x in cierres if x["sede"] == s][:5],
     } for s in lista]}
 
 
@@ -119,3 +130,47 @@ def abrir_o_cerrar(sede: str, accion: str, sesion: Opera):
     _escribir(f"SELECT id FROM fila.{funcion}(%(sede)s, %(actor)s, 'bascula')",
               {"sede": sede, "actor": sesion.actor})
     return next((e for e in _leer(tablero_fila.ESTADO_ORGANICA, {"sedes": [sede]})), None)
+
+
+# --- Cierre de la cosecha orgánica (infra/051) ---------------------------------------------
+
+
+@router.get("/{sede}/cosecha")
+def afectados_cierre(sede: str, _: CierraCosecha):
+    """Lo que pasaría a convencional si se cierra ahora (para la pregunta antes de cerrar)."""
+    _sede_valida(sede)
+    fila = _leer(
+        """SELECT
+             (SELECT count(*) FROM fila.turno WHERE sede = %(sede)s AND estado = 'activo' AND declara_organica
+                 AND fecha >= (now() AT TIME ZONE 'America/Argentina/San_Juan')::date) AS turnos,
+             (SELECT count(*) FROM fila.oferta WHERE sede = %(sede)s AND organica
+                 AND estado IN ('pendiente', 'asignada', 'detenida') AND temporada >= fila._temporada_oferta())
+                 AS ofertas,
+             (SELECT count(*) FROM (
+                 SELECT clientecuit FROM fila.turno WHERE sede = %(sede)s AND estado = 'activo' AND declara_organica
+                    AND fecha >= (now() AT TIME ZONE 'America/Argentina/San_Juan')::date
+                 UNION
+                 SELECT clientecuit FROM fila.oferta WHERE sede = %(sede)s AND organica
+                    AND estado IN ('pendiente', 'asignada', 'detenida') AND temporada >= fila._temporada_oferta()) x)
+                 AS productores,
+             fila.cosecha_organica_cerrada(%(sede)s) AS cerrada""",
+        {"sede": sede})
+    return fila[0] if fila else {"turnos": 0, "ofertas": 0, "productores": 0, "cerrada": False}
+
+
+@router.post("/{sede}/cosecha/cerrar")
+def cerrar_cosecha(sede: str, sesion: CierraCosecha):
+    _sede_valida(sede)
+    desde = "bodega" if sesion.puede("fila.turnos.gestionar") else "bascula"
+    cierre = _escribir(
+        """SELECT id, cerrada_en, cardinality(turnos) AS turnos, cardinality(ofertas) AS ofertas
+             FROM fila.cerrar_cosecha_organica(%(sede)s, %(actor)s, %(desde)s)""",
+        {"sede": sede, "actor": sesion.actor, "desde": desde})
+    return {**cierre, "estado": next((e for e in _leer(tablero_fila.ESTADO_ORGANICA, {"sedes": [sede]})), None)}
+
+
+@router.post("/{sede}/cosecha/reabrir")
+def reabrir_cosecha(sede: str, sesion: GestionaTurnos):
+    _sede_valida(sede)
+    return _escribir("SELECT id, reabierta_en FROM fila.reabrir_cosecha_organica(%(sede)s, %(actor)s)",
+                     {"sede": sede, "actor": sesion.actor})

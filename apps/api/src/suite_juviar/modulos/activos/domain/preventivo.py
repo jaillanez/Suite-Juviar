@@ -2,8 +2,10 @@
 
 Reglas:
 * El plan se arma por tipo de equipo (todas las bombas, todas las prensas…). Cada tarea tiene
-  una frecuencia: cada N días, cada N horas de uso (sólo equipos con horómetro) o una vez por
-  año antes de la vendimia (fecha en Parámetros, 15 de enero si no se cambia).
+  una frecuencia: cada N días, cada N horas, ciclos o km de uso (sólo equipos con ese contador)
+  o una vez por año antes de la vendimia (fecha en Parámetros, 15 de enero si no se cambia).
+* Las tareas por uso se avisan al llegar al porcentaje del ciclo que se elige en Parámetros
+  (90 % si no se cambia), para tener a tiempo el kit de repuestos.
 * Un equipo puede no usar una tarea de su tipo o usarla con otra frecuencia.
 * Próximo vencimiento = última vez que se hizo + frecuencia. Si nunca se hizo, se cuenta
   desde la fecha de instalación o, si no está, desde el alta.
@@ -17,13 +19,21 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 
-from .modelos import RepuestoCambiado, estado_guardado, leer_estado_guardado
+from .modelos import (
+    MEDIDORES,
+    RepuestoCambiado,
+    estado_guardado,
+    leer_estado_guardado,
+    texto_numero,
+)
 
 # Hecho hasta tantos días después de la fecha de vendimia, cuenta para esa vendimia (atrasado).
 # Después ya se toma como preparación para la vendimia del año siguiente.
 GRACIA_VENDIMIA = 90
-# Sin un ritmo de uso conocido, una tarea por horas se avisa cuando le falta este tanto.
-AVISO_HORAS_SIN_RITMO = 0.1
+# Una tarea por uso (horas, ciclos o km) se avisa al llegar a este porcentaje del ciclo, salvo
+# que en Parámetros se elija otro.
+AVISO_USO_POR_DEFECTO = 90
+FOTOS_POR_TRABAJO = 12
 DIAS_SEMANA = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
 MESES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre",
          "octubre", "noviembre", "diciembre")
@@ -38,6 +48,21 @@ class Frecuencia(StrEnum):
     DIAS = "dias"
     HORAS = "horas"
     VENDIMIA = "vendimia"  # una vez por año, antes de la fecha de vendimia
+    CICLOS = "ciclos"
+    KM = "km"
+
+    @property
+    def por_uso(self) -> bool:
+        return self.value in MEDIDORES
+
+    @property
+    def medidor(self) -> str | None:
+        """El contador que tiene que tener el equipo para esta frecuencia (None: va por fecha)."""
+        return self.value if self.por_uso else None
+
+
+USO_MAXIMO = 1_000_000_000
+_USO_TEXTO = {"horas": "horas de uso", "ciclos": "ciclos", "km": "km"}
 
 
 class EstadoVencimiento(StrEnum):
@@ -54,8 +79,8 @@ def validar_frecuencia(frecuencia: Frecuencia, cada: int | None) -> None:
     elif frecuencia is Frecuencia.DIAS:
         if cada is None or not 1 <= cada <= 3650:
             raise ValueError("Indicá cada cuántos días (de 1 a 3650).")
-    elif cada is None or not 1 <= cada <= 100_000:
-        raise ValueError("Indicá cada cuántas horas de uso (de 1 a 100.000).")
+    elif cada is None or not 1 <= cada <= USO_MAXIMO:
+        raise ValueError(f"Indicá cada cuántos {_USO_TEXTO[frecuencia.value]} (de 1 a {texto_numero(USO_MAXIMO)}).")
 
 
 def texto_frecuencia(frecuencia: Frecuencia, cada: int | None) -> str:
@@ -63,7 +88,7 @@ def texto_frecuencia(frecuencia: Frecuencia, cada: int | None) -> str:
         return "Antes de vendimia"
     if frecuencia is Frecuencia.DIAS:
         return "Todos los días" if cada == 1 else f"Cada {cada} días"
-    return f"Cada {cada} horas de uso"
+    return f"Cada {texto_numero(cada or 0)} {_USO_TEXTO[frecuencia.value]}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +164,20 @@ class PasoResultado:
 
 
 @dataclass(frozen=True, slots=True)
+class FotoTrabajo:
+    """Foto del trabajo hecho. El archivo se guarda aparte (por su id) para no cargarlo en cada consulta."""
+
+    id: str
+    tipo: str  # image/jpeg | image/png | image/webp
+    paso: str = ""  # el paso de la tarea al que corresponde; vacío = de todo el trabajo
+    origen: str = "gestion"  # gestion | celular | whatsapp
+    cargada_en: datetime | None = None
+
+    __getstate__ = estado_guardado
+    __setstate__ = leer_estado_guardado
+
+
+@dataclass(frozen=True, slots=True)
 class MantenimientoHecho:
     id: str
     codigo: str
@@ -149,12 +188,13 @@ class MantenimientoHecho:
     minutos: int | None = None
     observaciones: str = ""
     pasos_hechos: tuple[str, ...] = ()
-    horas: float | None = None  # lectura del horómetro al hacerlo
+    horas: float | None = None  # lectura del contador de uso al hacerlo (horas, ciclos o km)
     repuestos: tuple[RepuestoCambiado, ...] = ()
     cargado_por: str = ""
     cargado_en: datetime | None = None
     # Al final para que los registros ya guardados sigan cargando (sin resultado por paso).
     pasos_resultado: tuple[PasoResultado, ...] = ()
+    fotos: tuple[FotoTrabajo, ...] = ()  # al final: los guardados antes no tienen fotos
 
     __getstate__ = estado_guardado
     __setstate__ = leer_estado_guardado
@@ -164,8 +204,10 @@ class MantenimientoHecho:
         _obligatorio("Quién lo hizo", self.hecho_por)
         if self.minutos is not None and not 0 < self.minutos <= 10_000:
             raise ValueError("El tiempo tiene que estar entre 1 minuto y 10.000 minutos.")
-        if self.horas is not None and not 0 <= self.horas < 1e7:
-            raise ValueError("Las horas del horómetro no pueden ser negativas.")
+        if self.horas is not None and not 0 <= self.horas < 1e10:
+            raise ValueError("Lo que marca el contador no puede ser negativo.")
+        if len(self.fotos) > FOTOS_POR_TRABAJO:
+            raise ValueError(f"Un trabajo puede tener hasta {FOTOS_POR_TRABAJO} fotos.")
 
     @property
     def costo_repuestos(self) -> float:
@@ -198,11 +240,19 @@ class ParametrosPreventivo:
     # Aviso de los lunes por WhatsApp al personal de Mantenimiento (al final: lo guardado antes carga igual).
     aviso_whatsapp: bool = False
     hora_whatsapp: int = 7
+    # Fase 2 (al final): aviso de las tareas por uso y recordatorio de cargar las lecturas.
+    aviso_uso: int = AVISO_USO_POR_DEFECTO  # avisar al llegar a este % del ciclo
+    recordar_lecturas: bool = True
+    dias_lecturas: int = 7  # pedir la lectura de los equipos con contador cada tantos días
 
     __getstate__ = estado_guardado
     __setstate__ = leer_estado_guardado
 
     def __post_init__(self) -> None:
+        if not 50 <= self.aviso_uso <= 99:
+            raise ValueError("El aviso de las tareas por uso tiene que estar entre el 50 % y el 99 % del ciclo.")
+        if not 1 <= self.dias_lecturas <= 90:
+            raise ValueError("Pedir las lecturas cada 1 a 90 días.")
         if not 0 <= self.hora_whatsapp <= 23:
             raise ValueError("La hora del aviso por WhatsApp tiene que estar entre 0 y 23.")
         if not 1 <= self.vendimia_mes <= 12:
@@ -283,21 +333,28 @@ def ritmo_horas(lecturas: list[tuple[date, float]]) -> float | None:
 @dataclass(frozen=True, slots=True)
 class Vencimiento:
     estado: EstadoVencimiento
-    proximo: date | None  # fecha (para horas, la estimada según el uso; None si no se puede estimar)
-    proximas_horas: float | None = None
+    proximo: date | None  # fecha (por uso, la estimada según el ritmo; None si no se puede estimar)
+    proximas_horas: float | None = None  # por uso: la lectura a la que toca (horas, ciclos o km)
     horas_restantes: float | None = None
+    usado: int | None = None  # por uso: qué porcentaje del ciclo ya se usó
+    preparar: bool = False  # por uso: llegó al porcentaje de aviso y todavía no venció
 
 
 def calcular_por_horas(base_horas: float | None, horas_actuales: float | None, cada: int,
-                       ritmo: float | None, hoy: date) -> Vencimiento:
+                       ritmo: float | None, hoy: date, aviso: int = AVISO_USO_POR_DEFECTO) -> Vencimiento:
+    """Tarea por uso (horas, ciclos o km). Vence al pasar la lectura; se avisa («vence este mes») al
+    llegar al `aviso` % del ciclo o si, al ritmo de uso, la fecha estimada cae este mes."""
     if base_horas is None or horas_actuales is None:
         return Vencimiento(EstadoVencimiento.SIN_HORAS, None)
     proximas = base_horas + cada
     restantes = proximas - horas_actuales
+    usado = max(0, math.floor(100 * (horas_actuales - base_horas) / cada)) if cada else 100
     if restantes <= 0:
-        return Vencimiento(EstadoVencimiento.VENCIDA, hoy, proximas, restantes)
-    if ritmo:
-        estimada = hoy + timedelta(days=math.ceil(restantes / ritmo))
-        return Vencimiento(estado_por_fecha(estimada, hoy), estimada, proximas, restantes)
-    estado = EstadoVencimiento.ESTE_MES if restantes <= cada * AVISO_HORAS_SIN_RITMO else EstadoVencimiento.AL_DIA
-    return Vencimiento(estado, None, proximas, restantes)
+        return Vencimiento(EstadoVencimiento.VENCIDA, hoy, proximas, restantes, usado)
+    llego = usado >= aviso
+    estimada = hoy + timedelta(days=math.ceil(restantes / ritmo)) if ritmo else None
+    if llego or (estimada and estado_por_fecha(estimada, hoy) is EstadoVencimiento.ESTE_MES):
+        estado = EstadoVencimiento.ESTE_MES
+    else:
+        estado = EstadoVencimiento.AL_DIA
+    return Vencimiento(estado, estimada, proximas, restantes, usado, llego)

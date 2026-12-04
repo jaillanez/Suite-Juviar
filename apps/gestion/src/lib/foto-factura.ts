@@ -163,3 +163,16 @@ export async function prepararPdf(archivo: File): Promise<{ qr: string; foto_bas
 export function esPdf(archivo: File): boolean {
   return archivo.type === "application/pdf" || /\.pdf$/i.test(archivo.name);
 }
+
+/** Foto de un trabajo (checklist de mantenimiento): más chica que la de una factura (no hay que leer
+ * texto fino), para que un trabajo con varias fotos se mande de una sola vez. Sin buscar QR. */
+export async function fotoDeTrabajo(archivo: File): Promise<{ foto_base64: string; vista: string }> {
+  const img = await cargarImagen(archivo);
+  let blob: Blob | null = null;
+  for (const lado of [1280, 1024, 800]) {
+    for (const calidad of [0.8, 0.65]) { blob = await aBlob(lienzo(img, lado), calidad); if (blob.size <= 450 * 1024) break; }
+    if (blob && blob.size <= 450 * 1024) break;
+  }
+  if (!blob) throw new Error("No se pudo preparar la foto.");
+  return { foto_base64: await base64(blob), vista: URL.createObjectURL(blob) };
+}

@@ -317,7 +317,7 @@ def test_horometro_en_un_equipo_sin_horometro_va_a_observaciones(entorno):
     ia["respuesta"] = _ia(codigo="BOM-0001", tarea_id=entorno["semanal"].id, horas=300)
     puerta.llega("revisión semanal bom 1, horómetro 300")
     t.sincronizar()
-    assert "Observaciones: Horómetro informado: 300 h" in puerta.ultimo[2]
+    assert "Observaciones: Horómetro o contador informado: 300 " in puerta.ultimo[2]
 
 
 def test_corregir_vuelve_a_interpretar_todo_junto(entorno):

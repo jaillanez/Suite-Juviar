@@ -30,7 +30,7 @@ export const perfiles: Record<Perfil, { nombre: string; secciones: Seccion[] }> 
 
 export const nombres: Record<Seccion, string> = {
   inicio: "Resumen", epp: "EPP", analitica: "Analítica", seleccion: "Selección",
-  capacitaciones: "Capacitaciones", legajo: "Legajos", salud: "Salud", turnos: "Turnos",
+  capacitaciones: "Capacitaciones", legajo: "Legajos", salud: "Salud", turnos: "Turnos y permisos",
   produccion: "Recepción", fila: "Fila de camiones", bot: "Conversaciones del bot",
   contactos: "Contactos", configuracion: "Empresa y perfil", usuarios: "Usuarios", parametros: "Parámetros", cosecha: "Turnos de cosecha", personal: "Personal en el bot", activos: "Equipos y activos", mosto: "Mosto", controles: "Controles ARCA",
   "whatsapp-rrhh": "WhatsApp del personal",

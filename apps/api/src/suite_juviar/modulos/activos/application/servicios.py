@@ -34,7 +34,7 @@ from ..domain.puertos import RepositorioActivos
 ZONA_LOCAL = timezone(timedelta(hours=-3), "San Juan")
 # Datos de la ficha ampliada que se pueden cambiar desde «Editar datos».
 CAMPOS_FICHA = ("descripcion", "marca", "modelo", "numero_serie", "fecha_instalacion", "proveedor",
-                "garantia_hasta", "valor", "datos_tecnicos", "importancia", "usa_horometro")
+                "garantia_hasta", "valor", "datos_tecnicos", "importancia", "usa_horometro", "medidor")
 
 
 def _ahora() -> datetime:
@@ -223,7 +223,8 @@ class GestionarActivos:
             actual = self.obtener(codigo)
             self._no_de_baja(actual)
             activo = replace(actual, **{c: _limpio(c, v) for c, v in cambios.items()})
-            if not activo.usa_horometro and activo.horas_actuales is not None:
+            # Sin contador, o con otro contador (de horas a ciclos…), la lectura anterior ya no vale.
+            if activo.horas_actuales is not None and (not activo.usa_horometro or activo.medidor != actual.medidor):
                 activo = replace(activo, horas_actuales=None)
             self._validar_fechas(activo)
             self.repo.activos[activo.codigo] = activo
@@ -241,15 +242,16 @@ class GestionarActivos:
 
     def cargar_horas(self, codigo: str, horas: float, actor: str, origen: str = "ficha",
                      momento: datetime | None = None) -> Activo:
-        """Anota la lectura del horómetro y la deja en el historial con fecha y quién."""
+        """Anota lo que marca el contador de uso (horas, ciclos o km) y lo deja en el historial con fecha y quién."""
         with self._bloqueo:
             activo = self.obtener(codigo)
             self._no_de_baja(activo)
             if not activo.usa_horometro:
-                raise ValueError("Este equipo no tiene horómetro. Marcalo en «Editar datos».")
-            activo = replace(activo, horas_actuales=horas)
+                raise ValueError("Este equipo no tiene horómetro ni contador de uso. Marcalo en «Editar datos».")
+            activo = replace(activo, horas_actuales=horas)  # valida el rango
             self.repo.activos[activo.codigo] = activo
-            self.repo.registrar_lectura(LecturaHorometro(activo.codigo, horas, momento or _ahora(), actor, origen))
+            self.repo.registrar_lectura(LecturaHorometro(activo.codigo, horas, momento or _ahora(), actor, origen,
+                                                         activo.medidor))
             return activo
 
     def lecturas_de(self, codigo: str) -> list[LecturaHorometro]:
@@ -399,4 +401,5 @@ class GestionarActivos:
             "historial": sorted(historial, key=lambda m: m["fecha"], reverse=True),
             "detalle_reparaciones": [self.vista_reparacion(r) for r in self._reparaciones_de(activo.codigo)],
             "lecturas_horometro": [asdict(x) for x in reversed(self.lecturas_de(activo.codigo))][:50],
+            "unidad": activo.unidad, "nombre_medidor": activo.nombre_medidor,
         }

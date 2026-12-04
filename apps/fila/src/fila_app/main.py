@@ -424,11 +424,14 @@ async def foto_patente(viaje_id: int, request: Request, sesion: Guardia, reposit
 
 @app.post("/api/guardia/{sede}/organica/{accion}")
 def sesion_organica(sede: str, accion: str, sesion: Guardia, repositorio: GuardiaRepoDep):
-    if accion not in {"abrir", "cerrar"}:
+    """Abrir o cerrar la sesión del día, o cerrar la cosecha orgánica de la temporada (infra/051)."""
+    if accion not in {"abrir", "cerrar", "cerrar-cosecha"}:
         raise HTTPException(404)
     if not sesion.puede_operar(sede):
         raise HTTPException(403, "la sesión no corresponde a esta sede")
     try:
+        if accion == "cerrar-cosecha":
+            return repositorio.cerrar_cosecha_organica(sede, sesion.actor)
         return repositorio.sesion_organica(sede, accion == "abrir", sesion.actor)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc

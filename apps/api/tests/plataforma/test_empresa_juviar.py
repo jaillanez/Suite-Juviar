@@ -185,7 +185,9 @@ def preparar_bases(tmp_path: Path) -> dict[str, Path]:
     cn.close()
 
     usuarios = tmp_path / "usuarios.sqlite3"
-    UsuariosSQLite(usuarios)
+    # Se cierra ya: si la conexión quedara abierta, el recolector la cerraría en cualquier momento
+    # (por ejemplo durante la prueba «sin escribir») y el volcado del WAL cambiaría el archivo.
+    UsuariosSQLite(usuarios)._cn.close()
     cn = sqlite3.connect(usuarios)
     cn.execute("INSERT INTO usuario (id, email, nombre, perfil, empresa, clave, activo, debe_cambiar_clave, creado_en) "
                "VALUES (?,?,?,?,?,?,?,?,?)",

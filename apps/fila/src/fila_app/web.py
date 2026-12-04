@@ -243,15 +243,21 @@ function filaHtml(x,acciones=''){{const uva=x.variedad_declarada?`<span class="t
  return `<article class="row"><div><strong>${{esc(x.numero_dia)}} ${{esc(x.patente)}}</strong>${{uva}}${{org}}
 <div class="muted">${{esc(x.productor_texto)}}</div></div><div class="acciones">${{acciones}}</div></article>`}}
 const horaCorta=v=>v?new Date(v).toLocaleTimeString('es-AR',{{hour:'2-digit',minute:'2-digit',hourCycle:'h23'}}):'';
-function pintarOrganica(){{const o=datos.organica||{{}};organica.classList.toggle('oculto',!o.recibe);if(!o.recibe)return;
- organica.classList.toggle('abierta',!!o.abierta);const opera=o.modo_franjas==='manual'&&(o.quien_abre==='guardia'||o.quien_abre==='ambos');
+function pintarOrganica(){{const o=datos.organica||{{}};organica.classList.toggle('oculto',!o.recibe&&!o.cosecha_cerrada);
+ if(o.cosecha_cerrada){{organica.classList.remove('abierta');organica.innerHTML='<strong>Cosecha orgánica cerrada</strong><p>Toda la uva se recibe como convencional. La reabre la bodega desde Gestión.</p>';return}}
+ if(!o.recibe)return;
+ organica.classList.toggle('abierta',!!o.abierta);const cierra=o.quien_abre==='guardia'||o.quien_abre==='ambos';const opera=o.modo_franjas==='manual'&&cierra;
  const quien={{guardia:'la guardia',bascula:'Báscula',ambos:'la guardia o Báscula'}}[o.quien_abre]||'';
  let t=o.abierta?`<strong>Sesión orgánica abierta</strong><p>Desde las ${{horaCorta(o.desde)}}${{o.hasta?' hasta las '+horaCorta(o.hasta):''}}. Sólo se llama uva orgánica certificada.</p>`
   :`<strong>Sesión convencional</strong><p>La uva orgánica que entre ahora se recibe como convencional.</p>`;
  if(o.prioridad)t+='<p>Primeros días de cosecha: la orgánica va primero en la fila.</p>';
  if(o.modo_franjas==='fijas')t+='<p class="muted">La sesión sigue las franjas horarias fijas.</p>';
  else if(opera)t+=`<button class="${{o.abierta?'danger':''}}" onclick="cambiarSesion(${{o.abierta?'false':'true'}})">${{o.abierta?'Cerrar sesión orgánica':'Abrir sesión orgánica'}}</button>`;
- else t+=`<p class="muted">La abre y la cierra ${{quien}}.</p>`;organica.innerHTML=t}}
+ else t+=`<p class="muted">La abre y la cierra ${{quien}}.</p>`;
+ if(cierra)t+=`<button class="secondary" onclick="cerrarCosecha()">Cerrar cosecha orgánica</button>`;organica.innerHTML=t}}
+async function cerrarCosecha(){{const r=await elegir('¿Cerrar la cosecha orgánica de la temporada? Los turnos y ofertas orgánicos que quedan pasan a convencional y se avisa a cada productor. La reabre sólo la bodega.',[['si','Sí, cerrar la cosecha orgánica']]);if(r!=='si')return;
+ if(!navigator.onLine){{await avisar('Sin conexión: la cosecha orgánica se cierra cuando vuelva la señal.');return}}
+ const x=await fetch('/api/guardia/'+sede+'/organica/cerrar-cosecha',{{method:'POST',headers:H}});if(!x.ok){{await avisar(motivo(await x.json()));return}}await cargar()}}
 async function cambiarSesion(abrir){{const r=await elegir(abrir?'¿Abrir la sesión orgánica?':'¿Cerrar la sesión orgánica?',[['si',abrir?'Sí, abrir: sólo entra orgánica':'Sí, cerrar: vuelve a entrar convencional']]);if(r!=='si')return;
  if(!navigator.onLine){{await avisar('Sin conexión: la sesión se cambia cuando vuelva la señal.');return}}
  const x=await fetch('/api/guardia/'+sede+'/organica/'+(abrir?'abrir':'cerrar'),{{method:'POST',headers:H}});if(!x.ok){{await avisar(motivo(await x.json()));return}}await cargar()}}

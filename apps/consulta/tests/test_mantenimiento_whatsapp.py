@@ -75,6 +75,10 @@ def test_clasificar_mensajes_de_mantenimiento():
         ("BOM-0003", "text"): "dudoso",
         ("", "image"): "dudoso",
         ("", "audio"): "trabajo",
+        # La lectura del contador de uso sola también va a Gestión (Fase 2).
+        ("PRE-0001 contador 1.250.000", "text"): "trabajo",
+        ("BOM-1 horómetro 1250", "text"): "trabajo",
+        ("autoelevador 2 marca 45000 km", "text"): "trabajo",
     }
     for (texto, tipo), esperado in casos.items():
         pendiente = Pendiente(1, TELEFONO, texto, 0, tipo, "MEDIA.1" if tipo != "text" else None)

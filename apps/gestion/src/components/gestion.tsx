@@ -10,6 +10,7 @@ import { ConfigOrganica } from "./sesion-organica";
 import { ResumenFila, TableroFila } from "./tablero-fila";
 import { CalendarioCosecha } from "./calendario-cosecha";
 import { OfertasUva } from "./ofertas-uva";
+import { LluviaYAvisos } from "./lluvia-cosecha";
 import { ErrorVisible, Pestanas } from "./compartidos";
 import { EppGestion } from "./epp-gestion";
 import { SeleccionGestion } from "./seleccion-gestion";
@@ -103,12 +104,12 @@ function PrimerIngreso({ listo }: { listo: (yo: Yo) => void }) {
 }
 
 function TurnosCosecha() {
-  const [pestana, setPestana] = useState<"ofertas" | "calendario" | "organica">("ofertas");
-  const descripcion = { ofertas: "Lo que ofrece cada productor para la temporada y los días que le asigna la bodega.", calendario: "Cuántos kilos recibe cada bodega por día y qué productores vienen. Tocá un día para anotar.", organica: "Cuándo se recibe sólo uva orgánica en cada bodega y quién abre y cierra la sesión." }[pestana];
+  const [pestana, setPestana] = useState<"ofertas" | "calendario" | "organica" | "lluvia">("ofertas");
+  const descripcion = { ofertas: "Lo que ofrece cada productor para la temporada y los días que le asigna la bodega.", calendario: "Cuántos kilos recibe cada bodega por día y qué productores vienen. Tocá un día para anotar.", organica: "Cuándo se recibe sólo uva orgánica en cada bodega, quién abre y cierra la sesión y el cierre de la cosecha orgánica.", lluvia: "Pasar los turnos de un día de lluvia a los días siguientes y ver qué contestó cada productor." }[pestana];
   return <>
     <Encabezado titulo="Turnos de cosecha" descripcion={descripcion} />
-    <Pestanas activa={pestana} cambiar={setPestana} opciones={[["ofertas", "Ofertas de la temporada"], ["calendario", "Calendario"], ["organica", "Sesión orgánica"]] as const} />
-    {pestana === "ofertas" ? <OfertasUva /> : pestana === "calendario" ? <CalendarioCosecha /> : <ConfigOrganica />}
+    <Pestanas activa={pestana} cambiar={setPestana} opciones={[["ofertas", "Ofertas de la temporada"], ["calendario", "Calendario"], ["organica", "Sesión orgánica"], ["lluvia", "Lluvia y avisos"]] as const} />
+    {pestana === "ofertas" ? <OfertasUva /> : pestana === "calendario" ? <CalendarioCosecha /> : pestana === "organica" ? <ConfigOrganica /> : <LluviaYAvisos />}
   </>;
 }
 
@@ -137,7 +138,7 @@ function Salud() {
 }
 
 function Turnos() {
-  return <><Encabezado titulo="Turnos y conciliación" descripcion="Cronogramas versionados, desvíos y propuestas que nunca se imputan solas." /><TurnosGestion /></>;
+  return <><Encabezado titulo="Turnos y permisos" descripcion="Cronogramas, conciliación, cambios de turno, banco de horas y permisos excepcionales. Nada se imputa ni se acredita solo." /><TurnosGestion /></>;
 }
 
 function Seleccion() {

@@ -202,9 +202,12 @@ def test_registrar_crea_solo_las_que_faltan():
     manejar, creadas = graph_de_plantillas({"turnos_asignados": "APPROVED", "llegada_micro": "PENDING"})
     lineas = []
     assert registrar_plantillas.registrar(cliente(manejar), salida=lineas.append) == 0
-    assert sorted(c["name"] for c in creadas) == ["camion_llamado", "enlace_clave_gestion", "enlace_clave_guardia",
+    assert sorted(c["name"] for c in creadas) == ["camion_llamado", "cosecha_organica_cerrada",
+                                                  "enlace_clave_gestion", "enlace_clave_guardia",
                                                   "invitacion_contacto", "mantenimiento_semanal",
-                                                  "mosto_virgen_demorado", "oferta_postergada"]
+                                                  "mosto_virgen_demorado", "oferta_postergada",
+                                                  "reprogramacion_anulada", "turno_reprogramado_lluvia",
+                                                  "turno_suspendido_lluvia"]
     # La que lleva un PDF arriba se carga a mano (Meta pide un PDF de ejemplo ya subido).
     assert any(linea.startswith("comprobante_descarga: lleva un PDF") for linea in lineas)
     assert all(c["language"] == "es_AR" and c["category"] == "UTILITY" for c in creadas)

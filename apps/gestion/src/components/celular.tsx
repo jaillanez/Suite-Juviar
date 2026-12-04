@@ -6,8 +6,9 @@ import { Empresa, Perfil, perfiles } from "@/lib/acceso";
 import { normalizarCodigo } from "@/lib/codigos";
 import { api } from "@/lib/api";
 import { hoyLocal } from "@/lib/fechas";
-import { esPdf, importeEscrito, prepararFoto, prepararPdf } from "@/lib/foto-factura";
+import { esPdf, fotoDeTrabajo, importeEscrito, prepararFoto, prepararPdf } from "@/lib/foto-factura";
 import { LectorQrFactura } from "./lector-qr-factura";
+import { cuando, ESTADOS_PREVENTIVO, horas as numeroUso, MEDIDORES, RESULTADOS, type FilaPlan, type PasoHecho, type PlanEquipo } from "./preventivo-gestion";
 
 // Pantallas para el celular: una tarea por pantalla, botones grandes y palabras simples.
 // Las usa gente que no maneja tecnología, así que cada paso dice qué hacer y qué pasó.
@@ -50,7 +51,7 @@ export default function Celular({ tareaInicial }: { tareaInicial?: Tarea } = {})
   if (!usuario) return null;
   const mias = (Object.keys(TAREAS) as Tarea[]).filter(t => TAREAS[t].perfiles.includes(usuario.perfil));
   const volver = () => setTarea(null);
-  if (tarea === "equipo") return <LeerEquipo volver={volver} />;
+  if (tarea === "equipo") return <LeerEquipo volver={volver} nombre={usuario.nombre} />;
   if (tarea === "epp") return <EntregarEpp volver={volver} />;
   if (tarea === "capacitacion") return <FirmarCapacitacion volver={volver} />;
   if (tarea === "factura" && mias.includes("factura")) return <ControlarFactura volver={volver} />;
@@ -203,16 +204,25 @@ function Camara({ leido }: { leido: (codigo: string) => void }) {
   return <div className="cel-camara"><video ref={video} muted playsInline /><span className="cel-mira" aria-hidden="true" /></div>;
 }
 
-function LeerEquipo({ volver }: { volver: () => void }) {
+function LeerEquipo({ volver, nombre }: { volver: () => void; nombre: string }) {
   const [equipo, setEquipo] = useState<Equipo | null>(null); const [error, setError] = useState(""); const [buscando, setBuscando] = useState(false);
   const [manual, setManual] = useState(false); const [intento, setIntento] = useState(0);
+  // Mantenimiento preventivo del equipo: lo que toca hacer, el checklist y la lectura del contador.
+  const [plan, setPlan] = useState<PlanEquipo | null>(null); const [trabajo, setTrabajo] = useState<FilaPlan | "otro" | "lectura" | null>(null);
+  const [listo, setListo] = useState("");
+  const leerPlan = useCallback(async (codigo: string) => {
+    try { setPlan(await api<PlanEquipo>(`activos/equipos/${encodeURIComponent(codigo)}/preventivo`)); } catch { setPlan(null); }
+  }, []);
   const abrir = useCallback(async (codigo: string) => {
     setError(""); setBuscando(true);
-    try { setEquipo(await api<Equipo>(`activos/equipos/${encodeURIComponent(normalizarCodigo(codigo))}`)); }
+    try { const e = await api<Equipo>(`activos/equipos/${encodeURIComponent(normalizarCodigo(codigo))}`); setEquipo(e); await leerPlan(e.codigo); }
     catch (x) { setError(mensaje(x, "No encontramos ese equipo.")); setIntento(n => n + 1); }
     finally { setBuscando(false); }
-  }, []);
-  if (equipo) return <Pantalla titulo={equipo.descripcion} volver={() => { setEquipo(null); setIntento(n => n + 1); }}>
+  }, [leerPlan]);
+  if (equipo && listo) return <Listo titulo={listo} otra={() => { setListo(""); void leerPlan(equipo.codigo); }} textoOtra="Volver al equipo" inicio={volver} />;
+  if (equipo && plan && trabajo === "lectura") return <CargarLectura plan={plan} volver={() => setTrabajo(null)} guardado={t => { setTrabajo(null); setListo(t); }} />;
+  if (equipo && plan && trabajo) return <Checklist plan={plan} fila={typeof trabajo === "string" ? null : trabajo} nombre={nombre} volver={() => setTrabajo(null)} guardado={t => { setTrabajo(null); setListo(t); }} />;
+  if (equipo) return <Pantalla titulo={equipo.descripcion} volver={() => { setEquipo(null); setPlan(null); setIntento(n => n + 1); }}>
     <div className="cel-ficha">
       <p className="cel-codigo">{equipo.codigo}</p>
       <p className={`cel-estado cel-estado-${equipo.estado.toLowerCase()}`}>{ESTADO_EQUIPO[equipo.estado]}</p>
@@ -223,11 +233,12 @@ function LeerEquipo({ volver }: { volver: () => void }) {
         {equipo.numero_serie && <div><dt>Número de serie</dt><dd>{equipo.numero_serie}</dd></div>}
       </dl>
     </div>
+    {plan && !plan.dado_de_baja && <TareasDelEquipo plan={plan} elegir={setTrabajo} />}
     <h2 className="cel-subtitulo">Reparaciones ({equipo.detalle_reparaciones.length})</h2>
     {equipo.detalle_reparaciones.length ? <ul className="cel-historia">{equipo.detalle_reparaciones.map(r => <li key={r.id}><strong>{r.motivo}</strong><span>{r.taller} · salió {dia(r.salida_en)}{r.regreso_en ? ` · volvió ${dia(r.regreso_en)}` : " · todavía en el taller"}</span>{r.trabajo_realizado && <span>{r.trabajo_realizado}</span>}</li>)}</ul> : <p className="cel-texto">Nunca se mandó a reparar.</p>}
     <h2 className="cel-subtitulo">Movimientos</h2>
     <ul className="cel-historia">{equipo.historial.slice(0, 8).map((m, i) => <li key={i}><strong>{MOVIMIENTO[m.tipo] ?? m.tipo}</strong><span>{dia(m.fecha)}{m.tipo === "TRASLADO" ? ` · ${m.desde_sector} → ${m.hacia_sector}` : ""}</span></li>)}</ul>
-    <button className="cel-boton" onClick={() => { setEquipo(null); setIntento(n => n + 1); }}>Leer otro equipo</button>
+    <button className="cel-boton" onClick={() => { setEquipo(null); setPlan(null); setIntento(n => n + 1); }}>Leer otro equipo</button>
   </Pantalla>;
   return <Pantalla titulo="Leer QR de un equipo" volver={volver}>
     <p className="cel-texto">Apuntá la cámara a la etiqueta del equipo. Se abre sola cuando la lee.</p>
@@ -237,6 +248,150 @@ function LeerEquipo({ volver }: { volver: () => void }) {
       <label>Código de la etiqueta<input name="codigo" autoCapitalize="characters" placeholder="Por ejemplo BOM-0001" required /></label>
       <button className="cel-boton">Buscar</button></form>
       : <button className="cel-boton cel-secundario" onClick={() => setManual(true)}>La etiqueta no se lee: escribir el código</button>}
+  </Pantalla>;
+}
+
+/* ---------- Mantenimiento preventivo del equipo ---------- */
+
+const medidorDe = (plan: PlanEquipo) => MEDIDORES[plan.medidor ?? "horas"];
+
+function TareasDelEquipo({ plan, elegir }: { plan: PlanEquipo; elegir: (t: FilaPlan | "otro" | "lectura") => void }) {
+  const [todas, setTodas] = useState(false);
+  const usadas = plan.plan.filter(f => f.aplica);
+  const pendientes = usadas.filter(f => f.estado && f.estado !== "AL_DIA");
+  const resto = usadas.filter(f => !f.estado || f.estado === "AL_DIA");
+  const medidor = medidorDe(plan);
+  const boton = (f: FilaPlan) => <button key={f.tarea_id} className={`cel-opcion cel-prev cel-prev-${(f.estado ?? "al_dia").toLowerCase()}`} onClick={() => elegir(f)}>
+    <strong>{f.tarea}</strong>
+    <small>{f.estado ? ESTADOS_PREVENTIVO[f.estado] : ""} · {cuando(f)}</small>
+    {f.pasos.length > 0 && <small>{f.pasos.length} {f.pasos.length === 1 ? "paso" : "pasos"} para revisar</small>}
+  </button>;
+  return <>
+    <h2 className="cel-subtitulo">Mantenimiento para hacer ({pendientes.length})</h2>
+    {plan.usa_horometro && <button className="cel-opcion" onClick={() => elegir("lectura")}>
+      <strong>Cargar lectura del {medidor.nombre}</strong>
+      <small>{plan.horas_actuales != null ? `Ahora figura ${numeroUso(plan.horas_actuales)} ${medidor.unidad}` : "Todavía no tiene lectura cargada"}</small>
+    </button>}
+    {pendientes.length ? <div className="cel-lista">{pendientes.map(boton)}</div>
+      : <p className="cel-texto">{usadas.length ? "No hay tareas vencidas ni por vencer." : "Su tipo de equipo todavía no tiene plan de mantenimiento."}</p>}
+    {resto.length > 0 && (todas ? <div className="cel-lista"><p className="cel-texto">Las demás tareas del plan:</p>{resto.map(boton)}</div>
+      : <button className="cel-boton cel-secundario" onClick={() => setTodas(true)}>Ver las demás tareas del plan ({resto.length})</button>)}
+    <button className="cel-boton cel-secundario" onClick={() => elegir("otro")}>Otro trabajo (fuera del plan)</button>
+  </>;
+}
+
+type FotoCargada = { paso: string; foto_base64: string; vista: string };
+type RepuestoCelular = { descripcion: string; cantidad: string; costo: string };
+const FOTOS_MAXIMAS = 12;
+
+function SacarFotos({ paso, fotos, cambiar, ocupado, setOcupado, setError }: { paso: string; fotos: FotoCargada[]; cambiar: (f: FotoCargada[]) => void; ocupado: boolean; setOcupado: (v: boolean) => void; setError: (e: string) => void }) {
+  const propias = fotos.filter(f => f.paso === paso);
+  async function agregar(archivo: File | undefined) {
+    if (!archivo) return;
+    if (fotos.length >= FOTOS_MAXIMAS) { setError(`Se pueden guardar hasta ${FOTOS_MAXIMAS} fotos por trabajo.`); return; }
+    setOcupado(true); setError("");
+    try { const lista = await fotoDeTrabajo(archivo); cambiar([...fotos, { paso, ...lista }]); }
+    catch (x) { setError(mensaje(x, "No se pudo preparar la foto. Sacala de nuevo.")); }
+    finally { setOcupado(false); }
+  }
+  return <div className="cel-fotos">
+    {propias.map(f => <span key={f.vista} className="cel-miniatura"><img src={f.vista} alt={paso ? `Foto de ${paso}` : "Foto del trabajo"} />
+      <button type="button" aria-label="Quitar la foto" onClick={() => cambiar(fotos.filter(x => x !== f))}>✕</button></span>)}
+    <label className={`cel-sacar-foto${ocupado ? " ocupado" : ""}`}>{ocupado ? "Preparando…" : propias.length ? "Otra foto" : "Sacar foto"}
+      <input type="file" accept="image/*" capture="environment" hidden disabled={ocupado} onChange={e => { void agregar(e.target.files?.[0]); e.target.value = ""; }} /></label>
+  </div>;
+}
+
+function Checklist({ plan, fila, nombre, volver, guardado }: { plan: PlanEquipo; fila: FilaPlan | null; nombre: string; volver: () => void; guardado: (texto: string) => void }) {
+  const [pasos, setPasos] = useState<Record<string, PasoHecho>>({}); const [fotos, setFotos] = useState<FotoCargada[]>([]);
+  const [repuestos, setRepuestos] = useState<RepuestoCelular[]>([]); const [error, setError] = useState("");
+  const [enviando, setEnviando] = useState(false); const [preparando, setPreparando] = useState(false);
+  const medidor = medidorDe(plan);
+  const pideLectura = plan.usa_horometro && fila?.frecuencia === (plan.medidor ?? "horas");
+  const lista = fila?.pasos ?? [];
+  const marcar = (paso: string, cambio: Partial<PasoHecho>) => setPasos(a => ({ ...a, [paso]: { ...(a[paso] ?? { paso, resultado: "ok", nota: "" }), ...cambio } }));
+  const ponerRepuesto = (i: number, cambio: Partial<RepuestoCelular>) => setRepuestos(l => l.map((r, j) => j === i ? { ...r, ...cambio } : r));
+  async function enviar(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault(); setError("");
+    const f = new FormData(e.currentTarget); const texto = (n: string) => String(f.get(n) ?? "").trim();
+    const falta = lista.find(p => !pasos[p]);
+    if (falta) { setError(`Marcá cómo quedó cada paso. Falta: «${falta}».`); return; }
+    const sinNota = lista.find(p => pasos[p].resultado === "problema" && !pasos[p].nota.trim());
+    if (sinNota) { setError(`Contá qué problema hubo en «${sinNota}».`); return; }
+    const lectura = texto("lectura"); const minutos = texto("minutos");
+    if (pideLectura && !lectura) { setError(`Cargá lo que marca el ${medidor.nombre}.`); return; }
+    const costoMal = repuestos.find(r => r.descripcion.trim() && r.costo.trim() && !(importeEscrito(r.costo) >= 0));
+    if (costoMal) { setError(`Revisá el costo de «${costoMal.descripcion}».`); return; }
+    setEnviando(true);
+    try {
+      await api("activos/preventivo/hechos", { method: "POST", body: JSON.stringify({
+        codigo: plan.codigo, tarea_id: fila?.tarea_id ?? null, otro: fila ? "" : texto("otro"), fecha: hoyLocal(), hecho_por: texto("hecho_por"),
+        minutos: minutos ? Number(minutos) : null, observaciones: texto("observaciones"), pasos_resultado: lista.map(p => pasos[p]),
+        horas: lectura ? Number(lectura.replace(",", ".")) : null, origen: "celular",
+        repuestos: repuestos.filter(r => r.descripcion.trim()).map(r => ({ descripcion: r.descripcion.trim(), cantidad: Number(r.cantidad.replace(",", ".")) || 1, costo: r.costo.trim() ? importeEscrito(r.costo) : null })),
+        fotos: fotos.map(x => ({ contenido_base64: x.foto_base64, paso: x.paso })),
+      }) });
+      guardado(fila ? `Quedó registrado «${fila.tarea}»` : "Quedó registrado el trabajo");
+    } catch (x) { setError(mensaje(x, "No se pudo guardar. Probá de nuevo.")); setEnviando(false); }
+  }
+  const comunes = { fotos, cambiar: setFotos, ocupado: preparando, setOcupado: setPreparando, setError };
+  return <Pantalla titulo={fila ? fila.tarea : "Otro trabajo"} paso={plan.codigo} volver={volver}>
+    <form className="cel-form" onSubmit={enviar}>
+      {!fila && <label>Qué trabajo hiciste<input name="otro" required maxLength={200} placeholder="Por ejemplo: cambio de manguera" /></label>}
+      {lista.length > 0 && <>
+        <p className="cel-texto">Marcá cómo quedó cada paso. Si algo no anduvo bien, contá qué pasó y sacale una foto.</p>
+        <button type="button" className="cel-boton cel-secundario" onClick={() => lista.forEach(p => marcar(p, { resultado: "ok", nota: "" }))}>Todo bien</button>
+        {lista.map((p, i) => <div key={p} className={`cel-paso-tarjeta${pasos[p] ? ` cel-paso-${pasos[p].resultado}` : ""}`}>
+          <strong>{i + 1}. {p}</strong>
+          <div className="cel-resultados" role="radiogroup" aria-label={p}>
+            {RESULTADOS.map(([valor, texto]) => <button key={valor} type="button" role="radio" aria-checked={pasos[p]?.resultado === valor} className={`cel-resultado cel-resultado-${valor}`} onClick={() => marcar(p, { resultado: valor })}>{texto}</button>)}
+          </div>
+          {pasos[p] && pasos[p].resultado !== "ok" && <textarea className="cel-nota" aria-label={`Qué pasó en ${p}`} maxLength={300} rows={2} value={pasos[p].nota} onChange={e => marcar(p, { nota: e.target.value })}
+            placeholder={pasos[p].resultado === "problema" ? "Contá qué problema hubo" : "Por qué no se hizo (opcional)"} />}
+          <SacarFotos paso={p} {...comunes} />
+        </div>)}
+      </>}
+      <div className="cel-paso-tarjeta"><strong>Fotos del trabajo (opcional)</strong><SacarFotos paso="" {...comunes} /></div>
+      {plan.usa_horometro && <label>Lectura del {medidor.nombre} ({medidor.unidad}){pideLectura ? "" : " (opcional)"}
+        <input name="lectura" type="number" inputMode="decimal" min={0} step="any" required={pideLectura} placeholder={plan.horas_actuales != null ? `La última fue ${numeroUso(plan.horas_actuales)}` : ""} /></label>}
+      <label>Cuántos minutos te llevó (opcional)<input name="minutos" type="number" inputMode="numeric" min={1} max={10000} /></label>
+      <div className="cel-paso-tarjeta"><strong>Repuestos que cambiaste (opcional)</strong>
+        {repuestos.map((r, i) => <div key={i} className="cel-repuesto">
+          <input aria-label="Repuesto" placeholder="Repuesto, por ejemplo sello 35 mm" maxLength={120} value={r.descripcion} onChange={e => ponerRepuesto(i, { descripcion: e.target.value })} />
+          <div className="cel-repuesto-numeros">
+            <label>Cantidad<input type="number" inputMode="decimal" min={0.01} step="any" value={r.cantidad} onChange={e => ponerRepuesto(i, { cantidad: e.target.value })} /></label>
+            <label>Costo $ (opcional)<input inputMode="decimal" value={r.costo} onChange={e => ponerRepuesto(i, { costo: e.target.value })} /></label>
+          </div>
+          <button type="button" className="cel-boton cel-secundario" onClick={() => setRepuestos(l => l.filter((_, j) => j !== i))}>Quitar este repuesto</button>
+        </div>)}
+        <button type="button" className="cel-boton cel-secundario" disabled={repuestos.length >= 30} onClick={() => setRepuestos(l => [...l, { descripcion: "", cantidad: "1", costo: "" }])}>Agregar repuesto</button>
+      </div>
+      <label>Observaciones (opcional)<textarea className="cel-nota" name="observaciones" maxLength={1000} rows={3} /></label>
+      <label>Quién lo hizo<input name="hecho_por" required maxLength={120} defaultValue={nombre} autoComplete="name" /></label>
+      {error && <p className="cel-error" role="alert">{error}</p>}
+      <button className="cel-boton cel-fijo" disabled={enviando || preparando}>{enviando ? "Guardando…" : "Guardar"}</button>
+    </form>
+  </Pantalla>;
+}
+
+function CargarLectura({ plan, volver, guardado }: { plan: PlanEquipo; volver: () => void; guardado: (texto: string) => void }) {
+  const [error, setError] = useState(""); const [enviando, setEnviando] = useState(false);
+  const medidor = medidorDe(plan);
+  async function enviar(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault(); setError(""); setEnviando(true);
+    const valor = Number(String(new FormData(e.currentTarget).get("lectura") || "").replace(",", "."));
+    try {
+      await api(`activos/equipos/${encodeURIComponent(plan.codigo)}/horometro`, { method: "POST", body: JSON.stringify({ horas: valor, origen: "celular" }) });
+      guardado(`Quedó anotado: ${numeroUso(valor)} ${medidor.unidad}`);
+    } catch (x) { setError(mensaje(x, "No se pudo guardar. Probá de nuevo.")); setEnviando(false); }
+  }
+  return <Pantalla titulo={`Lectura del ${medidor.nombre}`} paso={plan.codigo} volver={volver}>
+    <p className="cel-texto">Mirá el {medidor.nombre} del equipo y escribí el número que marca.{plan.horas_actuales != null ? ` La última lectura fue ${numeroUso(plan.horas_actuales)} ${medidor.unidad}.` : ""}</p>
+    <form className="cel-form" onSubmit={enviar}>
+      <label>Lo que marca ahora ({medidor.unidad})<input name="lectura" type="number" inputMode="decimal" min={0} step="any" required autoFocus /></label>
+      {error && <p className="cel-error" role="alert">{error}</p>}
+      <button className="cel-boton" disabled={enviando}>{enviando ? "Guardando…" : "Guardar"}</button>
+    </form>
   </Pantalla>;
 }
 

@@ -23,6 +23,17 @@ class EstadoTurnosSQLite:
         self.bandeja = ListaSQLite(base, "turnos.bandeja")
 
 
+class EstadoNovedadesSQLite:
+    """Cambios de turno, banco de horas, permisos y sus parámetros (mismo archivo de módulos)."""
+
+    def __init__(self, ruta: str | Path) -> None:
+        base = BaseColeccionesSQLite(ruta)
+        self.cambios_turno = MapaSQLite(base, "turnos.cambios_turno")
+        self.banco_horas = MapaSQLite(base, "turnos.banco_horas")
+        self.permisos = MapaSQLite(base, "turnos.permisos")
+        self.parametros = MapaSQLite(base, "turnos.parametros")
+
+
 class FuenteFichadasSQLite:
     simulada = False
 
