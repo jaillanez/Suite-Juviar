@@ -18,7 +18,15 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from .tablero_fila import ZONA, GestionaTurnos, _escribir, _leer, _sede_valida, buscar_productores
+from .tablero_fila import (
+    ZONA,
+    GestionaTurnos,
+    _escribir,
+    _leer,
+    _sede_valida,
+    buscar_productores,
+    exigir_organica_abierta,
+)
 
 router = APIRouter(prefix="/turnos-bodega/ofertas", tags=["turnos de cosecha"])
 
@@ -303,6 +311,8 @@ class OfertaEntrada(BaseModel):
 @router.post("", status_code=201)
 def cargar(entrada: OfertaEntrada, sesion: GestionaTurnos):
     _sede_valida(entrada.sede)
+    if entrada.organica:
+        exigir_organica_abierta(entrada.sede)
     return _escribir(
         """SELECT id FROM fila.cargar_oferta_bodega(%(sede)s, %(cuit)s, %(nombre)s, %(codigo)s,
                %(variedad)s, %(kg)s, %(organica)s, %(actor)s)""",

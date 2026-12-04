@@ -653,6 +653,16 @@ class RepositorioFila:
                 raise ValueError(exc.diag.message_primary or "no se pudo cambiar la sesión") from exc
             return self._estado_organica(cn, sede)
 
+    def cerrar_cosecha_organica(self, sede: str, actor: str) -> dict[str, Any]:
+        """Cierre de la cosecha orgánica desde la consola (infra/051): lo orgánico que queda pasa
+        a convencional y se avisa a los productores. La reabre sólo la bodega, desde Gestión."""
+        with self.conexion() as cn:
+            try:
+                cn.execute("SELECT id FROM fila.cerrar_cosecha_organica(%s,%s,'guardia')", (sede, actor))
+            except psycopg.errors.RaiseException as exc:
+                raise ValueError(exc.diag.message_primary or "no se pudo cerrar la cosecha orgánica") from exc
+            return self._estado_organica(cn, sede)
+
     def guardar_foto(self, viaje_id: int, contenido: bytes, tipo: str, actor: str) -> None:
         """Sólo para camiones que siguen en la fila; volver a sacarla queda en los eventos."""
         with self.conexion() as cn:

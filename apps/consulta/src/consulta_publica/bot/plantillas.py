@@ -12,6 +12,10 @@ saltos de línea ni más de cuatro espacios seguidos (``parametros_limpios``).
 Algunas llevan un botón con un enlace (``BotonUrl``): la dirección queda fija en Meta y sólo
 cambia el final (``{{1}}`` del botón), que viaja como último parámetro del aviso.
 
+Otras llevan botones de respuesta rápida (``respuestas``, infra/051): «Confirmo» / «No puedo». El
+texto de cada botón queda fijo en Meta; al mandarla, el worker le pone a cada botón un dato propio
+(``cf:<confirmación>:si`` / ``:no``) que vuelve en el webhook cuando la persona lo toca.
+
 Otras llevan un PDF arriba (``documento``): el archivo se manda en cada envío. Para registrarlas
 Meta pide un PDF de ejemplo ya subido (``header_handle``), así que ``registrar_plantillas`` no las
 crea solas: se cargan a mano en el Administrador de WhatsApp con el mismo nombre y texto.
@@ -44,6 +48,7 @@ class Plantilla:
     idioma: str = IDIOMA
     boton: BotonUrl | None = None
     documento: bool = False  # lleva un PDF arriba del texto (se manda en cada envío)
+    respuestas: tuple[str, ...] = ()  # botones de respuesta rápida (hasta 3, de hasta 25 letras)
 
     @property
     def variables(self) -> int:
@@ -74,6 +79,9 @@ class Plantilla:
                 "type": "URL", "text": self.boton.texto, "url": self.boton.url,
                 "example": [self.boton.url.replace("{{1}}", self.boton.ejemplo)],
             }]})
+        elif self.respuestas:
+            componentes.append({"type": "BUTTONS", "buttons": [
+                {"type": "QUICK_REPLY", "text": texto} for texto in self.respuestas]})
         return {
             "name": self.nombre,
             "language": self.idioma,
@@ -179,10 +187,55 @@ COMPROBANTE_DESCARGA = Plantilla(
     documento=True,
 )
 
+# Fase 2 de la fila (infra/051). Todavía NO están enviadas a Meta: hasta que se aprueben, el aviso
+# sale como texto con los botones «Confirmo» / «No puedo» (llega si la persona escribió en las
+# últimas 24 h). Las dos primeras llevan los botones de respuesta rápida.
+CONFIRMO, NO_PUEDO = "Confirmo", "No puedo"
+
+TURNO_REPROGRAMADO_LLUVIA = Plantilla(
+    nombre="turno_reprogramado_lluvia",
+    cuerpo=("Hola, {{1}}. Por la lluvia, la bodega {{2}} pasó tus camiones del {{3}} al {{4}}. "
+            "¿Podés venir? Tocá «Confirmo» o «No puedo»."),
+    ejemplos=("Pérez Juan", "Chimbas", "lunes 02/03", "martes 03/03 y miércoles 04/03"),
+    descripcion=("A los celulares del productor que piden turnos o ven informes, cuando la bodega usa "
+                 "«Día de lluvia» y su turno pasa a otro día. Lo que contesta queda en Gestión."),
+    respuestas=(CONFIRMO, NO_PUEDO),
+)
+
+COSECHA_ORGANICA_CERRADA = Plantilla(
+    nombre="cosecha_organica_cerrada",
+    cuerpo=("Hola, {{1}}. La bodega {{2}} cerró la cosecha de uva orgánica: desde ahora tu uva se "
+            "recibe como convencional, en los mismos días. ¿Estás de acuerdo? Tocá «Confirmo» o «No puedo»."),
+    ejemplos=("Pérez Juan", "Chimbas"),
+    descripcion=("A los celulares del productor que piden turnos o ven informes, cuando la bodega cierra la "
+                 "cosecha orgánica y tenía turnos u ofertas orgánicos. Lo que contesta queda en Gestión."),
+    respuestas=(CONFIRMO, NO_PUEDO),
+)
+
+TURNO_SUSPENDIDO_LLUVIA = Plantilla(
+    nombre="turno_suspendido_lluvia",
+    cuerpo=("Hola, {{1}}. Por la lluvia, la bodega {{2}} suspendió tus camiones del {{3}} y en los "
+            "próximos días no hay lugar. La bodega te va a avisar el día nuevo."),
+    ejemplos=("Pérez Juan", "Chimbas", "lunes 02/03"),
+    descripcion=("Al productor, cuando su turno del día de lluvia no entra en ningún día con cupo: queda en "
+                 "Gestión «Para reasignar»."),
+)
+
+REPROGRAMACION_ANULADA = Plantilla(
+    nombre="reprogramacion_anulada",
+    cuerpo=("Hola, {{1}}. La bodega {{2}} dejó sin efecto el cambio por lluvia: tus camiones vuelven "
+            "al {{3}}. Lo ves en «Mis turnos»."),
+    ejemplos=("Pérez Juan", "Chimbas", "lunes 02/03"),
+    descripcion=("Al productor que ya había recibido el aviso de lluvia, cuando la bodega deshace la "
+                 "reprogramación."),
+)
+
 CATALOGO: dict[str, Plantilla] = {
     p.nombre: p for p in (TURNOS_ASIGNADOS, OFERTA_POSTERGADA, MOSTO_VIRGEN_DEMORADO, LLEGADA_MICRO,
                           MANTENIMIENTO_SEMANAL, ENLACE_CLAVE_GESTION, ENLACE_CLAVE_GUARDIA,
-                          INVITACION_CONTACTO, CAMION_LLAMADO, COMPROBANTE_DESCARGA)
+                          INVITACION_CONTACTO, CAMION_LLAMADO, COMPROBANTE_DESCARGA,
+                          TURNO_REPROGRAMADO_LLUVIA, COSECHA_ORGANICA_CERRADA, TURNO_SUSPENDIDO_LLUVIA,
+                          REPROGRAMACION_ANULADA)
 }
 
 

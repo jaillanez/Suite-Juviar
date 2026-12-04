@@ -34,7 +34,13 @@ def _texto(mensaje: dict) -> str | None:
     if tipo == "text":
         return (mensaje.get("text") or {}).get("body")
     if tipo == "button":
-        return (mensaje.get("button") or {}).get("text")
+        # Botón de respuesta rápida de una plantilla. Los de «Confirmo» / «No puedo» (infra/051)
+        # traen su dato ``cf:<confirmación>:si|no``, que dice a qué aviso responde.
+        boton = mensaje.get("button") or {}
+        dato = boton.get("payload")
+        if isinstance(dato, str) and re.fullmatch(r"cf:\d{1,18}:(si|no)", dato):
+            return dato
+        return boton.get("text")
     if tipo == "interactive":
         interactivo = mensaje.get("interactive") or {}
         respuesta = interactivo.get("button_reply") or interactivo.get("list_reply") or {}

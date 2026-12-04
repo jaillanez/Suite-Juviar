@@ -268,6 +268,25 @@ class RepositorioBot:
                              (telefono, invitacion_id, acepta))
         return fila["estado"], fila["pedido_por"]
 
+    # --- «Confirmo» / «No puedo» (infra/051) ---------------------------------------------------
+
+    def confirmaciones_pendientes(self, telefono: str) -> list[dict]:
+        """Avisos de lluvia o de cierre de la orgánica sin contestar (el más nuevo primero).
+        Sin infra/051 todavía: ninguno."""
+        try:
+            with self._conexion() as conexion:
+                return conexion.execute(
+                    "SELECT id, sede, motivo, detalle, productor FROM fila.bot_confirmaciones_pendientes(%s)",
+                    (telefono,)).fetchall()
+        except psycopg.errors.UndefinedFunction:
+            return []
+
+    def responder_confirmacion(self, telefono: str, confirmacion_id: int, confirma: bool) -> dict:
+        """Estado final; la base sólo deja contestar a un celular activo de ese productor."""
+        fila = self._funcion("SELECT * FROM fila.bot_responder_confirmacion(%s, %s, %s)",
+                             (telefono, confirmacion_id, confirma))
+        return dict(fila) if fila else {"estado": "inexistente"}
+
     # --- Comprobante automático (infra/050) --------------------------------------------------
 
     def tomar_comprobantes(self, lote: int = 10) -> list[dict]:
@@ -576,6 +595,15 @@ class TurnosBot:
                    WHERE clientecuit=%s AND (vence IS NULL OR vence >= %s)""",
                 (clientecuit, fecha),
             ).fetchone() is not None
+
+    def organica_cerrada(self, sede: str) -> bool:
+        """La bodega ya cerró la cosecha orgánica (infra/051): la oferta va como convencional."""
+        try:
+            with self._conexion() as conexion:
+                fila = conexion.execute("SELECT fila.cosecha_organica_cerrada(%s) AS cerrada", (sede,)).fetchone()
+        except psycopg.errors.UndefinedFunction:
+            return False
+        return bool(fila and fila["cerrada"])
 
     def variedades(self, clientecuit: str) -> list[str]:
         with self._conexion() as conexion:

@@ -112,10 +112,12 @@ class ClienteMeta:
         return self._enviar_mensaje(cuerpo_opciones(telefono, cuerpo, opciones, desde))
 
     def enviar_plantilla(self, telefono: str, nombre: str, idioma: str, parametros: list[str],
-                         boton_url: str | None = None, documento: tuple[str, str] | None = None) -> str:
+                         boton_url: str | None = None, documento: tuple[str, str] | None = None,
+                         respuestas: list[str] | None = None) -> str:
         """Plantilla aprobada (sale aunque la persona no haya escrito en las últimas 24 h).
         ``boton_url``: el final variable del enlace del botón, si la plantilla lo tiene.
-        ``documento``: (dirección, nombre del archivo) del PDF de arriba, si la plantilla lo lleva."""
+        ``documento``: (dirección, nombre del archivo) del PDF de arriba, si la plantilla lo lleva.
+        ``respuestas``: el dato de cada botón de respuesta rápida, en orden (vuelve en el webhook)."""
         plantilla: dict = {"name": nombre, "language": {"code": idioma}}
         componentes: list[dict] = []
         if documento:
@@ -133,6 +135,11 @@ class ClienteMeta:
             componentes.append({
                 "type": "button", "sub_type": "url", "index": "0",
                 "parameters": [{"type": "text", "text": boton_url}],
+            })
+        for indice, dato in enumerate(respuestas or []):
+            componentes.append({
+                "type": "button", "sub_type": "quick_reply", "index": str(indice),
+                "parameters": [{"type": "payload", "payload": dato}],
             })
         if componentes:
             plantilla["components"] = componentes
