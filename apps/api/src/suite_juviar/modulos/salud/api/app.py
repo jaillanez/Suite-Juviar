@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from suite_juviar.plataforma.identidad.api.dependencias import SesionActual, exigir_permiso
 from suite_juviar.plataforma.presentacion import marca_prueba
 
+from ..application.examenes import GestionarExamenes
 from ..application.lector_certificados import analizar_certificado, usaria_ia_externa
 from ..application.servicios import GestionarSalud
 from ..domain.modelos import (
@@ -48,6 +49,27 @@ class DiagnosticoEntrada(BaseModel):
     padre_codigo: str | None = None
 
 
+class ReglaEntrada(BaseModel):
+    id: str | None = Field(default=None, max_length=64)
+    criterio: str = Field(min_length=1, max_length=20)
+    valor: str = Field(min_length=1, max_length=120)
+    examen: str = Field(min_length=1, max_length=120)
+    frecuencia_meses: int = Field(ge=1, le=120)
+    ejemplo: bool = False
+
+
+class ParametrosExamenesEntrada(BaseModel):
+    dias_aviso: int = Field(ge=1, le=365)
+    reglas: list[ReglaEntrada] = Field(default_factory=list, max_length=500)
+
+
+class ExamenRealizadoEntrada(BaseModel):
+    legajo: str = Field(min_length=1, max_length=20)
+    examen: str = Field(min_length=1, max_length=120)
+    fecha: date
+    observacion: str = Field(default="", max_length=300)
+
+
 def tabla_de_errores() -> list[tuple[type[BaseException], int]]:
     return [
         (AccesoSaludDenegado, 403),
@@ -56,7 +78,8 @@ def tabla_de_errores() -> list[tuple[type[BaseException], int]]:
     ]
 
 
-def crear_router(servicio: GestionarSalud, entorno: str = "prueba") -> APIRouter:
+def crear_router(servicio: GestionarSalud, entorno: str = "prueba",
+                 examenes: GestionarExamenes | None = None) -> APIRouter:
     if entorno.lower() == "produccion" and servicio.catalogo.simulada:
         raise FuenteSimuladaEnProduccion("Salud no arranca en producción con catálogo simulado.")
     app = APIRouter()
@@ -252,10 +275,54 @@ def crear_router(servicio: GestionarSalud, entorno: str = "prueba") -> APIRouter
             raise HTTPException(409, "El cálculo preliminar no se puede imprimir ni exportar.")
         return resultado
 
+    if examenes is not None:
+        _rutas_examenes(app, examenes)
     return app
 
 
-def crear_app(servicio: GestionarSalud, entorno: str = "prueba") -> FastAPI:
+def _rutas_examenes(app: APIRouter, examenes: GestionarExamenes) -> None:
+    """Exámenes periódicos de la ART. Sólo el nombre del examen y la fecha: nunca el resultado."""
+    leer = exigir_permiso("salud.examenes.leer")
+    registrar = exigir_permiso("salud.examenes.registrar")
+
+    @app.get("/examenes/parametros", dependencies=[Depends(leer)])
+    def ver_parametros_examenes():
+        return examenes.vista_parametros()
+
+    @app.put("/examenes/parametros", dependencies=[Depends(exigir_permiso("parametros.gestionar"))])
+    def guardar_parametros_examenes(entrada: ParametrosExamenesEntrada, sesion: SesionActual):
+        try:
+            return examenes.cambiar_parametros(
+                entrada.dias_aviso, [r.model_dump() for r in entrada.reglas], sesion.actor)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/examenes", dependencies=[Depends(leer)])
+    def vencimientos(sesion: SesionActual, empresa: str | None = None, sector: str | None = None,
+                     estado: str | None = None):
+        return examenes.vencimientos(sesion.actor, empresa=empresa or None, sector=sector or None,
+                                     estado=estado or None)
+
+    @app.get("/examenes/personas/{legajo}", dependencies=[Depends(leer)])
+    def examenes_de_persona(legajo: str, sesion: SesionActual):
+        try:
+            return examenes.de_persona(legajo, sesion.actor)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+    @app.post("/examenes/realizados", status_code=201, dependencies=[Depends(registrar)])
+    def registrar_examen(entrada: ExamenRealizadoEntrada, sesion: SesionActual):
+        try:
+            return examenes.registrar(entrada.legajo, entrada.examen, entrada.fecha, entrada.observacion,
+                                      sesion.actor)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+
+def crear_app(servicio: GestionarSalud, entorno: str = "prueba",
+              examenes: GestionarExamenes | None = None) -> FastAPI:
     app = FastAPI(title="Salud laboral")
-    app.include_router(crear_router(servicio, entorno))
+    app.include_router(crear_router(servicio, entorno, examenes))
     return app

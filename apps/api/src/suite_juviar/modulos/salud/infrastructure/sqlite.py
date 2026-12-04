@@ -90,3 +90,13 @@ class AdjuntosSaludCifradosSQLite(AdjuntosSaludCifradosMemoria):
     def __init__(self, clave: bytes, ruta: str | Path) -> None:
         super().__init__(clave)
         self._filas = MapaSQLite(BaseColeccionesSQLite(ruta), "salud.adjuntos")
+
+
+def examenes_parametros_sqlite(ruta: str | Path) -> MapaSQLite[str, object]:
+    """Tabla de riesgos por puesto, sector o categoría y días de aviso (Parámetros)."""
+    return MapaSQLite(BaseColeccionesSQLite(ruta), "salud.examenes.parametros")
+
+
+def examenes_realizados_sqlite(ruta: str | Path) -> MapaSQLite[str, dict]:
+    """Exámenes periódicos hechos, por id. Sólo fecha y nombre del examen: nunca el resultado."""
+    return MapaSQLite(BaseColeccionesSQLite(ruta), "salud.examenes.realizados")
