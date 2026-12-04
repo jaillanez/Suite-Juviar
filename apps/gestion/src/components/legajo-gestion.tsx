@@ -5,13 +5,16 @@ import { api } from "@/lib/api";
 import { fechaCorta, medidasAchicadas } from "@/lib/asistencia-qr";
 import { hoyLocal } from "@/lib/fechas";
 import { ErrorVisible, Pestanas, Tabla, Vacio, Ventana, urlDeArchivo } from "./compartidos";
+import { ExamenesDeLegajo, ExamenesPeriodicos } from "./examenes-gestion";
+import { SubirExcelNexus } from "./padron-gestion";
 
 type Persona = Record<string, unknown> & { legajo: string; nombre_completo: string; empresa: string; sector: string; puesto: string; dni?: string };
 type Domicilio = { id: string; calle: string; numero: string; piso_depto: string; barrio: string; localidad: string; departamento: string; provincia: string; codigo_postal: string; referencia: string; fecha_declaracion: string; adjunto_id: string; cargada_por: string; cargada_en: string };
 type EstadoDomicilio = { meses_vigencia: number; vigente_id: string | null; vence_el: string | null; vencida: boolean; falta: boolean; historial: Domicilio[] };
-type Ficha = Persona & { formato: string; origen: string; solo_lectura: boolean; marca?: string; correo?: string | null; tiene_foto: boolean; ddjj_domicilio: EstadoDomicilio };
+type Ficha = Persona & { formato: string; origen: string; solo_lectura: boolean; marca?: string; correo?: string | null; correo_nexus?: string | null; tiene_foto: boolean; ddjj_domicilio: EstadoDomicilio; cuil?: string; convenio?: string; categoria?: string; centro_costos?: string; fecha_ingreso?: string; condicion?: string };
 type Adjunto = Record<string, unknown> & { id: string; nombre: string; activo: boolean; motivo_baja?: string; dado_baja_por?: string; tipo_texto?: string };
-type Vista = "datos" | "foto" | "domicilio" | "documentos";
+type Vista = "datos" | "foto" | "domicilio" | "documentos" | "examenes";
+type Parte = "buscar" | "nexus" | "examenes";
 
 async function base64(archivo: Blob) {
   return new Promise<string>((ok, mal) => { const lector = new FileReader(); lector.onerror = mal; lector.onload = () => ok(String(lector.result).split(",")[1]); lector.readAsDataURL(archivo); });
@@ -38,7 +41,18 @@ async function fotoDeArchivo(archivo: File): Promise<string> {
 
 const enLinea = (d: Domicilio) => [`${d.calle} ${d.numero}`, d.piso_depto, d.barrio && `B° ${d.barrio}`, d.localidad, `${d.departamento}, ${d.provincia}`, d.codigo_postal && `CP ${d.codigo_postal}`].filter(Boolean).join(" · ");
 
+/** Legajos: buscar personas, subir el Excel de Nexus de cada empresa y ver los exámenes periódicos. */
 export function LegajoGestion() {
+  const [parte, setParte] = useState<Parte>("buscar");
+  return <>
+    <Pestanas activa={parte} cambiar={setParte} opciones={[["buscar", "Buscar persona"], ["nexus", "Subir Excel de Nexus"], ["examenes", "Exámenes periódicos"]] as const} />
+    {parte === "buscar" && <BuscarLegajo />}
+    {parte === "nexus" && <SubirExcelNexus />}
+    {parte === "examenes" && <ExamenesPeriodicos />}
+  </>;
+}
+
+function BuscarLegajo() {
   const [personas, setPersonas] = useState<Persona[]>([]); const [ficha, setFicha] = useState<Ficha | null>(null);
   const [adjuntos, setAdjuntos] = useState<Adjunto[]>([]); const [error, setError] = useState("");
   const [visor, setVisor] = useState<{ nombre: string; url: string } | null>(null);
@@ -74,10 +88,13 @@ export function LegajoGestion() {
       </div>
       {errorVentana && <ErrorVisible mensaje={errorVentana} />}
       {aviso && <div className="aviso-exito" role="status">{aviso}</div>}
-      <Pestanas chica activa={vista} cambiar={v => { setVista(v); setAviso(""); setErrorVentana(""); }} opciones={[["datos", "Datos"], ["foto", "Foto"], ["domicilio", "Domicilio (DDJJ)"], ["documentos", "Documentación"]] as const} />
+      <Pestanas chica activa={vista} cambiar={v => { setVista(v); setAviso(""); setErrorVentana(""); }} opciones={[["datos", "Datos"], ["foto", "Foto"], ["domicilio", "Domicilio (DDJJ)"], ["documentos", "Documentación"], ["examenes", "Exámenes periódicos"]] as const} />
       {vista === "datos" && <>
         <p>Formato determinado por la empresa del legajo: <strong>{ficha.formato}</strong>. <a className="boton" target="_blank" href={`${process.env.NEXT_PUBLIC_API_URL ?? "/backend"}/legajo/personas/${ficha.legajo}/formato`}>Abrir ficha imprimible</a></p>
-        <h3>Correo de contacto</h3><p className="ayuda">No viene de Nexus: lo carga RRHH. Se usa para mandar las invitaciones a capacitaciones.</p><form className="form-linea" onSubmit={guardarCorreo} key={`correo-${ficha.legajo}-${ficha.correo ?? ""}`}><label>Correo<input name="correo" type="email" defaultValue={ficha.correo ?? ""} placeholder="nombre@dominio.com" /></label><button className="primario">Guardar correo</button></form>
+        <dl className="datos-laborales">
+          {([["CUIL", ficha.cuil], ["Convenio", ficha.convenio], ["Categoría", ficha.categoria], ["Centro de costos", ficha.centro_costos], ["Fecha de ingreso", fechaCorta(ficha.fecha_ingreso)], ["Condición", ficha.condicion === "TEMPORARIO" ? "Temporario" : ficha.condicion ? "Permanente" : ""], ["Mail en Nexus", ficha.correo_nexus]] as const).map(([titulo, valor]) => <div key={titulo}><dt>{titulo}</dt><dd>{valor || "—"}</dd></div>)}
+        </dl>
+        <h3>Correo de contacto</h3><p className="ayuda">Lo carga RRHH y se usa para mandar las invitaciones a capacitaciones. Si queda vacío, se usa el mail del Excel de Nexus.</p><form className="form-linea" onSubmit={guardarCorreo} key={`correo-${ficha.legajo}-${ficha.correo ?? ""}`}><label>Correo<input name="correo" type="email" defaultValue={ficha.correo ?? ""} placeholder="nombre@dominio.com" /></label><button className="primario">Guardar correo</button></form>
       </>}
       {vista === "foto" && <>
         <p className="ayuda">La foto se ve en la ficha y en la ficha imprimible. Se guarda cifrada; si la cambiás, la anterior queda en el historial.</p>
@@ -95,6 +112,7 @@ export function LegajoGestion() {
         <div className="acciones"><button className="primario" onClick={() => { setErrorVentana(""); setDeclarando(true); }}>Cargar nueva declaración</button></div>
         {ddjj.historial.length > 0 && <Tabla etiqueta="Historial de declaraciones de domicilio" filas={ddjj.historial as Array<Domicilio & Record<string, unknown>>} columnas={[{ clave: "fecha_declaracion", titulo: "Declarada", valor: d => fechaCorta(d.fecha_declaracion) }, { clave: "calle", titulo: "Domicilio", valor: d => enLinea(d) }, { clave: "id", titulo: "Estado", valor: d => d.id === ddjj.vigente_id ? (ddjj.vencida ? "Vigente, vencida" : "Vigente") : "Anterior" }, { clave: "cargada_por", titulo: "Cargó" }, { clave: "adjunto_id", titulo: "Papel firmado", valor: d => <button onClick={() => ver(d.adjunto_id)}>Ver papel</button> }]} />}
       </>}
+      {vista === "examenes" && <ExamenesDeLegajo legajo={ficha.legajo} />}
       {vista === "documentos" && <>
         <p className="ayuda">El original se conserva cifrado. La baja es lógica y exige un motivo.</p><form className="form-linea" onSubmit={adjuntar}><label>Archivo original<input name="archivo" type="file" required /></label><button className="primario">Adjuntar</button></form>{adjuntos.length ? <Tabla etiqueta="Adjuntos del legajo" filas={adjuntos} columnas={[{ clave: "nombre", titulo: "Archivo" }, { clave: "tipo_texto", titulo: "Tipo", valor: a => a.tipo_texto || "Documento" }, { clave: "activo", titulo: "Estado", valor: a => a.activo ? "Activo" : `Baja: ${a.motivo_baja}` }, { clave: "dado_baja_por", titulo: "Auditado por" }, { clave: "accion", titulo: "Acciones", valor: a => <span className="acciones-inlinea"><button onClick={() => ver(a.id)}>Ver original</button>{a.activo && <button onClick={() => { setErrorVentana(""); setDandoBaja(a); }}>Dar de baja</button>}</span> }]} /> : <Vacio>Sin documentación adjunta.</Vacio>}
       </>}
