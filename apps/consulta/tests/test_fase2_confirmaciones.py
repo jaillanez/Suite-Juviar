@@ -1,7 +1,7 @@
 """Fase 2 de la fila (infra/051): «Confirmo» / «No puedo» por WhatsApp y oferta con la orgánica cerrada."""
 from datetime import date
 
-from consulta_publica.bot.dialogo import OFERTA_SEDE, OFERTA_VARIEDAD, Cuenta, Estado, responder
+from consulta_publica.bot.dialogo import OFERTA_VARIEDAD, OFERTA_VINEDO, Cuenta, Estado, responder
 from consulta_publica.bot.meta import extraer_mensajes
 from consulta_publica.bot.meta_cloud import ErrorPlantilla
 from consulta_publica.bot.plantillas import (
@@ -187,6 +187,7 @@ class Turnos:
         return True
 
     def organica_cerrada(self, sede):
+        assert sede is None  # la planta la elige la bodega (infra/052)
         return self.cerrada
 
     def variedades(self, clientecuit):
@@ -194,7 +195,7 @@ class Turnos:
 
 
 def _elegir_sede(turnos):
-    return responder("Chimbas", [JUAN], Estado(OFERTA_SEDE, JUAN.clientecuit, None, Borrador()), HOY,
+    return responder("No sé el número", [JUAN], Estado(OFERTA_VINEDO, JUAN.clientecuit, None, Borrador()), HOY,
                      puede_ver_informes=True, puede_pedir_turnos=True, turnos=turnos, hoy_turnos=HOY)
 
 

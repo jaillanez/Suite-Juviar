@@ -6,7 +6,9 @@ Guarda dónde quedó cada teléfono para que "Últimos 3 meses" se entienda desp
 de "Ver estadísticas".
 
 Las ofertas y los turnos se leen y se guardan a través de ``Turnos`` (inyectado): el
-diálogo no sabe de SQL. El bot no da días: la bodega los asigna desde Gestión.
+diálogo no sabe de SQL. El bot no da días ni elige la planta: la bodega los asigna desde
+Gestión. La oferta lleva el viñedo del censo; con el turno ya dado, el productor pide su número
+de orden (su lugar en la fila, infra/052).
 
 Un número que la bodega no dio de alta puede consultar como en el bot anterior: escribe el
 Número de CUENTA, el CUIT o la Patente del camión y queda vinculado a esa cuenta hasta que
@@ -21,6 +23,7 @@ import unicodedata
 from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Protocol
+from uuid import uuid4
 
 from .contactos import (
     TAREA_ADMINISTRAR,
@@ -37,16 +40,17 @@ from .turnos import (
     KG_MAX_OFERTA,
     KG_MIN_OFERTA,
     NOMBRE_SEDE,
-    SEDES,
     VARIEDADES_MOSTRADAS,
     Borrador,
     OfertaRechazada,
     Turnos,
     dia_corto,
     dia_largo,
+    hora_y_dia,
     kilos_escritos,
     miles,
     motivo_en_palabras,
+    vinedo_escrito,
 )
 
 MENU, PERIODO, CUENTA = "menu", "periodo", "cuenta"
@@ -54,6 +58,14 @@ ESTADISTICAS, REPORTE, CONTACTOS = "estadisticas", "reporte", "contactos"
 OFRECER_UVA, MIS_TURNOS, CAMBIAR_CUENTA = "ofrecer_uva", "mis_turnos", "cambiar_cuenta"
 OFERTA_CUENTA, OFERTA_SEDE, OFERTA_VARIEDAD = "oferta_cuenta", "oferta_sede", "oferta_variedad"
 OFERTA_KG, OFERTA_ORGANICA, OFERTA_CONFIRMAR = "oferta_kg", "oferta_organica", "oferta_confirmar"
+# Fase 3 (infra/052). OFERTA_SEDE queda sólo para las sesiones de antes: la planta la elige la
+# bodega. El turno elegido y el pedido del número viajan en Estado.pedido («turno:uuid») y los
+# turnos mostrados, en Estado.candidatas.
+OFERTA_VINEDO = "oferta_vinedo"
+PEDIR_NUMERO, NUMERO_TURNO, NUMERO_CAMIONES = "pedir_numero", "numero_turno", "numero_camiones"
+NO_SE_VINEDO = "No sé el número"
+VINEDOS_MOSTRADOS = 9
+CAMIONES_POR_NUMERO = 10
 TAREA_TURNOS = "pedir_turnos"
 COMPROBANTE, SALIR = "comprobante", "salir"
 IDENTIFICAR, ELEGIR_VINCULO = "identificar", "elegir_vinculo"
@@ -100,6 +112,7 @@ _ETIQUETAS = {
     COMPROBANTE: "Comprobante de descarga",
     OFRECER_UVA: "Ofrecer uva",
     MIS_TURNOS: "Mis turnos",
+    PEDIR_NUMERO: "Pedir número de orden",
     CONTACTOS: "Mis contactos",
     CAMBIAR_CUENTA: "Cambiar de cuenta",
     SALIR: "Salir",
@@ -179,6 +192,8 @@ class _Contexto:
         claves = [ESTADISTICAS, REPORTE, COMPROBANTE] if self.informes else []
         if self.cuentas_turno:
             claves += [OFRECER_UVA, MIS_TURNOS]
+            if hasattr(self.turnos, "turnos_para_numero"):
+                claves.append(PEDIR_NUMERO)
         claves.append(CONTACTOS)
         if len(self.cuentas) > 1:
             claves.append(CAMBIAR_CUENTA)
@@ -302,7 +317,7 @@ def responder(
         indice = _opcion_elegida(t, [c.como_opcion() for c in cuentas_turno])
         if indice is None:
             return _pedir_cuenta_oferta(cuentas_turno)
-        return _pedir_sede(cuentas_turno[indice])
+        return _empezar_oferta(cuentas_turno[indice], ctx)
 
     if estado.paso == CUENTA or elegida is None:
         if len(cuentas) == 1:
@@ -323,8 +338,15 @@ def responder(
         if t in {"cancelar", "salir"}:
             return _menu(elegida, ctx, "Listo, no envié ninguna oferta.")
         if estado.turno is None:
-            return _pedir_sede(elegida)
+            return _empezar_oferta(elegida, ctx)
         return _paso_oferta(texto, t, elegida, estado.paso, estado.turno, ctx)
+
+    if estado.paso in {NUMERO_TURNO, NUMERO_CAMIONES}:
+        if elegida not in cuentas_turno or not hasattr(ctx.turnos, "turnos_para_numero"):
+            return _menu(elegida, ctx)
+        if t in {"cancelar", "salir"}:
+            return _menu(elegida, ctx, "Listo, no pedí ningún número.")
+        return _paso_numero(t, elegida, estado, ctx)
 
     if estado.paso in PASOS_CONTACTOS:
         if not _administra(elegida, ctx):
@@ -374,6 +396,8 @@ def responder(
         return _iniciar_oferta(elegida, ctx)
     if clave == MIS_TURNOS and cuentas_turno:
         return _mis_turnos(elegida, ctx)
+    if clave == PEDIR_NUMERO and cuentas_turno and hasattr(ctx.turnos, "turnos_para_numero"):
+        return _turnos_para_numero(elegida, ctx)
     if clave == CONTACTOS and not ctx.abierta:
         if not _administra(elegida, ctx):
             return _menu(elegida, ctx, SOLO_ADMINISTRA)
@@ -390,6 +414,8 @@ def _clave_por_palabras(t: str) -> str | None:
         return COMPROBANTE
     if "reporte" in t or "pdf" in t or "informe" in t:
         return REPORTE
+    if "numero" in t or "orden" in t:
+        return PEDIR_NUMERO
     if "turno" in t:
         return MIS_TURNOS
     if "ofrecer" in t or "oferta" in t:
@@ -549,9 +575,9 @@ def _estado_oferta(cuenta: Cuenta, paso: str, borrador: Borrador) -> Estado:
 def _iniciar_oferta(elegida: Cuenta, ctx: _Contexto) -> Respuesta:
     # La cuenta del menú ya la eligió; sólo se pregunta si esa no puede ofrecer.
     if elegida in ctx.cuentas_turno:
-        return _pedir_sede(elegida)
+        return _empezar_oferta(elegida, ctx)
     if len(ctx.cuentas_turno) == 1:
-        return _pedir_sede(ctx.cuentas_turno[0])
+        return _empezar_oferta(ctx.cuentas_turno[0], ctx)
     return _pedir_cuenta_oferta(ctx.cuentas_turno)
 
 
@@ -565,13 +591,32 @@ def _pedir_cuenta_oferta(cuentas_turno: list[Cuenta]) -> Respuesta:
     )
 
 
-def _pedir_sede(cuenta: Cuenta, aviso: str = "") -> Respuesta:
+def _empezar_oferta(cuenta: Cuenta, ctx: _Contexto) -> Respuesta:
+    """La planta y el destino los elige la bodega (infra/052): la oferta empieza por el viñedo."""
+    return _pedir_vinedo(cuenta, Borrador(), ctx, inicio=True)
+
+
+def _vinedos(cuenta: Cuenta, ctx: _Contexto) -> list[tuple[str, int]]:
+    leer = getattr(ctx.turnos, "vinedos", None)
+    return list(leer(cuenta.clientecuit))[:VINEDOS_MOSTRADOS] if leer else []
+
+
+def _pedir_vinedo(cuenta: Cuenta, borrador: Borrador, ctx: _Contexto, aviso: str = "",
+                  inicio: bool = False) -> Respuesta:
+    vinedos = _vinedos(cuenta, ctx)
     texto = (f"Oferta de uva de {_nombre(cuenta)} ({cuenta.codigo}) para toda la temporada.\n"
-             "¿En qué bodega vas a entregar?")
+             if inicio else "")
+    if vinedos:
+        texto += ("¿De qué viñedo es la uva? Estos son los tuyos en el censo de la temporada.\n"
+                  "Si es otro, escribí el número. Para otro viñedo, hacé otra oferta.")
+    else:
+        texto += ("¿De qué viñedo es la uva? Escribí el número de viñedo (el de la inscripción "
+                  "en el INV).")
     return Respuesta(
         texto=_con_aviso(aviso, texto),
-        opciones=[nombre for _, nombre in SEDES],
-        estado=_estado_oferta(cuenta, OFERTA_SEDE, Borrador()),
+        opciones=[f"Viñedo {v} (hasta {miles(kg)} kg)" for v, kg in vinedos] + [NO_SE_VINEDO],
+        estado=_estado_oferta(cuenta, OFERTA_VINEDO,
+                              replace(borrador, vinedos=tuple(v for v, _ in vinedos))),
     )
 
 
@@ -615,15 +660,15 @@ def _pedir_organica(cuenta: Cuenta, borrador: Borrador, aviso: str = "") -> Resp
 
 
 def _resumen(cuenta: Cuenta, borrador: Borrador, aviso: str = "") -> Respuesta:
-    assert borrador.sede and borrador.lineas
+    assert borrador.lineas
     texto = (
         "Revisá tu oferta:\n"
         f"Cuenta: {_nombre(cuenta)} ({cuenta.codigo})\n"
-        f"Bodega: {NOMBRE_SEDE[borrador.sede]}\n"
+        f"Viñedo: {borrador.vinedo or 'sin indicar'}\n"
         f"{_lineas(borrador)}\n"
         f"Total: {miles(borrador.total)} kg\n"
         + (f"Uva orgánica: {'sí' if borrador.organica else 'no'}\n" if borrador.organica is not None else "")
-        + "La bodega la revisa y te avisa por acá qué días te toca entregar.\n¿La envío?"
+        + "La bodega la revisa, elige la planta y te avisa por acá qué días te toca entregar.\n¿La envío?"
     )
     return Respuesta(
         texto=_con_aviso(aviso, texto),
@@ -632,14 +677,16 @@ def _resumen(cuenta: Cuenta, borrador: Borrador, aviso: str = "") -> Respuesta:
     )
 
 
-def _despues_de_sede(cuenta: Cuenta, borrador: Borrador, ctx: _Contexto) -> Respuesta:
+def _despues_del_vinedo(cuenta: Cuenta, borrador: Borrador, ctx: _Contexto) -> Respuesta:
     """Orgánica se pregunta antes de las variedades, y sólo a quien tiene certificado. Si la bodega
-    ya cerró la cosecha orgánica (infra/051), no se pregunta: la oferta va como convencional."""
+    ya cerró la cosecha orgánica (infra/051) en todas las plantas que la reciben, no se pregunta:
+    la oferta va como convencional. La planta la elige la bodega después."""
     assert ctx.turnos is not None
     if ctx.turnos.tiene_organico(cuenta.clientecuit, ctx.hoy_turnos):
         cerrada = getattr(ctx.turnos, "organica_cerrada", None)
-        if borrador.sede and cerrada is not None and cerrada(borrador.sede):
-            aviso = (f"La bodega {NOMBRE_SEDE.get(borrador.sede, borrador.sede)} ya cerró la cosecha orgánica: "
+        if cerrada is not None and cerrada(borrador.sede):
+            donde = f"La bodega {NOMBRE_SEDE.get(borrador.sede, borrador.sede)}" if borrador.sede else "La bodega"
+            aviso = (f"{donde} ya cerró la cosecha orgánica: "
                      "esta oferta se toma como uva convencional.")
             return _pedir_variedad(cuenta, replace(borrador, organica=False), ctx, aviso)
         return _pedir_organica(cuenta, borrador)
@@ -657,11 +704,24 @@ def _paso_oferta(
     texto: str | None, t: str, cuenta: Cuenta, paso: str, borrador: Borrador, ctx: _Contexto
 ) -> Respuesta:
     assert ctx.turnos is not None
-    if paso == OFERTA_SEDE or borrador.sede is None:
-        indice = _opcion_elegida(t, [nombre for _, nombre in SEDES])
+    if paso == OFERTA_SEDE:
+        # Sesión de antes de la fase 3: ya no se elige la planta.
+        return _pedir_vinedo(cuenta, Borrador(pedido=borrador.pedido), ctx, inicio=True)
+
+    if paso == OFERTA_VINEDO:
+        opciones = [f"Viñedo {v}" for v in borrador.vinedos]
+        indice = _opcion_elegida(t, [*opciones, _normalizar(NO_SE_VINEDO)])
         if indice is None:
-            return _pedir_sede(cuenta, "No entendí la bodega.")
-        return _despues_de_sede(cuenta, replace(borrador, sede=SEDES[indice][0]), ctx)
+            indice = next((i for i, o in enumerate(opciones) if t.startswith(_normalizar(o) + " ")), None)
+        if indice is not None and indice < len(opciones):
+            vinedo: str | None = borrador.vinedos[indice]
+        elif indice == len(opciones) or t in {"no se", "no lo se", "no"}:
+            vinedo = None
+        else:
+            vinedo = vinedo_escrito(texto)
+            if vinedo is None:
+                return _pedir_vinedo(cuenta, borrador, ctx, "No entendí el número de viñedo.")
+        return _despues_del_vinedo(cuenta, replace(borrador, vinedo=vinedo, vinedos=()), ctx)
 
     if paso == OFERTA_VARIEDAD:
         opciones = list(borrador.opciones) + (["Listo, no hay más"] if borrador.lineas else [])
@@ -704,17 +764,19 @@ def _paso_oferta(
 
 
 def _enviar(cuenta: Cuenta, borrador: Borrador, ctx: _Contexto) -> Respuesta:
-    assert ctx.turnos is not None and borrador.sede
+    assert ctx.turnos is not None
     try:
         # El mismo pedido y variedad no se duplican: si se reintenta, la base devuelve la misma.
+        # La planta va vacía: la elige la bodega (infra/052).
         for variedad, kg in borrador.lineas:
-            ctx.turnos.ofrecer(borrador.pedido, cuenta.clientecuit, cuenta.codigo, borrador.sede,
-                               variedad, kg, bool(borrador.organica))
+            ctx.turnos.ofrecer(borrador.pedido, cuenta.clientecuit, cuenta.codigo, None,
+                               variedad, kg, bool(borrador.organica), borrador.vinedo)
     except OfertaRechazada as exc:
         return _menu(cuenta, ctx, f"No pude enviar la oferta: {motivo_en_palabras(str(exc))}")
     aviso = (
-        f"¡Listo! Tu oferta de {miles(borrador.total)} kg para {NOMBRE_SEDE[borrador.sede]} quedó enviada.\n"
-        'La bodega te va a avisar por acá los días. Mientras tanto la ves en "Mis turnos".'
+        f"¡Listo! Tu oferta de {miles(borrador.total)} kg quedó enviada.\n"
+        "La bodega elige la planta y te va a avisar por acá los días. "
+        'Mientras tanto la ves en "Mis turnos".'
     )
     return _menu(cuenta, ctx, aviso)
 
@@ -743,7 +805,8 @@ def _mis_turnos(elegida: Cuenta, ctx: _Contexto) -> Respuesta:
                           + (f" hasta el {dia_largo(o.detenida_hasta)}" if o.detenida_hasta else ""))
             else:
                 estado = _ESTADO_OFERTA.get(o.estado, o.estado)
-            linea = f"• {o.variedad}, {miles(o.kg)} kg en {NOMBRE_SEDE.get(o.sede, o.sede)}: {estado}"
+            donde = f" en {NOMBRE_SEDE.get(o.sede, o.sede)}" if o.sede else ""
+            linea = f"• {o.variedad}, {miles(o.kg)} kg{donde}: {estado}"
             if varias and o.codigo:
                 linea += f" — {o.codigo}"
             lineas.append(linea)
@@ -764,7 +827,93 @@ def _mis_turnos(elegida: Cuenta, ctx: _Contexto) -> Respuesta:
                 linea += f" — {turno.codigo}"
             lineas.append(linea)
         partes.append("Tus próximos días:\n" + "\n".join(lineas))
+    leer_numeros = getattr(ctx.turnos, "numeros", None)
+    numeros = leer_numeros(cuits) if leer_numeros else []
+    if numeros:
+        lineas = [f"• N.º {n.numero} — {NOMBRE_SEDE.get(n.sede, n.sede)} — turno: {dia_corto(n.fecha, hoy)}, "
+                  f"vale hasta {hora_y_dia(n.vence_en, hoy)}" for n in numeros]
+        partes.append("Tus números de orden:\n" + "\n".join(lineas))
     return _menu(elegida, ctx, "\n\n".join(partes))
+
+
+# --- Número de orden (infra/052) -----------------------------------------------------------
+
+
+def _turno_opcion(turno, hoy: date) -> str:
+    camiones = "camión" if turno.libres == 1 else "camiones"
+    return f"{dia_corto(turno.fecha, hoy)} — {NOMBRE_SEDE.get(turno.sede, turno.sede)} ({turno.libres} {camiones})"
+
+
+def _turnos_para_numero(elegida: Cuenta, ctx: _Contexto, aviso: str = "") -> Respuesta:
+    assert ctx.turnos is not None
+    cuits = [c.clientecuit for c in ctx.cuentas_turno]
+    turnos = list(ctx.turnos.turnos_para_numero(cuits))[:VINEDOS_MOSTRADOS]
+    if not turnos:
+        return _menu(elegida, ctx, _con_aviso(
+            aviso, "Ahora no tenés turnos para pedir número de orden. El número se pide cuando ya "
+                   "tenés el turno asignado y falta poco para el día (la bodega fija cuánto antes)."))
+    if len(turnos) == 1 and turnos[0].libres == 1:
+        return _pedir_numero(elegida, ctx, turnos[0], 1, str(uuid4()))
+    hoy = ctx.hoy_turnos
+    texto = ("El número de orden es tu lugar en la fila de la planta: los camiones entran por número.\n"
+             "¿Para qué turno lo pedís?")
+    return Respuesta(
+        texto=_con_aviso(aviso, texto),
+        opciones=[_turno_opcion(x, hoy) for x in turnos],
+        estado=Estado(NUMERO_TURNO, elegida.clientecuit, None, None, tuple(str(x.turno_id) for x in turnos)),
+    )
+
+
+def _pedir_camiones(elegida: Cuenta, turno, aviso: str = "") -> Respuesta:
+    maximo = min(turno.libres, CAMIONES_POR_NUMERO)
+    return Respuesta(
+        texto=_con_aviso(aviso, "¿Para cuántos camiones? Cada camión lleva su número."),
+        opciones=[str(n) for n in range(1, maximo + 1)],
+        estado=Estado(NUMERO_CAMIONES, elegida.clientecuit, f"{turno.turno_id}:{uuid4()}", None,
+                      (str(turno.turno_id),)),
+    )
+
+
+def _paso_numero(t: str, elegida: Cuenta, estado: Estado, ctx: _Contexto) -> Respuesta:
+    assert ctx.turnos is not None
+    cuits = [c.clientecuit for c in ctx.cuentas_turno]
+    turnos = {str(x.turno_id): x for x in ctx.turnos.turnos_para_numero(cuits)}
+    if estado.paso == NUMERO_TURNO:
+        ids = [i for i in estado.candidatas if i in turnos]
+        indice = _opcion_elegida(t, [_turno_opcion(turnos[i], ctx.hoy_turnos) for i in ids])
+        if indice is None:
+            return _turnos_para_numero(elegida, ctx, "No entendí el turno.")
+        turno = turnos[ids[indice]]
+        if turno.libres == 1:
+            return _pedir_numero(elegida, ctx, turno, 1, str(uuid4()))
+        return _pedir_camiones(elegida, turno)
+    turno_id, _, pedido = (estado.pedido or "").partition(":")
+    turno = turnos.get(turno_id)
+    if turno is None or not pedido:
+        return _turnos_para_numero(elegida, ctx, "Ese turno ya no está para pedir número.")
+    camiones = int(t) if t.isdigit() else 0
+    if not 1 <= camiones <= min(turno.libres, CAMIONES_POR_NUMERO):
+        return _pedir_camiones(elegida, turno, "Elegí cuántos camiones de la lista.")
+    return _pedir_numero(elegida, ctx, turno, camiones, pedido)
+
+
+def _pedir_numero(elegida: Cuenta, ctx: _Contexto, turno, camiones: int, pedido: str) -> Respuesta:
+    assert ctx.turnos is not None
+    try:
+        numeros = ctx.turnos.pedir_numero(pedido, turno.clientecuit, turno.turno_id, camiones)
+    except OfertaRechazada as exc:
+        return _menu(elegida, ctx, f"No pude darte el número: {motivo_en_palabras(str(exc))}")
+    if not numeros:
+        return _menu(elegida, ctx, "No pude darte el número. Probá de nuevo en un rato.")
+    hoy = ctx.hoy_turnos
+    planta = NOMBRE_SEDE.get(turno.sede, turno.sede)
+    lista = ", ".join(str(n.numero) for n in numeros)
+    titulo = f"Tu número de orden en {planta} es el {lista}." if len(numeros) == 1 else (
+        f"Tus números de orden en {planta} son: {lista}.")
+    aviso = (f"{titulo}\nEs tu lugar en la fila para tu turno ({dia_corto(turno.fecha, hoy)}) y vale hasta "
+             f"{hora_y_dia(numeros[0].vence_en, hoy)}. Cuando llegues, la guardia te ubica en la fila "
+             "con ese número. Lo ves también en «Mis turnos».")
+    return _menu(elegida, ctx, aviso)
 
 
 # --- Mis contactos (infra/050) ---------------------------------------------------------

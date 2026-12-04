@@ -189,7 +189,7 @@ CREATE TABLE IF NOT EXISTS fila.censo_vinedo (
 CREATE INDEX IF NOT EXISTS ix_censo_vinedo_cuit ON fila.censo_vinedo (clientecuit, temporada);
 
 -- El número de viñedo como se compara: sin espacios, puntos ni guiones, en mayúsculas y sin
--- ceros adelante («A-0123» y «a123» son el mismo viñedo).
+-- ceros adelante («0-123» y «123» son el mismo viñedo).
 CREATE OR REPLACE FUNCTION fila._vinedo_normal(p_texto text) RETURNS text
 LANGUAGE sql IMMUTABLE SET search_path = fila, pg_temp AS $$
     SELECT CASE WHEN x = '' THEN NULL
@@ -848,6 +848,15 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = fila, pg_temp AS $$
 $$;
 
 
+-- La oferta del bot llega sin planta: si todas las plantas que reciben orgánica ya cerraron la
+-- cosecha orgánica (infra/051), el bot no pregunta y la oferta va como convencional.
+CREATE OR REPLACE FUNCTION fila.organica_cerrada_en_todas() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = fila, pg_temp AS $$
+    SELECT EXISTS (SELECT 1 FROM fila.parametro_organica WHERE recibe_organica)
+       AND NOT EXISTS (SELECT 1 FROM fila.parametro_organica p
+                        WHERE p.recibe_organica AND NOT fila.cosecha_organica_cerrada(p.sede));
+$$;
+
 -- ==========================================================================================
 -- Permisos
 -- ==========================================================================================
@@ -865,7 +874,8 @@ REVOKE ALL ON FUNCTION fila.lagares_por_defecto(), fila._validar_lagares(jsonb),
     fila.pedir_numero_orden(uuid, text, text, bigint, integer), fila.bot_numeros(text, text[]),
     fila.cargar_brix(bigint, numeric, text),
     fila._sin_acentos(text), fila._es_organica(text, text[]),
-    fila.cargar_ordenes_compra(integer, jsonb, text, text), fila.cupo_organica(text)
+    fila.cargar_ordenes_compra(integer, jsonb, text, text), fila.cupo_organica(text),
+    fila.organica_cerrada_en_todas()
     FROM PUBLIC;
 
 -- Gestión (rol gestion_tablero): ve todo, cambia sólo con las funciones.
@@ -893,7 +903,7 @@ GRANT SELECT ON consulta.brix_descarga TO consulta_bot, consulta_lector;
 GRANT EXECUTE ON FUNCTION fila.bot_vinedos(text, text),
     fila.ofrecer_uva_whatsapp(uuid, text, text, text, text, bigint, boolean, text, text),
     fila.turnos_para_numero(text, text), fila.pedir_numero_orden(uuid, text, text, bigint, integer),
-    fila.bot_numeros(text, text[])
+    fila.bot_numeros(text, text[]), fila.organica_cerrada_en_todas()
     TO consulta_bot;
 
 -- Consola de la guardia y worker de la fila: toman el número al confirmar, ven los lagares y el

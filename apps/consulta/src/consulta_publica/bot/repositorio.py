@@ -14,7 +14,7 @@ from .archivos import Archivo
 from .contactos import ContactoRechazado, ContactoVinculado, Invitacion
 from .dialogo import MINUTOS_SESION, Cuenta, Estado, IdentificacionBloqueada
 from .meta import MensajeEntrante
-from .turnos import Borrador, OfertaRechazada, OfertaVigente, TurnoVigente
+from .turnos import Borrador, NumeroOrden, OfertaRechazada, OfertaVigente, TurnoParaNumero, TurnoVigente
 
 
 class RepositorioWebhook:
@@ -292,6 +292,13 @@ class RepositorioBot:
     def tomar_comprobantes(self, lote: int = 10) -> list[dict]:
         with self._conexion() as conexion:
             return conexion.execute("SELECT * FROM consulta.tomar_comprobantes(%s)", (lote,)).fetchall()
+
+    def brix(self, sede: str, ciu: str) -> float | None:
+        """°Brix medido en báscula para esa descarga (infra/052)."""
+        with self._conexion() as conexion:
+            fila = conexion.execute("SELECT brix FROM consulta.brix_descarga WHERE sede=%s AND ciu=%s LIMIT 1",
+                                    (sede, ciu)).fetchone()
+        return float(fila["brix"]) if fila and fila["brix"] is not None else None
 
     def marcar_comprobante(self, sede: str, ciu: str, telefono: str, wamid: str | None, error: str | None,
                            nota: str | None = None) -> None:
@@ -596,14 +603,57 @@ class TurnosBot:
                 (clientecuit, fecha),
             ).fetchone() is not None
 
-    def organica_cerrada(self, sede: str) -> bool:
-        """La bodega ya cerró la cosecha orgánica (infra/051): la oferta va como convencional."""
+    def organica_cerrada(self, sede: str | None = None) -> bool:
+        """La bodega ya cerró la cosecha orgánica (infra/051): la oferta va como convencional. Sin
+        planta (la elige la bodega, infra/052): cerrada en todas las plantas que la reciben."""
         try:
             with self._conexion() as conexion:
-                fila = conexion.execute("SELECT fila.cosecha_organica_cerrada(%s) AS cerrada", (sede,)).fetchone()
+                if sede is None:
+                    fila = conexion.execute("SELECT fila.organica_cerrada_en_todas() AS cerrada").fetchone()
+                else:
+                    fila = conexion.execute("SELECT fila.cosecha_organica_cerrada(%s) AS cerrada",
+                                            (sede,)).fetchone()
         except psycopg.errors.UndefinedFunction:
             return False
         return bool(fila and fila["cerrada"])
+
+    def vinedos(self, clientecuit: str) -> list[tuple[str, int]]:
+        """Los viñedos del productor en el censo de la temporada (infra/052)."""
+        with self._conexion() as conexion:
+            filas = conexion.execute("SELECT vinedo, kg_maximo FROM fila.bot_vinedos(%s, %s)",
+                                     (self._telefono, clientecuit)).fetchall()
+        return [(f["vinedo"], int(f["kg_maximo"])) for f in filas]
+
+    def turnos_para_numero(self, clientecuits: list[str]) -> list[TurnoParaNumero]:
+        resultado: list[TurnoParaNumero] = []
+        with self._conexion() as conexion:
+            for cuit in clientecuits:
+                for f in conexion.execute("SELECT * FROM fila.turnos_para_numero(%s, %s)",
+                                          (self._telefono, cuit)).fetchall():
+                    resultado.append(TurnoParaNumero(f["turno_id"], f["sede"], f["fecha"], cuit,
+                                                     f["libres"], f["vence_en"]))
+        return sorted(resultado, key=lambda x: (x.fecha, x.sede, x.turno_id))
+
+    def pedir_numero(self, pedido: str, clientecuit: str, turno_id: int, camiones: int) -> list[NumeroOrden]:
+        try:
+            with self._conexion() as conexion:
+                filas = conexion.execute(
+                    """SELECT n.sede, n.numero, n.clientecuit, n.vence_en, t.fecha
+                         FROM fila.pedir_numero_orden(%s, %s, %s, %s, %s) n
+                         JOIN fila.turno t ON t.id = n.turno_id""",
+                    (pedido, self._telefono, clientecuit, turno_id, camiones),
+                ).fetchall()
+        except psycopg.errors.RaiseException as exc:
+            raise OfertaRechazada(exc.diag.message_primary or "") from exc
+        return [_numero(f) for f in filas]
+
+    def numeros(self, clientecuits: list[str]) -> list[NumeroOrden]:
+        if not clientecuits:
+            return []
+        with self._conexion() as conexion:
+            filas = conexion.execute("SELECT * FROM fila.bot_numeros(%s, %s)",
+                                     (self._telefono, clientecuits)).fetchall()
+        return [_numero(f) for f in filas]
 
     def variedades(self, clientecuit: str) -> list[str]:
         with self._conexion() as conexion:
@@ -622,15 +672,15 @@ class TurnosBot:
         return [f["variedad"] for f in filas]
 
     def ofrecer(
-        self, pedido: str, clientecuit: str, codigo: str, sede: str, variedad: str, kg: int,
-        organica: bool,
+        self, pedido: str, clientecuit: str, codigo: str, sede: str | None, variedad: str, kg: int,
+        organica: bool, vinedo: str | None = None,
     ) -> OfertaVigente:
         try:
             with self._conexion() as conexion:
                 fila = conexion.execute(
                     """SELECT id,sede,clientecuit,clientecodigo,variedad,kg,estado,detenida_hasta
-                       FROM fila.ofrecer_uva_whatsapp(%s,%s,%s,%s,%s,%s,%s,%s)""",
-                    (pedido, sede, clientecuit, codigo, variedad, kg, organica, self._telefono),
+                       FROM fila.ofrecer_uva_whatsapp(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (pedido, sede, clientecuit, codigo, variedad, kg, organica, self._telefono, vinedo),
                 ).fetchone()
         except psycopg.errors.RaiseException as exc:
             # Sólo las reglas (P0001) se le muestran al productor; el resto se reintenta.
@@ -672,6 +722,11 @@ def _oferta(f: dict) -> OfertaVigente:
         id=f["id"], sede=f["sede"], clientecuit=f["clientecuit"], codigo=f["clientecodigo"],
         variedad=f["variedad"], kg=f["kg"], estado=f["estado"], detenida_hasta=f["detenida_hasta"],
     )
+
+
+def _numero(f: dict) -> NumeroOrden:
+    return NumeroOrden(sede=f["sede"], numero=f["numero"], clientecuit=f["clientecuit"], fecha=f["fecha"],
+                       vence_en=f["vence_en"])
 
 
 def _turno(f: dict) -> TurnoVigente:

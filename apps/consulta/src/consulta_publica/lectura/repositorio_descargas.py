@@ -81,11 +81,13 @@ class RepositorioDescargasPg:
 
     def entregas(self, clientecuit: str, desde: date, hasta: date) -> list[Entrega]:
         filas = self._consultar(
-            """SELECT sede,ciu,fecha,variedad,neto,azucar
-               FROM consulta.descarga_publica
-               WHERE clientecuit=%s AND estado='descargado'
-                 AND fecha >= %s AND fecha < %s
-               ORDER BY fecha,ciu""",
+            # °Brix de báscula (infra/052): sólo las descargas cuyo camión pasó por la fila.
+            """SELECT d.sede,d.ciu,d.fecha,d.variedad,d.neto,d.azucar,b.brix
+               FROM consulta.descarga_publica d
+               LEFT JOIN consulta.brix_descarga b ON b.sede = d.sede AND b.ciu = d.ciu
+               WHERE d.clientecuit=%s AND d.estado='descargado'
+                 AND d.fecha >= %s AND d.fecha < %s
+               ORDER BY d.fecha,d.ciu""",
             (clientecuit, desde, hasta + timedelta(days=1)),
         )
         return [
@@ -96,6 +98,7 @@ class RepositorioDescargasPg:
                 neto=f["neto"] or 0,
                 azucar=f["azucar"],
                 sede=f["sede"] or "",
+                brix=float(f["brix"]) if f.get("brix") is not None else None,
             )
             for f in filas
         ]
@@ -105,12 +108,15 @@ class RepositorioDescargasPg:
     ) -> Comprobante | None:
         """Una descarga de esa cuenta: la del CIU pedido (con o sin ceros adelante) o la última.
         Nunca busca fuera de ``clientecuit``: la cuenta activa de la conversación."""
-        filtro = "AND ltrim(ciu, '0') = ltrim(%s, '0')" if ciu else ""
+        filtro = "AND ltrim(d.ciu, '0') = ltrim(%s, '0')" if ciu else ""
         filas = self._consultar(
-            f"""SELECT sede, ciu, fecha, neto, variedad, azucar, clientecodigo
-                FROM consulta.descarga_publica
-                WHERE clientecuit = %s AND estado = 'descargado' AND fecha IS NOT NULL AND ciu IS NOT NULL {filtro}
-                ORDER BY fecha DESC, ciu DESC LIMIT 1""",
+            f"""SELECT d.sede, d.ciu, d.fecha, d.neto, d.variedad, d.azucar, d.clientecodigo,
+                       (SELECT b.brix FROM consulta.brix_descarga b
+                         WHERE b.sede = d.sede AND b.ciu = d.ciu LIMIT 1) AS brix
+                FROM consulta.descarga_publica d
+                WHERE d.clientecuit = %s AND d.estado = 'descargado' AND d.fecha IS NOT NULL
+                  AND d.ciu IS NOT NULL {filtro}
+                ORDER BY d.fecha DESC, d.ciu DESC LIMIT 1""",
             (clientecuit, ciu) if ciu else (clientecuit,),
         )
         if not filas:
@@ -125,6 +131,7 @@ class RepositorioDescargasPg:
             variedad=f["variedad"],
             neto=f["neto"],
             azucar=float(f["azucar"]) if f["azucar"] is not None else None,
+            brix=float(f["brix"]) if f.get("brix") is not None else None,
         )
 
     def datos_al(self) -> dict[str, datetime]:
