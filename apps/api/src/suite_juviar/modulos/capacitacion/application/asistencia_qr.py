@@ -1,13 +1,25 @@
-"""Asistencia por QR: cada dictado tiene un código propio que se proyecta o va impreso en la
-planilla. Quien asiste lo escanea con su celular, escribe su legajo y su DNI (o los últimos
-números) y queda registrado, sólo mientras la ventana del dictado está abierta.
+"""Asistencia por QR: el QR de cada dictado se muestra sólo en la pantalla de la sala y cambia
+cada minuto. Quien asiste lo escanea con su celular, escribe su legajo y su DNI completo y queda
+registrado, sólo mientras la ventana del dictado está abierta.
 
-La página es pública: nunca devuelve datos de la persona, sólo «Registrado» o un error genérico,
-y corta los intentos fallidos por equipo y por legajo.
+* El QR lleva una referencia fija del dictado y una clave que rota cada 60 segundos
+  (HMAC del dictado y del minuto); se acepta la del minuto actual y la del anterior. Una foto del
+  QR que circule por WhatsApp deja de servir enseguida. No va impreso en la planilla.
+* Al abrir la página con una clave vigente se entrega un pase firmado de 5 minutos para completar
+  el formulario: escribir el legajo y el DNI lleva más que un minuto.
+* Si el dictado tiene convocados, sólo ellos se pueden registrar; si no, cualquiera del padrón.
+* La página es pública: nunca devuelve datos de la persona, sólo «Registrado» o un error
+  genérico, y corta los intentos fallidos por equipo y por legajo (el escrito y el real). Los
+  contadores viven en memoria: la API de Gestión corre en un solo proceso (infra/gestion).
+* La dirección del equipo es la que deja uvicorn: sólo toma X-Forwarded-For de Caddy
+  (FORWARDED_ALLOW_IPS), igual que el ingreso y /subir.
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import re
 import secrets
 import threading
@@ -30,7 +42,11 @@ from ..domain.puertos import RepositorioCapacitacion
 
 ZONA = ZoneInfo("America/Argentina/San_Juan")
 CLAVE_VENTANA = "ventana_qr"
+CLAVE_SECRETO = "secreto_qr"
+SEGUNDOS_QR = 60
+SEGUNDOS_PASE = 5 * 60
 ERROR_GENERICO = "No pudimos registrar tu asistencia. Revisá el legajo y el DNI."
+ERROR_VENCIDO = "El código ya cambió. Escaneá de nuevo el QR que se ve en la pantalla."
 
 
 class PersonaIdentificable(Protocol):
@@ -78,12 +94,10 @@ def _digitos(texto: str) -> str:
 
 
 def dni_coincide(dni_real: str, escrito: str) -> bool:
-    """El DNI completo, o sus últimos números (4 o más). Sin ceros a la izquierda."""
+    """El DNI completo (7 u 8 números, con puntos o sin ellos). Sin ceros a la izquierda."""
     real = _digitos(dni_real).lstrip("0")
     dado = _digitos(escrito).lstrip("0")
-    if not real or len(_digitos(escrito)) < 4:
-        return False
-    return real == dado if len(dado) >= 7 else real.endswith(_digitos(escrito))
+    return bool(real) and len(dado) >= 7 and hmac.compare_digest(real, dado)
 
 
 def _hora_dispositivo(texto: str | None) -> str | None:
@@ -158,6 +172,40 @@ class AsistenciaPorQR:
             self._por_dictado[dictado.id] = codigo
         return codigo
 
+    def _secreto(self) -> bytes:
+        secreto = self._parametros.get(CLAVE_SECRETO)
+        if not isinstance(secreto, bytes):
+            secreto = secrets.token_bytes(32)
+            self._parametros[CLAVE_SECRETO] = secreto
+        return secreto
+
+    def _firma(self, texto: str) -> str:
+        digest = hmac.new(self._secreto(), texto.encode(), hashlib.sha256).digest()
+        return base64.urlsafe_b64encode(digest[:15]).decode()
+
+    def _minuto(self) -> int:
+        return int(self._ahora().timestamp() // SEGUNDOS_QR)
+
+    def clave_rotativa(self, dictado: Dictado) -> tuple[str, int]:
+        """La clave del minuto actual y cuántos segundos le quedan."""
+        ahora = self._ahora().timestamp()
+        return self._firma(f"qr:{dictado.id}:{self._minuto()}"), SEGUNDOS_QR - int(ahora % SEGUNDOS_QR)
+
+    def clave_vigente(self, dictado: Dictado, clave: str) -> bool:
+        minuto = self._minuto()
+        clave = (clave or "")[:40]
+        return any(hmac.compare_digest(self._firma(f"qr:{dictado.id}:{m}"), clave) for m in (minuto, minuto - 1))
+
+    def _pase(self, dictado: Dictado) -> str:
+        vence = int(self._ahora().timestamp()) + SEGUNDOS_PASE
+        return f"{vence}.{self._firma(f'pase:{dictado.id}:{vence}')}"
+
+    def _pase_vigente(self, dictado: Dictado, pase: str) -> bool:
+        vence, _, firma = (pase or "")[:80].partition(".")
+        if not vence.isdigit() or int(vence) < self._ahora().timestamp():
+            return False
+        return hmac.compare_digest(self._firma(f"pase:{dictado.id}:{vence}"), firma)
+
     def dictado_de(self, codigo: str) -> Dictado | None:
         if not codigo or len(codigo) > 64:
             return None
@@ -178,20 +226,41 @@ class AsistenciaPorQR:
         desde, hasta = self.ventana(dictado)
         return {"tema": tema.nombre if tema else "", "fecha": dictado.fecha.isoformat(),
                 "horario": dictado.horario, "estado": self.estado(dictado),
+                "solo_convocados": bool(dictado.convocados),
                 "abre": desde.strftime("%H:%M"), "cierra": hasta.strftime("%H:%M"),
                 "abre_en": desde.isoformat(), "cierra_en": hasta.isoformat()}
 
     # --- Registro ------------------------------------------------------------------------
 
-    def registrar(self, codigo: str, legajo: str, dni: str, hora_dispositivo: str | None,
-                  origen: str) -> Asistencia:
+    def _dictado_o_error(self, codigo: str, origen: str) -> Dictado:
         dictado = self.dictado_de(codigo)
         if dictado is None:
             self._limite_equipo.fallo(f"equipo:{origen}")
             raise ErrorQR("codigo", "Este código QR no es válido. Pedile al instructor que lo muestre de nuevo.")
+        if self._limite_equipo.bloqueado(f"equipo:{origen}"):
+            raise ErrorQR("demasiados", "Demasiados intentos. Esperá unos minutos o avisale al instructor.")
+        return dictado
+
+    def abrir(self, codigo: str, clave: str, origen: str) -> dict[str, object]:
+        """Al escanear: con la clave del minuto (o del anterior) devuelve el tema y un pase de 5 minutos."""
+        dictado = self._dictado_o_error(codigo, origen)
+        if not self.clave_vigente(dictado, clave):
+            self._limite_equipo.fallo(f"equipo:{origen}")
+            raise ErrorQR("vencido", ERROR_VENCIDO)
+        return {**self.resumen(dictado), "pase": self._pase(dictado)}
+
+    def registrar(self, codigo: str, pase: str, legajo: str, dni: str, hora_dispositivo: str | None,
+                  origen: str) -> Asistencia:
+        dictado = self._dictado_o_error(codigo, origen)
+        if not self._pase_vigente(dictado, pase):
+            raise ErrorQR("vencido", ERROR_VENCIDO)
         legajo = (legajo or "").strip()[:20]
-        clave_legajo = f"{dictado.id}:{legajo.casefold()}"
-        if self._limite_equipo.bloqueado(f"equipo:{origen}") or self._limite_legajo.bloqueado(clave_legajo):
+        # Se cuenta por lo que se escribió y, si existe, por el legajo real (que «0012» y «12» sumen juntos).
+        claves = [f"{dictado.id}:escrito:{legajo.casefold()}"]
+        persona = self._obtener(legajo) if self._obtener and legajo else None
+        if persona is not None:
+            claves.append(f"{dictado.id}:legajo:{persona.legajo}")
+        if any(self._limite_legajo.bloqueado(c) for c in claves):
             raise ErrorQR("demasiados", "Demasiados intentos. Esperá unos minutos o avisale al instructor.")
         desde, hasta = self.ventana(dictado)
         ahora = self._ahora()
@@ -199,14 +268,17 @@ class AsistenciaPorQR:
             raise ErrorQR("todavia_no", f"Todavía no empezó: la asistencia se toma desde las {desde:%H:%M}.")
         if ahora > hasta:
             raise ErrorQR("cerrada", "La toma de asistencia de este dictado ya cerró. Avisale al instructor.")
-        persona = self._obtener(legajo) if self._obtener and legajo else None
-        if persona is None or not dni_coincide(getattr(persona, "dni", ""), dni):
+        convocado = persona is not None and (not dictado.convocados or persona.legajo in dictado.convocados)
+        if persona is None or not convocado or not dni_coincide(getattr(persona, "dni", ""), dni):
             self._limite_equipo.fallo(f"equipo:{origen}")
-            self._limite_legajo.fallo(clave_legajo)
+            for clave in claves:
+                self._limite_legajo.fallo(clave)
             raise ErrorQR("datos", ERROR_GENERICO)
         # Una vez por persona y dictado: si ya figura (por QR, planilla o tablet) no se toca.
-        for previa, _anulacion in self._repo.asistencias_del_dictado_con_anuladas(dictado.id):
+        for previa, anulacion in self._repo.asistencias_del_dictado_con_anuladas(dictado.id):
             if previa.participante.legajo == persona.legajo:
+                if anulacion is not None:
+                    raise ErrorQR("anulada", "Tu asistencia a este dictado fue anulada. Hablá con el instructor.")
                 return previa
         asistencia = Asistencia(
             dictado.id, Participante(persona.legajo, persona.nombre_completo), True, None, QR_CELULAR,

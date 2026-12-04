@@ -1,11 +1,13 @@
 // Asistencia a capacitación por QR (pantalla pública /asistencia) y foto del legajo.
 // Funciones puras para poder probarlas sin navegador.
 
-/** Código del QR que viene en la dirección (`/asistencia/?c=<código>`); "" si no tiene la forma esperada. */
-export function codigoDeLaDireccion(busqueda: string): string {
-  let codigo = "";
-  try { codigo = new URLSearchParams(busqueda).get("c") ?? ""; } catch { return ""; }
-  return /^[A-Za-z0-9_-]{16,64}$/.test(codigo) ? codigo : "";
+/** Código del dictado (`c`) y clave del minuto (`t`) que trae el QR: `/asistencia/?c=<código>&t=<clave>`.
+ * Vacíos si no tienen la forma esperada. */
+export function codigoDeLaDireccion(busqueda: string): { codigo: string; clave: string } {
+  let params: URLSearchParams;
+  try { params = new URLSearchParams(busqueda); } catch { return { codigo: "", clave: "" }; }
+  const codigo = params.get("c") ?? ""; const clave = params.get("t") ?? "";
+  return { codigo: /^[A-Za-z0-9_-]{16,64}$/.test(codigo) ? codigo : "", clave: /^[A-Za-z0-9_=-]{8,40}$/.test(clave) ? clave : "" };
 }
 
 /** Hora del celular con su huso horario («2026-12-10T08:29:50-03:00»): queda junto a la asistencia. */
@@ -22,9 +24,10 @@ export function soloNumeros(texto: string): string {
   return texto.replace(/\D/g, "");
 }
 
-/** ¿Alcanza lo escrito como DNI? El completo o los últimos 4 números (o más). */
+/** ¿Es un DNI completo? 7 u 8 números (con puntos o sin ellos). */
 export function dniSuficiente(texto: string): boolean {
-  return soloNumeros(texto).length >= 4;
+  const n = soloNumeros(texto).replace(/^0+/, "").length;
+  return n >= 7 && n <= 8;
 }
 
 /** Fecha AAAA-MM-DD como «20/11/2026». */

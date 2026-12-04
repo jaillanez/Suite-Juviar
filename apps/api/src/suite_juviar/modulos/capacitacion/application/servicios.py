@@ -328,32 +328,27 @@ def planilla_imprimible(tema: str, fecha: date, personas: list[tuple[str, str]] 
 
 
 def planilla_html(tema: str, fecha: date, personas: list[tuple[str, str]] = (),
-                  horario: str | None = None, qr_svg: str = "", ventana: str = "") -> str:
-    """La misma planilla para imprimir, con el QR del dictado arriba: quien tiene celular se anota
-    escaneándolo; el resto firma en papel."""
+                  horario: str | None = None) -> str:
+    """La planilla en papel para imprimir desde Gestión. No lleva el QR: el de asistencia cambia
+    cada minuto y sólo se muestra en la pantalla de la sala."""
     marca = marca_prueba("DOCUMENTO DE PRUEBA - SIN VALIDEZ LEGAL")
     filas = "".join(
         f"<tr><td>{escape(legajo)}</td><td>{escape(nombre)}</td><td></td><td></td></tr>"
         for legajo, nombre in personas
     ) + "<tr><td>&nbsp;</td><td></td><td></td><td></td></tr>" * 5
-    qr = (f'<div class="qr">{qr_svg}<p>Escaneá este código con tu celular para registrar tu asistencia'
-          f"{f' ({escape(ventana)})' if ventana else ''}. Si no tenés celular, firmá abajo.</p></div>"
-          if qr_svg else "")
     return (
         '<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Planilla de asistencia</title>'
         "<style>body{font-family:system-ui,sans-serif;margin:24px;color:#111}"
         ".simulada{background:#b00020;color:#fff;padding:10px;font-weight:bold}"
-        ".cabecera{display:flex;justify-content:space-between;gap:24px;align-items:flex-start}"
-        ".qr{width:170px;text-align:center;font-size:11px}.qr svg{width:150px;height:150px}"
         "table{width:100%;border-collapse:collapse;margin-top:16px}"
         "th,td{border:1px solid #444;padding:8px;text-align:left;height:22px}"
         "th:nth-child(3),td:nth-child(3){width:80px}th:nth-child(4),td:nth-child(4){width:200px}"
-        "@media print{button{display:none}}</style></head><body>"
+        ".nota{font-size:12px;color:#444}@media print{button{display:none}}</style></head><body>"
         + (f'<div class="simulada">{escape(marca)}</div>' if marca else "")
-        + f'<div class="cabecera"><div><h1>Planilla de asistencia</h1><p>Tema: {escape(tema)}<br>'
-        + f"Fecha: {fecha.isoformat()}"
+        + f"<h1>Planilla de asistencia</h1><p>Tema: {escape(tema)}<br>Fecha: {fecha.isoformat()}"
         + (f"<br>Horario: {escape(horario)}" if horario else "")
-        + f"</p></div>{qr}</div>"
+        + "</p><p class=\"nota\">Quien se registró con el QR de la pantalla no necesita firmar. "
+        + "El QR no va impreso: cambia cada minuto y sólo se muestra en la sala.</p>"
         + "<table><thead><tr><th>Legajo</th><th>Apellido y nombre</th><th>Presente</th><th>Firma</th>"
         + f"</tr></thead><tbody>{filas}</tbody></table>"
         + '<p><button onclick="window.print()">Imprimir</button></p></body></html>'

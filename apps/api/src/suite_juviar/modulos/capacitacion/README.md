@@ -31,13 +31,16 @@ la marca `SIN VALIDEZ LEGAL` y también puede imprimirse para firma en papel.
   invitación» en el dictado; la pantalla muestra cuántos convocados no tienen correo. Sin
   casilla configurada el dictado se crea igual y se avisa con un mensaje claro.
 
-- Asistencia por QR: cada dictado tiene un código propio (`GET /dictados/{id}/qr`) para proyectar en
-  la sala o imprimir en la planilla (`/planilla?formato=html`). Lleva a la página pública `/asistencia`
-  de Gestión; la persona escribe legajo y DNI (completo o los últimos 4 números) y queda presente
-  con `estado_firma = QR_CELULAR`, la hora del celular y la del servidor. Sólo dentro de la ventana
-  (por defecto 30 minutos antes del inicio a 30 después del final, en Parámetros), una vez por
-  persona y dictado. La API pública (`/api/v1/asistencia-qr/{código}`) nunca devuelve datos de
-  personas y corta los intentos fallidos por legajo y por equipo.
+- Asistencia por QR: el QR de cada dictado (`GET /dictados/{id}/qr`) se proyecta en la sala y
+  cambia cada minuto (HMAC del dictado y del minuto; vale el actual y el anterior); no se imprime.
+  Lleva a la página pública `/asistencia` de Gestión, que al abrirse recibe un pase firmado de 5
+  minutos para completar legajo y DNI completo. Si el dictado tiene convocados, sólo ellos se
+  registran; si no, cualquiera del padrón. Queda presente con `estado_firma = QR_CELULAR`, la hora
+  del celular y la del servidor; el instructor la anula con motivo como cualquier asistencia. Sólo
+  dentro de la ventana (30 minutos antes a 30 después, en Parámetros), una vez por persona y
+  dictado. La API pública (`/api/v1/asistencia-qr/{código}`) nunca devuelve datos de personas y
+  corta los intentos fallidos por equipo y por legajo (escrito y real); los contadores están en
+  memoria porque la API de Gestión corre en un solo proceso.
 
 ## Deuda técnica y datos pendientes
 

@@ -4,11 +4,12 @@ import { codigoDeLaDireccion, dniSuficiente, fechaCorta, horaLocalIso, medidasAc
 
 const CODIGO = "Ab3_-9xYz0123456789qwe";
 
-test("el código del QR sale de ?c= y se descarta lo que no tiene su forma", () => {
-  assert.equal(codigoDeLaDireccion(`?c=${CODIGO}`), CODIGO);
+test("el QR trae el código del dictado y la clave del minuto; se descarta lo que no tiene su forma", () => {
+  assert.deepEqual(codigoDeLaDireccion(`?c=${CODIGO}&t=AbC-123_xyz=`), { codigo: CODIGO, clave: "AbC-123_xyz=" });
   for (const malo of ["", "?c=", "?c=corto", `?c=${CODIGO}<script>`, `?c=${"x".repeat(65)}`, `?t=${CODIGO}`]) {
-    assert.equal(codigoDeLaDireccion(malo), "", malo);
+    assert.equal(codigoDeLaDireccion(malo).codigo, "", malo);
   }
+  assert.equal(codigoDeLaDireccion(`?c=${CODIGO}&t=<x>`).clave, "");
 });
 
 test("la hora del celular va con su huso horario", () => {
@@ -16,10 +17,12 @@ test("la hora del celular va con su huso horario", () => {
   assert.match(hora, /^2026-12-10T08:29:50[+-]\d{2}:\d{2}$/);
 });
 
-test("DNI completo o los últimos 4 números", () => {
+test("hace falta el DNI completo", () => {
   assert.equal(soloNumeros("30.111.222"), "30111222");
-  assert.ok(dniSuficiente("1222"));
-  assert.ok(!dniSuficiente("222"));
+  assert.ok(dniSuficiente("30.111.222"));
+  assert.ok(dniSuficiente("7111222"));
+  assert.ok(!dniSuficiente("1222"));
+  assert.ok(!dniSuficiente("0001222"));
 });
 
 test("fechas cortas y fotos achicadas", () => {

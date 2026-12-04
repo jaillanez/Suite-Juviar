@@ -104,6 +104,7 @@ class ParametrosQREntrada(BaseModel):
 
 
 class RegistroQREntrada(BaseModel):
+    pase: str = Field(min_length=1, max_length=80)
     legajo: str = Field(min_length=1, max_length=20)
     dni: str = Field(min_length=1, max_length=20)
     hora_dispositivo: str | None = Field(default=None, max_length=40)
@@ -112,8 +113,8 @@ class RegistroQREntrada(BaseModel):
 URL_PUBLICA_GESTION = "https://juviar-enav.com.ar"
 
 
-def _url_asistencia(url_publica: str, codigo: str) -> str:
-    return f"{url_publica.rstrip('/')}/asistencia/?c={codigo}"
+def _url_asistencia(url_publica: str, codigo: str, clave: str) -> str:
+    return f"{url_publica.rstrip('/')}/asistencia/?c={codigo}&t={clave}"
 
 
 def crear_router(
@@ -301,22 +302,22 @@ def crear_router(
         personas = [(f.legajo, f.nombre_completo) for f in esperados(dictado, sesion)]
         nombre_tema = tema.nombre if tema else dictado.tema_id
         if formato == "html":
-            resumen = qr.resumen(dictado)
-            return HTMLResponse(planilla_html(
-                nombre_tema, dictado.fecha, personas, dictado.horario,
-                qr_svg(_url_asistencia(url_publica, qr.codigo_de(dictado))),
-                f"de {resumen['abre']} a {resumen['cierra']}"))
+            # Sin QR: el de asistencia cambia cada minuto y sólo se muestra en la pantalla de la sala.
+            return HTMLResponse(planilla_html(nombre_tema, dictado.fecha, personas, dictado.horario))
         return planilla_imprimible(nombre_tema, dictado.fecha, personas, dictado.horario)
 
     @app.get("/dictados/{dictado_id}/qr")
     def ver_qr(dictado_id: str):
-        """El QR para proyectar: la dirección, el dibujo y cuántos se anotaron con él (sin nombres)."""
+        """El QR para proyectar (cambia cada minuto; la pantalla lo vuelve a pedir sola), el dibujo y
+        cuántos se anotaron con él (sin nombres)."""
         dictado = repo.obtener_dictado(dictado_id)
         if dictado is None:
             raise HTTPException(404, "Dictado inexistente")
-        url = _url_asistencia(url_publica, qr.codigo_de(dictado))
+        clave, segundos = qr.clave_rotativa(dictado)
+        url = _url_asistencia(url_publica, qr.codigo_de(dictado), clave)
         registrados = sum(1 for a in repo.asistencias_del_dictado(dictado_id) if a.estado_firma == QR_CELULAR)
-        return {**qr.resumen(dictado), "url": url, "svg": qr_svg(url), "registrados_qr": registrados}
+        return {**qr.resumen(dictado), "url": url, "svg": qr_svg(url), "registrados_qr": registrados,
+                "segundos_restantes": segundos}
 
     @app.get("/parametros-qr")
     def ver_parametros_qr():
@@ -427,20 +428,25 @@ def crear_router_asistencia_qr(
     if servicio is None:
         repo = CapacitacionSQLite(ruta_base)
         servicio = AsistenciaPorQR(repo, repo.qr_codigos, repo.qr_por_dictado, repo.parametros, obtener_persona)
-    estados = {"codigo": 404, "todavia_no": 409, "cerrada": 409, "datos": 400, "demasiados": 429}
+    estados = {"codigo": 404, "vencido": 410, "todavia_no": 409, "cerrada": 409, "anulada": 409,
+               "datos": 400, "demasiados": 429}
+
+    def origen_de(request: Request) -> str:
+        # Como en el ingreso y /subir: uvicorn sólo acepta X-Forwarded-For de Caddy (FORWARDED_ALLOW_IPS).
+        return request.client.host if request.client else ""
 
     @app.get("/{codigo}")
-    def ver(codigo: str):
-        dictado = servicio.dictado_de(codigo)
-        if dictado is None:
-            raise HTTPException(404, "Este código QR no es válido. Pedile al instructor que lo muestre de nuevo.")
-        return servicio.resumen(dictado)
+    def ver(codigo: str, request: Request, t: str = ""):
+        try:
+            return servicio.abrir(codigo, t, origen_de(request))
+        except ErrorQR as exc:
+            raise HTTPException(estados.get(exc.motivo, 400), str(exc)) from exc
 
     @app.post("/{codigo}")
     def registrar(codigo: str, entrada: RegistroQREntrada, request: Request):
-        origen = request.client.host if request.client else ""
         try:
-            servicio.registrar(codigo, entrada.legajo, entrada.dni, entrada.hora_dispositivo, origen)
+            servicio.registrar(codigo, entrada.pase, entrada.legajo, entrada.dni, entrada.hora_dispositivo,
+                               origen_de(request))
         except ErrorQR as exc:
             raise HTTPException(estados.get(exc.motivo, 400), str(exc)) from exc
         return {"registrado": True, "mensaje": "Registrado ✓"}
