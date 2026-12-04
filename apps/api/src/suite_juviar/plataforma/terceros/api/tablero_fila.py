@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 from datetime import date, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -43,6 +43,7 @@ CONSULTA = """
 SELECT v.id, v.sede, v.numero_dia, v.patente, v.productor_texto, v.estado, v.declara_organica,
        v.variedad_declarada, v.registrado_en, v.confirmado_en, v.llamado_en,
        v.en_bascula_en, v.cerrado_en, v.recibida_como,
+       v.numero_orden, v.destino, v.origen_uva, v.lagar, v.brix,
        EXISTS (SELECT 1 FROM fila.foto_patente f WHERE f.viaje_id = v.id) AS foto,
        d.variedad AS variedad_bascula, d.neto, d.azucar
   FROM fila.viaje v
@@ -52,6 +53,14 @@ SELECT v.id, v.sede, v.numero_dia, v.patente, v.productor_texto, v.estado, v.dec
         OR (v.registrado_en AT TIME ZONE 'America/Argentina/San_Juan')::date = %(hoy)s)
  ORDER BY v.sede, v.numero_dia NULLS LAST, v.registrado_en
 """
+
+
+def _cupo(fila: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Sólo si la planta tiene cupo orgánico cargado en Parámetros."""
+    if not fila or fila.get("cupo_kg") is None:
+        return None
+    return {"cupo_kg": int(fila["cupo_kg"]), "ingresado_kg": int(fila["ingresado_kg"] or 0),
+            "alcanzado": bool(fila["alcanzado"])}
 
 
 def _del_dia(momento: datetime | None, hoy: date) -> bool:
@@ -64,9 +73,17 @@ SELECT s.sede, e.recibe, e.abierta, e.origen, e.desde, e.hasta, e.abierta_por, e
   FROM unnest(%(sedes)s::text[]) AS s(sede), fila.estado_organica(s.sede) e
 """
 
+# Cupo de kilos orgánicos de cada planta (infra/052): al llegar, Báscula ve el aviso y puede
+# cerrar la cosecha orgánica.
+CUPO_ORGANICA = """
+SELECT s.sede, c.cupo_kg, c.ingresado_kg, c.alcanzado
+  FROM unnest(%(sedes)s::text[]) AS s(sede), fila.cupo_organica(s.sede) c
+"""
+
 
 def armar_tablero(filas: list[dict[str, Any]], hoy: date, lista_sedes: list[str],
-                  organica: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+                  organica: dict[str, dict[str, Any]] | None = None,
+                  cupos: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """Agrupa los viajes por bodega, con los números del día. Sin base: se prueba suelto."""
     por_sede: dict[str, list[dict[str, Any]]] = {s: [] for s in lista_sedes}
     for fila in filas:
@@ -84,6 +101,7 @@ def armar_tablero(filas: list[dict[str, Any]], hoy: date, lista_sedes: list[str]
             "en_bascula": sum(v["estado"] == "en_bascula" for v in viajes),
             "descargados_hoy": sum(v["estado"] == "descargado" for v in del_dia),
             "organica": (organica or {}).get(sede),
+            "cupo_organica": _cupo((cupos or {}).get(sede)),
             "camiones": [
                 {
                     "id": v.get("id"),
@@ -100,6 +118,11 @@ def armar_tablero(filas: list[dict[str, Any]], hoy: date, lista_sedes: list[str]
                     "azucar": float(v["azucar"]) if v["azucar"] is not None else None,
                     "registrado_en": v["registrado_en"],
                     "llamado_en": v["llamado_en"],
+                    "numero_orden": v.get("numero_orden"),
+                    "destino": v.get("destino"),
+                    "origen_uva": v.get("origen_uva"),
+                    "lagar": v.get("lagar"),
+                    "brix": float(v["brix"]) if v.get("brix") is not None else None,
                 }
                 for v in viajes
                 if v["estado"] != "cancelado"
@@ -117,9 +140,10 @@ def tablero(_: Autorizado):
         with psycopg.connect(_dsn, row_factory=dict_row, connect_timeout=5) as cn:
             filas = cn.execute(CONSULTA, {"activos": list(ACTIVOS), "hoy": hoy, "sedes": sedes()}).fetchall()
             organica = {e["sede"]: dict(e) for e in cn.execute(ESTADO_ORGANICA, {"sedes": sedes()}).fetchall()}
+            cupos = {c["sede"]: dict(c) for c in cn.execute(CUPO_ORGANICA, {"sedes": sedes()}).fetchall()}
     except psycopg.Error as exc:
         raise HTTPException(503, "No se pudo leer la fila de camiones.") from exc
-    return armar_tablero([dict(f) for f in filas], hoy, sedes(), organica)
+    return armar_tablero([dict(f) for f in filas], hoy, sedes(), organica, cupos)
 
 
 @router.get("/fotos/{viaje_id}")
@@ -242,13 +266,26 @@ def camiones_en_fila(_: PuedeRecibir, sede: str = "chimbas"):
     filas = _leer(
         """SELECT v.id, v.numero_dia, v.patente, v.patente_acoplado, v.clientecuit, v.chofer_dni,
                   v.chofer_nombre, v.productor_texto, v.variedad_declarada, v.estado,
-                  p.razonsocial
+                  v.numero_orden, v.destino, v.lagar, v.brix, p.razonsocial
              FROM fila.viaje v LEFT JOIN fila.productor p ON p.clientecuit = v.clientecuit
             WHERE v.sede = %(sede)s AND v.estado IN ('en_espera', 'llamado', 'en_bascula')
             ORDER BY v.estado = 'en_espera', v.numero_dia NULLS LAST""",
         {"sede": sede},
     )
-    return [{**f, "productor": f["razonsocial"] or f["productor_texto"]} for f in filas]
+    return [{**f, "productor": f["razonsocial"] or f["productor_texto"],
+             "brix": float(f["brix"]) if f["brix"] is not None else None} for f in filas]
+
+
+class BrixEntrada(BaseModel):
+    brix: float = Field(ge=0, le=40)
+
+
+@recepcion.put("/camiones/{viaje_id}/brix")
+def cargar_brix(viaje_id: int, entrada: BrixEntrada, sesion: Annotated[Sesion, Depends(exigir_permiso("recepcion.romaneo.crear"))]):
+    """°Brix medido en báscula al llegar el camión (infra/052). Sale en el comprobante de descarga."""
+    fila = _escribir("SELECT id, brix, brix_por, brix_en FROM fila.cargar_brix(%(id)s, %(brix)s, %(actor)s)",
+                     {"id": viaje_id, "brix": round(entrada.brix, 1), "actor": sesion.actor})
+    return {**fila, "brix": float(fila["brix"]) if fila.get("brix") is not None else None}
 
 
 # --- Calendario de turnos de la bodega -------------------------------------------------
@@ -272,6 +309,11 @@ class TurnoEntrada(BaseModel):
     camiones: int = Field(ge=1, le=50)
     kg_por_camion: int = Field(ge=1000, le=40000)
     organica: bool = False
+    destino: Literal["vino", "mosto"] | None = None
+
+
+class DestinoEntrada(BaseModel):
+    destino: Literal["vino", "mosto"] | None = None
 
 
 def _escribir(consulta: str, parametros: dict[str, Any]) -> dict[str, Any]:
@@ -308,8 +350,10 @@ def mes_turnos(_: GestionaTurnos, sede: str, mes: str = Query(pattern=r"^\d{4}-\
     por_fecha = {c["fecha"]: c["kg_dia"] for c in capacidades if c["fecha"] is not None}
     filas = _leer(
         """SELECT t.id, t.fecha, t.clientecuit, t.clientecodigo, t.camiones, t.camiones_usados,
-                  t.kg_por_camion, t.declara_organica, t.estado, t.pedido_por, t.canal,
-                  p.razonsocial, c.estado AS confirmacion, c.motivo AS confirmacion_motivo
+                  t.kg_por_camion, t.declara_organica, t.estado, t.pedido_por, t.canal, t.destino,
+                  p.razonsocial, c.estado AS confirmacion, c.motivo AS confirmacion_motivo,
+                  ARRAY(SELECT n.numero FROM fila.numero_orden n
+                         WHERE n.turno_id = t.id AND n.estado IN ('vigente', 'usado') ORDER BY n.numero) AS numeros
              FROM fila.turno t LEFT JOIN fila.productor p ON p.clientecuit = t.clientecuit
              LEFT JOIN fila.confirmacion c ON c.id = t.confirmacion_id
             WHERE t.sede = %(sede)s AND t.fecha >= %(inicio)s AND t.fecha < %(fin)s
@@ -331,6 +375,7 @@ def mes_turnos(_: GestionaTurnos, sede: str, mes: str = Query(pattern=r"^\d{4}-\
                 "kg_por_camion": f["kg_por_camion"], "organica": f["declara_organica"], "estado": f["estado"],
                 "pedido_por": f["pedido_por"], "canal": f["canal"],
                 "confirmacion": f["confirmacion"], "confirmacion_motivo": f["confirmacion_motivo"],
+                "destino": f["destino"], "numeros": list(f["numeros"] or []),
             } for f in del_dia],
         })
         dia = date.fromordinal(dia.toordinal() + 1)
@@ -358,13 +403,26 @@ def anotar_turno(entrada: TurnoEntrada, sesion: GestionaTurnos):
     _sede_valida(entrada.sede)
     if entrada.organica:
         exigir_organica_abierta(entrada.sede)
-    return _escribir(
+    turno = _escribir(
         """SELECT * FROM fila.reservar_turno_bodega(%(sede)s, %(fecha)s, %(cuit)s, %(codigo)s,
                %(camiones)s, %(kg)s, %(organica)s, %(actor)s)""",
         {"sede": entrada.sede, "fecha": entrada.fecha, "cuit": entrada.cuit, "codigo": entrada.codigo,
          "camiones": entrada.camiones, "kg": entrada.kg_por_camion, "organica": entrada.organica,
          "actor": sesion.actor},
     )
+    if entrada.destino and turno.get("id"):
+        turno = _escribir("SELECT * FROM fila.fijar_destino_turno(%(id)s, %(sede)s, %(destino)s, %(actor)s)",
+                          {"id": turno["id"], "sede": entrada.sede, "destino": entrada.destino,
+                           "actor": sesion.actor})
+    return turno
+
+
+@turnos.put("/{turno_id}/destino")
+def destino_turno(turno_id: int, entrada: DestinoEntrada, sesion: GestionaTurnos, sede: str):
+    """La bodega fija si la uva de ese turno va a vino o a mosto (infra/052); el productor no elige."""
+    _sede_valida(sede)
+    return _escribir("SELECT id, destino FROM fila.fijar_destino_turno(%(id)s, %(sede)s, %(destino)s, %(actor)s)",
+                     {"id": turno_id, "sede": sede, "destino": entrada.destino, "actor": sesion.actor})
 
 
 @turnos.post("/{turno_id}/cancelar")

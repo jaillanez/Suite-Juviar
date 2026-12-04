@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import math
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
+
+from suite_juviar.plataforma.terceros.domain.fila_uva import control_inv, normalizar_vinedo
 
 from .tablero_fila import (
     ZONA,
@@ -164,8 +166,9 @@ def aviso_asignacion(productor: str, sede: str, variedad: str, reparto: list[dic
             + '\nLo podés ver cuando quieras en "Mis turnos".')
 
 
-def aviso_detencion(productor: str, sede: str, variedad: str, hasta: date) -> str:
-    return (f"Hola, {productor}. La bodega {NOMBRES.get(sede, sede)} postergó tu {variedad} porque "
+def aviso_detencion(productor: str, sede: str | None, variedad: str, hasta: date) -> str:
+    bodega = f"La bodega {NOMBRES.get(sede, sede)}" if sede else "La bodega"
+    return (f"Hola, {productor}. {bodega} postergó tu {variedad} porque "
             f"todavía le falta grado. Te vamos a asignar días nuevos a partir del {dia_largo(hasta)}.")
 
 
@@ -220,18 +223,42 @@ def _inicio_temporada(t: int) -> date:
 
 
 ESTADOS = ("pendiente", "asignada", "detenida", "desestimada")
+SIN_PLANTA = "sin-planta"  # las ofertas del bot llegan sin planta: la elige la bodega
+
+
+def _control_inv(t: int, cuits: list[str]) -> dict[tuple[str, str], dict[str, Any]]:
+    """Censo contra lo ofrecido (en todas las plantas) y lo que ya entró, por viñedo."""
+    if not cuits:
+        return {}
+    tolerancia = (_leer("SELECT tolerancia_inv FROM fila.parametro_fila WHERE id = 1", {}) or [{"tolerancia_inv": 0}])[0][
+        "tolerancia_inv"]
+    ofertas = _leer(
+        """SELECT clientecuit, vinedo, kg FROM fila.oferta
+            WHERE temporada = %(t)s AND clientecuit = ANY(%(cuits)s) AND estado <> 'desestimada'
+              AND vinedo IS NOT NULL""", {"t": t, "cuits": cuits})
+    censo = {(f["clientecuit"], f["vinedo"]): int(f["kg_maximo"]) for f in _leer(
+        "SELECT clientecuit, vinedo, kg_maximo FROM fila.censo_vinedo WHERE temporada = %(t)s AND clientecuit = ANY(%(cuits)s)",
+        {"t": t, "cuits": cuits})}
+    ingresado = {(f["clientecuit"], f["vinedo"]): int(f["kg"]) for f in _leer(
+        """SELECT clientecuit, fila._vinedo_normal(nroinscripto) AS vinedo, sum(neto) AS kg
+             FROM consulta.descarga_publica
+            WHERE clientecuit = ANY(%(cuits)s) AND estado = 'descargado' AND neto > 0 AND fecha >= %(desde)s
+              AND nroinscripto IS NOT NULL
+            GROUP BY 1, 2""", {"cuits": cuits, "desde": _inicio_temporada(t)}) if f["vinedo"]}
+    return control_inv(ofertas, censo, ingresado, tolerancia)
 
 
 @router.get("")
 def listar(_: GestionaTurnos, sede: str, temporada: int | None = Query(default=None, ge=2000, le=2100)):
-    _sede_valida(sede)
+    if sede != SIN_PLANTA:
+        _sede_valida(sede)
     t = temporada or temporada_de_oferta(hoy())
     p = _parametros()
     anios = p["anios_historial"]
     ofertas = _leer(
         """SELECT o.id, o.pedido, o.clientecuit, o.clientecodigo, o.variedad, o.kg, o.kg_a_programar,
                   o.organica, o.canal, o.pedido_por, o.estado, o.kg_dia, o.detenida_hasta, o.motivo,
-                  o.creado_en, p.razonsocial, p.alta_preliminar_por, r.kg_dia AS ritmo,
+                  o.creado_en, o.sede, o.vinedo, o.destino, p.razonsocial, p.alta_preliminar_por, r.kg_dia AS ritmo,
                   (SELECT min(fecha) FROM fila.turno t WHERE t.oferta_id = o.id AND t.estado = 'activo') AS desde,
                   (SELECT max(fecha) FROM fila.turno t WHERE t.oferta_id = o.id AND t.estado = 'activo') AS hasta,
                   (SELECT count(*) FROM fila.turno t WHERE t.oferta_id = o.id AND t.estado = 'activo') AS dias,
@@ -241,7 +268,7 @@ def listar(_: GestionaTurnos, sede: str, temporada: int | None = Query(default=N
              FROM fila.oferta o
              JOIN fila.productor p ON p.clientecuit = o.clientecuit
              LEFT JOIN fila.ritmo_productor r ON r.clientecuit = o.clientecuit AND r.sede = o.sede
-            WHERE o.sede = %(sede)s AND o.temporada = %(temporada)s
+            WHERE (o.sede = %(sede)s OR (%(sede)s = 'sin-planta' AND o.sede IS NULL)) AND o.temporada = %(temporada)s
             ORDER BY o.creado_en""",
         {"sede": sede, "temporada": t},
     )
@@ -252,14 +279,18 @@ def listar(_: GestionaTurnos, sede: str, temporada: int | None = Query(default=N
     for o in ofertas:
         if o["estado"] != "desestimada":
             ofrecido[o["clientecuit"]] = ofrecido.get(o["clientecuit"], 0) + int(o["kg"])
+    inv = _control_inv(t, cuits)
     resultado = []
     for o in ofertas:
+        control = inv.get((o["clientecuit"], o["vinedo"])) if o["vinedo"] else None
         historial = resumir_historial(entregas.get(o["clientecuit"], []), t, anios)
         # Los kilos por día los fija la bodega; si todavía no los cargó, se estima con el sugerido.
         ritmo = o["kg_dia"] or o["ritmo"] or p["kg_dia_sugerido"]
         resultado.append({
             "id": o["id"], "cuit": o["clientecuit"], "codigo": o["clientecodigo"],
             "productor": o["razonsocial"], "productor_nuevo": bool(o["alta_preliminar_por"]),
+            "sede": o["sede"], "vinedo": o["vinedo"], "destino": o["destino"], "inv": control,
+            "exceso_inv_kg": (control or {}).get("exceso_kg") or 0,
             "variedad": o["variedad"], "kg": o["kg"], "kg_a_programar": o["kg_a_programar"],
             "organica": o["organica"], "canal": o["canal"], "pedido_por": o["pedido_por"],
             "estado": o["estado"], "motivo": o["motivo"], "detenida_hasta": o["detenida_hasta"],
@@ -273,7 +304,19 @@ def listar(_: GestionaTurnos, sede: str, temporada: int | None = Query(default=N
             "sobreoferta_kg": sobreoferta(ofrecido.get(o["clientecuit"], 0), historial["promedio_kg"],
                                           p["tolerancia_sobreoferta"]),
         })
-    return {"temporada": t, "parametros": p, "ofertas": resultado}
+    return {"temporada": t, "parametros": p, "ofertas": resultado,
+            "exceso_inv": sum(1 for o in resultado if o["exceso_inv_kg"] > 0)}
+
+
+@router.get("/vinedos")
+def vinedos(_: GestionaTurnos, cuit: str = Query(pattern=r"^\d{11}$"),
+            temporada: int | None = Query(default=None, ge=2000, le=2100)):
+    """Los viñedos del productor en el censo de la temporada, para elegir al cargar la oferta."""
+    t = temporada or temporada_de_oferta(hoy())
+    filas = _leer("SELECT vinedo, kg_maximo FROM fila.censo_vinedo WHERE temporada = %(t)s AND clientecuit = %(c)s "
+                  "ORDER BY vinedo", {"t": t, "c": cuit})
+    control = _control_inv(t, [cuit])
+    return [{**f, "ofrecido_kg": (control.get((cuit, f["vinedo"])) or {}).get("ofrecido_kg", 0)} for f in filas]
 
 
 @router.get("/productores")
@@ -299,26 +342,58 @@ def variedades(_: GestionaTurnos):
 
 
 class OfertaEntrada(BaseModel):
-    sede: str
+    sede: str | None = None
     cuit: str = Field(pattern=r"^\d{11}$")
     nombre_nuevo: str | None = Field(default=None, max_length=120)
     codigo: str | None = Field(default=None, max_length=60)
     variedad: str = Field(min_length=1, max_length=60)
     kg: int = Field(ge=1000, le=50_000_000)
     organica: bool = False
+    vinedo: str | None = Field(default=None, max_length=30)
+    destino: Literal["vino", "mosto"] | None = None
+
+
+def _vinedo(texto: str | None) -> str | None:
+    if texto is None or not texto.strip():
+        return None
+    vinedo = normalizar_vinedo(texto)
+    if not vinedo:
+        raise HTTPException(422, "El número de viñedo no es válido.")
+    return vinedo
 
 
 @router.post("", status_code=201)
 def cargar(entrada: OfertaEntrada, sesion: GestionaTurnos):
-    _sede_valida(entrada.sede)
-    if entrada.organica:
-        exigir_organica_abierta(entrada.sede)
+    if entrada.sede:
+        _sede_valida(entrada.sede)
+        if entrada.organica:
+            exigir_organica_abierta(entrada.sede)
     return _escribir(
         """SELECT id FROM fila.cargar_oferta_bodega(%(sede)s, %(cuit)s, %(nombre)s, %(codigo)s,
-               %(variedad)s, %(kg)s, %(organica)s, %(actor)s)""",
+               %(variedad)s, %(kg)s, %(organica)s, %(actor)s, %(vinedo)s, %(destino)s)""",
         {"sede": entrada.sede, "cuit": entrada.cuit, "nombre": (entrada.nombre_nuevo or "").strip() or None,
          "codigo": entrada.codigo, "variedad": entrada.variedad.strip(), "kg": entrada.kg,
-         "organica": entrada.organica, "actor": sesion.actor},
+         "organica": entrada.organica, "actor": sesion.actor, "vinedo": _vinedo(entrada.vinedo),
+         "destino": entrada.destino},
+    )
+
+
+class PlantaEntrada(BaseModel):
+    sede: str | None = None
+    destino: Literal["vino", "mosto"] | None = None
+    vinedo: str | None = Field(default=None, max_length=30)
+
+
+@router.post("/{oferta_id}/planta")
+def asignar_planta(oferta_id: int, entrada: PlantaEntrada, sesion: GestionaTurnos):
+    """La bodega elige la planta y el destino (vino o mosto) de la oferta; el productor no elige."""
+    if entrada.sede:
+        _sede_valida(entrada.sede)
+    return _escribir(
+        """SELECT id, sede, destino, vinedo, organica
+             FROM fila.asignar_planta_oferta(%(id)s, %(sede)s, %(destino)s, %(vinedo)s, %(actor)s)""",
+        {"id": oferta_id, "sede": entrada.sede, "destino": entrada.destino, "vinedo": _vinedo(entrada.vinedo),
+         "actor": sesion.actor},
     )
 
 
@@ -340,6 +415,8 @@ def _oferta(oferta_id: int) -> dict[str, Any]:
 
 
 def _plan(oferta: dict[str, Any], entrada: AsignarEntrada) -> list[dict[str, Any]]:
+    if not oferta["sede"]:
+        raise HTTPException(422, "Primero elegí la planta que va a recibir esta uva.")
     if entrada.inicio < hoy():
         raise HTTPException(422, "El primer día tiene que ser de hoy en adelante.")
     kg_camion = entrada.kg_por_camion or _kg_camion([oferta["clientecuit"]]).get(
