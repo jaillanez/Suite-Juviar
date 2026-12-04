@@ -1,14 +1,16 @@
 """Cambios de turno, banco de horas y permisos excepcionales (datos ficticios)."""
 
+import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from io import BytesIO
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 
-from suite_juviar.modulos.turnos.api.app import crear_app
+from suite_juviar.modulos.turnos.api.app import crear_app, crear_router
 from suite_juviar.modulos.turnos.application.novedades import GestionarNovedades
 from suite_juviar.modulos.turnos.application.servicios import ConciliarTurnos
 from suite_juviar.modulos.turnos.domain.entidades import EstadoDia, Fichada
@@ -18,6 +20,15 @@ from suite_juviar.modulos.turnos.infrastructure.simulados import (
     FuenteFichadasSimulada,
 )
 from suite_juviar.modulos.turnos.infrastructure.sqlite import EstadoNovedadesSQLite
+from suite_juviar.plataforma.identidad.api import ingreso as api_ingreso
+from suite_juviar.plataforma.identidad.api.dependencias import (
+    COOKIE_SESION,
+    PERMISOS_POR_PERFIL,
+    configurar_ingreso,
+    resolver_sesion,
+)
+from suite_juviar.plataforma.identidad.application.ingreso import ServicioIngreso, cifrar_clave
+from suite_juviar.plataforma.identidad.infrastructure.usuarios_sqlite import UsuariosSQLite
 
 RRHH = {"X-Perfil-Simulado": "RRHH", "X-Actor-Simulado": "rrhh-prueba"}
 SUPERVISOR = {"X-Perfil-Simulado": "SUPERVISOR", "X-Actor-Simulado": "sup-prueba"}
@@ -42,6 +53,9 @@ class PadronFicticio:
 
     def obtener(self, legajo):
         return self._personas.get(legajo)
+
+    def buscar(self):
+        return list(self._personas.values())
 
 
 def armar(tmp_path, reloj=None, estado=None):
@@ -343,3 +357,104 @@ def test_con_identidad_real_la_cabecera_de_sector_no_vale_y_el_supervisor_queda_
     assert rrhh.post("/cambios-turno", json=pedido).status_code == 200
     assert rrhh.get("/personas/9003").status_code == 200
     assert rrhh.get("/cronogramas").status_code == 200
+
+
+# --- Sector de cada usuario (lo asigna el administrador en Usuarios) -----------------------
+
+ADMIN_USUARIOS = {"X-Perfil-Simulado": "SUPERADMIN", "X-Actor-Simulado": "admin@enav.com"}
+CLAVE = "clave-larga-ficticia-1"
+PEDIDO = {"fecha": "2026-09-15", "desde_original": "06:00", "hasta_original": "14:00",
+          "desde_nuevo": "14:00", "hasta_nuevo": "22:00", "motivo": "x"}
+
+
+@pytest.fixture
+def entorno_usuarios(monkeypatch, tmp_path):
+    monkeypatch.delenv("SJ_IDENTIDAD_REAL", raising=False)
+    usuarios = UsuariosSQLite(tmp_path / "usuarios.sqlite3")
+    ingreso = ServicioIngreso(usuarios, frozenset(PERMISOS_POR_PERFIL))
+    configurar_ingreso(ingreso)
+    turnos, novedades, _ = armar(tmp_path)
+    turnos.cargar_cronograma("9001", "Bodega", date(2026, 9, 15), time(6), time(14), "sup")
+    app = FastAPI()
+    app.include_router(api_ingreso.usuarios)
+    app.include_router(crear_router(turnos, "prueba", novedades), prefix="/turnos")
+    yield ingreso, app, monkeypatch
+    configurar_ingreso(None)
+
+
+def alta(cliente, email, **extra):
+    respuesta = cliente.post("/usuarios", headers=ADMIN_USUARIOS, json={
+        "email": email, "nombre": "Supervisor Ficticio", "perfil": "SUPERVISOR", "empresas": ["ENAV"],
+        "clave_inicial": CLAVE, **extra})
+    assert respuesta.status_code == 200, respuesta.text
+    return respuesta.json()
+
+
+def ingresar(ingreso, app, email) -> TestClient:
+    usuario, _ = ingreso.repositorio.obtener_por_email(email)
+    ingreso.repositorio.cambiar_clave(usuario.id, cifrar_clave(CLAVE), debe_cambiar=False)
+    token, _ = ingreso.ingresar(email, CLAVE)
+    cliente = TestClient(app)
+    cliente.cookies.set(COOKIE_SESION, token)
+    return cliente
+
+
+def test_el_administrador_asigna_el_sector_y_se_ve_en_la_lista(entorno_usuarios):
+    _, app, _ = entorno_usuarios
+    admin = TestClient(app)
+    creado = alta(admin, "sup1@enav.com", sector="  Bodega ")
+    assert creado["sector"] == "Bodega"
+    cambiado = admin.put(f"/usuarios/{creado['id']}", headers=ADMIN_USUARIOS, json={
+        "nombre": "Supervisor Ficticio", "perfil": "SUPERVISOR", "empresas": ["ENAV"], "activo": True,
+        "sector": "Fraccionamiento"}).json()
+    assert cambiado["sector"] == "Fraccionamiento"
+    # Si el cambio no trae el sector, no se toca.
+    sin_tocar = admin.put(f"/usuarios/{creado['id']}", headers=ADMIN_USUARIOS, json={
+        "nombre": "Otro nombre", "perfil": "SUPERVISOR", "empresas": ["ENAV"], "activo": True}).json()
+    assert sin_tocar["sector"] == "Fraccionamiento"
+    assert [u["sector"] for u in admin.get("/usuarios", headers=ADMIN_USUARIOS).json()] == ["Fraccionamiento"]
+    # La lista de sectores para elegir sale de los legajos, no de una lista aparte.
+    assert admin.get("/turnos/sectores", headers=ADMIN_USUARIOS).json() == ["Bodega", "Fraccionamiento"]
+
+
+def test_la_sesion_lleva_el_sector_y_limita_al_supervisor(entorno_usuarios):
+    ingreso, app, monkeypatch = entorno_usuarios
+    alta(TestClient(app), "sup1@enav.com", sector="Bodega")
+    monkeypatch.setenv("SJ_IDENTIDAD_REAL", "1")
+    sup = ingresar(ingreso, app, "sup1@enav.com")
+    sesion = resolver_sesion(perfil="SUPERADMIN", actor=None, empresa="ENAV", legajo_declarado=None,
+                             token=sup.cookies.get(COOKIE_SESION), subida=None, token_subida=None)
+    assert sesion.sector == "Bodega" and sesion.identidad_simulada is False
+    # Su sector: puede. Otro sector: no lo ve, aunque mande la cabecera de prueba.
+    falsa = {"X-Sector-Simulado": "Fraccionamiento"}
+    assert sup.post("/turnos/cambios-turno", json={**PEDIDO, "legajo": "9001"}, headers=falsa).status_code == 200
+    assert sup.post("/turnos/cambios-turno", json={**PEDIDO, "legajo": "9003"}, headers=falsa).status_code == 404
+    assert sup.get("/turnos/personas/9003", headers=falsa).status_code == 404
+    assert {c["sector"] for c in sup.get("/turnos/cambios-turno", headers=falsa).json()} == {"Bodega"}
+    assert sup.get("/turnos/cronogramas", params={"sector": "Fraccionamiento"}).status_code == 403
+    assert [p["legajo"] for p in sup.get("/turnos/cronogramas").json()] == ["9001"]
+
+
+def test_supervisor_sin_sector_recibe_403(entorno_usuarios):
+    ingreso, app, monkeypatch = entorno_usuarios
+    alta(TestClient(app), "sup2@enav.com")
+    monkeypatch.setenv("SJ_IDENTIDAD_REAL", "1")
+    sup = ingresar(ingreso, app, "sup2@enav.com")
+    for respuesta in (sup.get("/turnos/cambios-turno", headers={"X-Sector-Simulado": "Bodega"}),
+                      sup.post("/turnos/cambios-turno", json={**PEDIDO, "legajo": "9001"}),
+                      sup.get("/turnos/cronogramas")):
+        assert respuesta.status_code == 403
+        assert "pedile al administrador que te lo asigne en Usuarios" in respuesta.json()["detail"]
+
+
+def test_base_de_usuarios_vieja_se_lee_sin_sector(tmp_path):
+    ruta = tmp_path / "usuarios.sqlite3"
+    cn = sqlite3.connect(ruta)
+    cn.execute("CREATE TABLE usuario (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, nombre TEXT NOT NULL, "
+               "perfil TEXT NOT NULL, empresa TEXT NOT NULL, clave TEXT NOT NULL, activo INTEGER NOT NULL DEFAULT 1, "
+               "debe_cambiar_clave INTEGER NOT NULL DEFAULT 1, creado_en TEXT NOT NULL, celular TEXT)")
+    cn.execute("INSERT INTO usuario VALUES ('u1','viejo@enav.com','Viejo','RRHH','ENAV','x',1,0,"
+               "'2026-11-01T00:00:00',NULL)")
+    cn.commit()
+    cn.close()
+    assert UsuariosSQLite(ruta).listar()[0].sector is None

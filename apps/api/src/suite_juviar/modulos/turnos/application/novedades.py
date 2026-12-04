@@ -86,6 +86,11 @@ class GestionarNovedades:
             raise LookupError(f"No encontramos el legajo {legajo} entre el personal activo.")
         return DatosPersona(encontrada.legajo, encontrada.nombre_completo, encontrada.sector, encontrada.empresa)
 
+    def sectores(self) -> list[str]:
+        """Los sectores del personal activo, tal como figuran en los legajos."""
+        personas = self.padron.buscar() if self.padron else []
+        return sorted({p.sector.strip() for p in personas if (p.sector or "").strip()}, key=str.casefold)
+
     def persona_en_alcance(self, legajo: str, sector: str | None) -> DatosPersona:
         persona = self.persona(legajo)
         _en_sector(persona, sector)

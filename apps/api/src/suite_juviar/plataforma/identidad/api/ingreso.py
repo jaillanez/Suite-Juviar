@@ -67,6 +67,7 @@ class UsuarioEntrada(BaseModel):
     # Sin contraseña inicial cuando se manda el enlace por WhatsApp: la persona la elige.
     clave_inicial: str | None = Field(default=None, max_length=200)
     celular: str | None = Field(default=None, max_length=40)
+    sector: str | None = Field(default=None, max_length=80)
     enviar_whatsapp: bool = False
 
 
@@ -76,6 +77,7 @@ class UsuarioCambios(BaseModel):
     empresas: list[str] = Field(min_length=1, max_length=2)
     activo: bool
     celular: str | None = Field(default=None, max_length=40)  # si no viene, no se toca
+    sector: str | None = Field(default=None, max_length=80)  # si no viene, no se toca
 
 
 class ClaveTemporalEntrada(BaseModel):
@@ -125,6 +127,7 @@ def _publico(usuario: Usuario) -> dict[str, object]:
         "debe_cambiar_clave": usuario.debe_cambiar_clave,
         "creado_en": usuario.creado_en.isoformat(),
         "celular": usuario.celular,
+        "sector": usuario.sector,
     }
 
 
@@ -259,6 +262,7 @@ def crear_usuario(entrada: UsuarioEntrada, sesion: SesionActual):
         usuario = servicio_ingreso().crear_usuario(
             sesion.actor, entrada.email, entrada.nombre, entrada.perfil, entrada.empresas,
             entrada.clave_inicial if enlace is None else _clave_que_nadie_conoce(), celular=celular,
+            sector=entrada.sector,
         )
     except DatosDeUsuarioInvalidos as exc:
         raise _datos_invalidos(exc) from exc
@@ -278,6 +282,7 @@ def modificar_usuario(usuario_id: str, entrada: UsuarioCambios, sesion: SesionAc
             sesion.actor, usuario_id, nombre=entrada.nombre, perfil=entrada.perfil,
             empresas=entrada.empresas, activo=entrada.activo,
             **({"celular": _celular(entrada.celular)} if "celular" in entrada.model_fields_set else {}),
+            **({"sector": entrada.sector} if "sector" in entrada.model_fields_set else {}),
         )
     except LookupError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc

@@ -1,9 +1,8 @@
 """De qué sector es quien opera en Turnos.
 
-La identidad real todavía no guarda el sector del usuario. Con identidad simulada se usa la
-cabecera de prueba `X-Sector-Simulado`; con identidad real esa cabecera la manda el navegador
-y no vale como dato: quien está limitado a su sector queda sin acceso hasta que el sector se
-guarde en el servidor.
+Con identidad real, el sector es el que el administrador le asignó al usuario en Usuarios y
+viaja en la sesión: lo que mande el navegador no cuenta. Sólo con identidad simulada (pruebas)
+se toma la cabecera `X-Sector-Simulado`.
 """
 
 from __future__ import annotations
@@ -14,10 +13,12 @@ from fastapi import Header, HTTPException
 
 SectorSimulado = Annotated[str | None, Header(alias="X-Sector-Simulado")]
 SECTOR_SIMULADO_POR_DEFECTO = "Bodega"
-SIN_SECTOR = "Tu usuario no tiene sector asignado: pedile a RRHH que cargue el cambio."
+SIN_SECTOR = "Tu usuario no tiene sector asignado: pedile al administrador que te lo asigne en Usuarios."
 
 
 def sector_de_sesion(sesion, cabecera: str | None) -> str:
-    if not sesion.identidad_simulada:
+    if sesion.identidad_simulada:
+        return (cabecera or "").strip() or SECTOR_SIMULADO_POR_DEFECTO
+    if not (sesion.sector or "").strip():
         raise HTTPException(403, SIN_SECTOR)
-    return (cabecera or "").strip() or SECTOR_SIMULADO_POR_DEFECTO
+    return sesion.sector.strip()

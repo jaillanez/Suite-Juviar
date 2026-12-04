@@ -202,6 +202,7 @@ def resolver_sesion(
             empresa=guardada.empresa,
             permisos=PERMISOS_POR_PERFIL.get(usuario.perfil, frozenset()),
             identidad_simulada=False,
+            sector=usuario.sector,
         )
     perfil_resuelto = (
         perfil

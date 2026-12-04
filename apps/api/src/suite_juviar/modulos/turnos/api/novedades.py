@@ -148,6 +148,11 @@ def crear_router_novedades(servicio: GestionarNovedades) -> APIRouter:
             entrada.tope_cambios_mes, entrada.vencimiento_horas_dias, entrada.motivos_permiso,
             entrada.origenes_credito, entrada.permiso_con_goce_por_defecto, sesion.actor)))
 
+    # Para elegir el sector de cada usuario en Usuarios: la misma lista que los legajos.
+    @app.get("/sectores", dependencies=[Depends(exigir_alguno(LEER, BANCO, PERMISOS, "identidad.usuarios.gestionar"))])
+    def sectores():
+        return servicio.sectores()
+
     @app.get("/personas/{legajo}", dependencies=[Depends(alguno)])
     def persona(legajo: str, sesion: SesionActual, sector_propio: SectorSimulado = None,
                 fecha: date | None = None):
