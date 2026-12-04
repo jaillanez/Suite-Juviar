@@ -46,8 +46,12 @@ class GestionarLegajo:
         self._hoy = hoy
 
     def correo_de(self, legajo: str) -> str | None:
-        """Correo de contacto cargado por RRHH; None si la persona no tiene."""
-        return self.correos.get(legajo)
+        """Correo de contacto cargado por RRHH; si no hay, el mail del Excel de Nexus; None si no tiene."""
+        propio = self.correos.get(legajo)
+        if propio:
+            return propio
+        persona = self.legajos.obtener(legajo)
+        return getattr(persona, "correo_nexus", "") or None if persona is not None else None
 
     def cambiar_correo(self, legajo: str, correo: str | None) -> str | None:
         if self.legajos.obtener(legajo) is None:
@@ -71,11 +75,18 @@ class GestionarLegajo:
             "sector": persona.sector,
             "puesto": persona.puesto,
             "dni": persona.dni,
-            "correo": self.correo_de(persona.legajo),
+            "cuil": persona.cuil,
+            "convenio": persona.convenio,
+            "categoria": persona.categoria,
+            "centro_costos": persona.centro_costos,
+            "fecha_ingreso": persona.fecha_ingreso,
+            "condicion": persona.condicion,
+            "correo": self.correos.get(persona.legajo),
+            "correo_nexus": persona.correo_nexus or None,
             "tiene_foto": bool(self.fotos.get(persona.legajo)),
             "ddjj_domicilio": self.estado_domicilio(persona.legajo),
             "formato": formato,
-            "origen": "Nexus",
+            "origen": persona.origen or "Nexus",
             "solo_lectura": True,
         }
 

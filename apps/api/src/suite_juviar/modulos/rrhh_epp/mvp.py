@@ -5,6 +5,9 @@ Nexus. Se cambia la variable de entorno y listo:
 
     FUENTE_LEGAJOS=yaml    -> lee data/nexus_simulado.yaml   (hoy)
     FUENTE_LEGAJOS=nexus   -> lee la Vista dbo.vw_legajos_activos
+
+Con FUENTE_LEGAJOS=yaml y un padrón (el Excel de Nexus que sube RRHH por empresa), cada
+empresa ya cargada usa esos datos y la otra sigue con el YAML simulado.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from .domain.puertos_mvp import (
     MotorFirma,
     RepositorioConstancias,
     RepositorioEntregas,
+    RepositorioLegajos,
     RepositorioStock,
 )
 from .infrastructure.catalogo_yaml import CatalogoYAML
@@ -36,6 +40,7 @@ from .infrastructure.constancia_pdf import GeneradorConstanciaPDFSimulada
 from .infrastructure.correo_smtp import CorreoComprasSMTP
 from .infrastructure.firma_simulada import FirmaSimulada
 from .infrastructure.legajos_nexus import LegajosNexusSQLServer
+from .infrastructure.legajos_padron import LegajosConPadron, Padron
 from .infrastructure.legajos_yaml import LegajosYAML
 from .infrastructure.persistencia_mvp import (
     BaseLocal,
@@ -65,7 +70,7 @@ class ErrorDeConfiguracion(Exception):
 
 @dataclass
 class Contenedor:
-    legajos: object
+    legajos: RepositorioLegajos
     perfiles_acceso: MapaPerfilesAcceso
     catalogo: CatalogoYAML
     entregas: RepositorioEntregas
@@ -113,6 +118,7 @@ def construir(
     persistencia: str | None = None,
     postgres_dsn: str | None = None,
     email_compras: str | None = None,
+    padron: Padron | None = None,
 ) -> Contenedor:
     entorno = (entorno or os.getenv("SJ_ENTORNO") or os.getenv("ENTORNO") or "desarrollo").lower()
     fuente_legajos = (
@@ -155,8 +161,11 @@ def construir(
             "SJ_HABILITAR_IDENTIDAD_DECLARADA=SI; nunca use esta opción en una red compartida."
         )
 
+    legajos: RepositorioLegajos
     if fuente_legajos == "yaml":
-        legajos = LegajosYAML(RAIZ / "data" / "nexus_simulado.yaml")
+        simulados = LegajosYAML(RAIZ / "data" / "nexus_simulado.yaml")
+        # El Excel de Nexus de cada empresa reemplaza a sus simulados.
+        legajos = simulados if padron is None else LegajosConPadron(padron, simulados, catalogo)
     elif fuente_legajos == "nexus":
         cadena = os.getenv("SJ_NEXUS_DSN") or os.getenv("NEXUS_CONEXION")
         if not cadena:

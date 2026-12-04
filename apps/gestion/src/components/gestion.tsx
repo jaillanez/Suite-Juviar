@@ -130,7 +130,7 @@ function Analitica() {
 }
 
 function Legajo() {
-  return <><Encabezado titulo="Legajos" descripcion="Búsqueda, ficha de Nexus en sólo lectura y documentación cifrada." /><LegajoGestion /></>;
+  return <><Encabezado titulo="Legajos" descripcion="Búsqueda, ficha de Nexus en sólo lectura, carga del Excel de Nexus y exámenes periódicos." /><LegajoGestion /></>;
 }
 
 function Salud() {

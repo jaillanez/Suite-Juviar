@@ -54,6 +54,7 @@ from suite_juviar.modulos.rrhh_whatsapp.infrastructure.dmz import (
 )
 from suite_juviar.modulos.rrhh_whatsapp.infrastructure.sqlite import BandejaCifradaSQLite
 from suite_juviar.modulos.salud.api.app import crear_router as crear_salud
+from suite_juviar.modulos.salud.application.examenes import GestionarExamenes
 from suite_juviar.modulos.salud.application.lector_certificados import (
     analizar_certificado,
     usaria_ia_externa,
@@ -66,6 +67,8 @@ from suite_juviar.modulos.salud.infrastructure.sqlite import (
     AdjuntosSaludCifradosSQLite,
     CatalogoDiagnosticoSQLite,
     SaludSQLite,
+    examenes_parametros_sqlite,
+    examenes_realizados_sqlite,
 )
 from suite_juviar.modulos.seleccion.api.app import (
     construir_correo,
@@ -85,23 +88,36 @@ from suite_juviar.modulos.turnos.infrastructure.sqlite import (
     FuenteFichadasSQLite,
 )
 from suite_juviar.plataforma.identidad.api.dependencias import configurar_envio_correo
+from suite_juviar.plataforma.padron.api.app import crear_router as crear_padron
+from suite_juviar.plataforma.padron.application.servicio import GestionarPadron
+from suite_juviar.plataforma.padron.infrastructure.sqlite import PadronSQLite
 from suite_juviar.plataforma.terceros.api.personal_bot import configurar as configurar_personal_bot
 from suite_juviar.plataforma.terceros.api.tablero_fila import NOMBRES as NOMBRES_SEDES
 from suite_juviar.plataforma.terceros.api.tablero_fila import sedes as sedes_fila
 
 
-def construir_routers(rrhh):
+def ruta_sqlite_modulos() -> str:
+    return os.getenv("SJ_MODULOS_SQLITE_PATH") or str(Path(__file__).parents[3] / "datos" / "modulos.sqlite3")
+
+
+def construir_padron(ruta: str | None = None) -> GestionarPadron:
+    """Padrón de personal del Excel de Nexus. main.py lo pasa también a RRHH/EPP: así el resto de la
+    suite (EPP, legajo, turnos, salud, buscador) lee lo cargado en lugar del personal simulado."""
+    return GestionarPadron(PadronSQLite(ruta or ruta_sqlite_modulos()))
+
+
+def construir_routers(rrhh, padron: GestionarPadron | None = None):
     entorno = (os.getenv("SJ_ENTORNO") or os.getenv("ENTORNO") or "desarrollo").lower()
     clave_adjuntos = os.getenv("SJ_LEGAJO_CLAVE_PRUEBA", "0" * 32).encode()
-    ruta_modulos = os.getenv("SJ_MODULOS_SQLITE_PATH") or str(
-        Path(__file__).parents[3] / "datos" / "modulos.sqlite3"
-    )
+    ruta_modulos = ruta_sqlite_modulos()
+    padron = padron or construir_padron(ruta_modulos)
     analitica = AnalizarEPP(
         FuenteEntregasDesdePuerto(rrhh.entregas),
         PreciosSimulados(),
         int(os.getenv("SJ_EPP_MUESTRA_MINIMA") or "5"),
     )
-    fuente_legajos = FuenteLegajosDesdePuerto(rrhh.legajos)
+    # CUIL, convenio, categoría, centro de costos, ingreso y mail salen directo del padrón.
+    fuente_legajos = FuenteLegajosDesdePuerto(rrhh.legajos, extras=padron.por_legajo)
     legajo = GestionarLegajo(
         fuente_legajos,
         AdjuntosCifradosSQLite(clave_adjuntos, ruta_modulos),
@@ -115,6 +131,10 @@ def construir_routers(rrhh):
         CatalogoDiagnosticoSQLite(ruta_modulos), SaludSQLite(ruta_modulos),
         AdjuntosSaludCifradosSQLite(clave_adjuntos, ruta_modulos), FuenteLaboralSimulada(),
         fuente_legajos,
+    )
+    examenes = GestionarExamenes(
+        examenes_parametros_sqlite(ruta_modulos), examenes_realizados_sqlite(ruta_modulos),
+        fuente_legajos, salud.auditar,
     )
     turnos = ConciliarTurnos(
         FuenteFichadasSQLite(ruta_modulos),
@@ -156,7 +176,8 @@ def construir_routers(rrhh):
         "parametros": crear_router_parametros(correo_rrhh, entorno),
         "epp-analitica": crear_analitica(analitica, entorno, NombresDesdePuerto(rrhh)),
         "legajo": crear_legajo(legajo, entorno),
-        "salud": crear_salud(salud, entorno),
+        "salud": crear_salud(salud, entorno, examenes),
+        "padron": crear_padron(padron),
         "turnos": crear_turnos(turnos, entorno, novedades_turnos),
         "seleccion": crear_seleccion(perfiles_seleccion, entorno, ruta_modulos),
         "capacitaciones": crear_capacitacion(

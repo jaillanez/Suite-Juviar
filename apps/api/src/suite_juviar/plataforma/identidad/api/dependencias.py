@@ -42,15 +42,17 @@ PERMISOS_POR_PERFIL: dict[str, frozenset[str]] = {
         "turnos.banco.gestionar", "turnos.permisos.gestionar",
         # Lo que el personal manda por WhatsApp (certificados, EPP) y recorridos del micro.
         "rrhh.bandeja.gestionar", "rrhh.micro.gestionar",
+        # Sube el Excel de personal de Nexus de cada empresa y ve los exámenes periódicos que vencen.
+        "personal.padron.importar", "salud.examenes.leer", "salud.examenes.registrar",
     }),
     "MEDICO": frozenset({
         "suite.acceder", "salud.diagnostico.leer", "salud.certificado.gestionar",
-        "salud.persona.buscar",
+        "salud.persona.buscar", "salud.examenes.leer", "salud.examenes.registrar",
     }),
     "HYS": frozenset({
         "suite.acceder", "epp.catalogo.leer", "epp.catalogo.editar",
         "epp.matriz.editar", "epp.stock.leer", "epp.entrega.leer",
-        "epp.analitica.leer", "capacitacion.gestionar",
+        "epp.analitica.leer", "capacitacion.gestionar", "salud.examenes.leer",
     }),
     # Compras también tipea la Orden de Compra (cargada en Oracle) de cada OTT de Mantenimiento.
     "COMPRAS": frozenset({"suite.acceder", "epp.catalogo.leer", "epp.stock.leer", "epp.stock.editar", "epp.aviso.gestionar", "epp.analitica.leer",

@@ -29,6 +29,15 @@ class PersonaLegajo:
     puesto: str
     # Lo trae la misma fuente maestra (hoy Nexus simulado). Vacío si la fuente no lo informa.
     dni: str = ""
+    # Datos del Excel de Nexus que sube RRHH (vacíos con el personal simulado). Siempre al final.
+    cuil: str = ""
+    convenio: str = ""
+    categoria: str = ""
+    centro_costos: str = ""
+    fecha_ingreso: str = ""
+    condicion: str = ""
+    correo_nexus: str = ""
+    origen: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "empresa", normalizar_empresa(self.empresa))

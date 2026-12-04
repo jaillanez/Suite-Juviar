@@ -60,7 +60,7 @@ from suite_juviar.plataforma.terceros.infrastructure.contactos_postgres import (
     ContactosPostgreSQL,
 )
 
-from .composicion.olas_3_4_5 import construir_routers
+from .composicion.olas_3_4_5 import construir_padron, construir_routers
 
 entorno = os.getenv("SJ_ENTORNO") or os.getenv("ENTORNO") or "desarrollo"
 exigir_identidad_configurada(entorno)
@@ -117,9 +117,11 @@ app.include_router(turnos_bodega_router, prefix="/api/v1")
 app.include_router(simulador_bot_router, prefix="/api/v1")
 app.include_router(conversaciones_bot_router, prefix="/api/v1")
 app.include_router(personal_bot_router, prefix="/api/v1")
-rrhh_epp = construir_rrhh_epp()
+# El Excel de Nexus que sube RRHH reemplaza al personal simulado de cada empresa en toda la suite.
+padron_personal = construir_padron()
+rrhh_epp = construir_rrhh_epp(padron=padron_personal)
 app.include_router(crear_rrhh_epp_router(rrhh_epp), prefix="/api/v1/rrhh-epp")
-for nombre, router in construir_routers(rrhh_epp).items():
+for nombre, router in construir_routers(rrhh_epp, padron_personal).items():
     app.include_router(router, prefix=f"/api/v1/{nombre}")
 # app.include_router(turnos_router, prefix="/api/v1")
 # app.include_router(cosecha_router, prefix="/api/v1")

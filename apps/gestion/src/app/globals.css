@@ -1325,3 +1325,7 @@ label.tilde input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; f
 .cel-sacar-foto.ocupado { opacity: .6; }
 .cel-repuesto { display: grid; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--borde); }
 .cel-repuesto-numeros { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+/* Ficha del legajo: datos laborales del Excel de Nexus en una grilla compacta. */
+.datos-laborales { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px 16px; margin: 12px 0; }
+.datos-laborales dt { font-size: .75rem; color: var(--muted); }
+.datos-laborales dd { margin: 0; font-weight: 600; }
