@@ -38,6 +38,10 @@ class RepositorioCapacitacion(Protocol):
 
     def todas_las_asistencias(self) -> list[Asistencia]: ...
 
+    def asistencias_del_dictado_con_anuladas(
+        self, dictado_id: str
+    ) -> list[tuple[Asistencia, AnulacionAsistencia | None]]: ...
+
 
 class PersonaDelPadron(Protocol):
     legajo: str

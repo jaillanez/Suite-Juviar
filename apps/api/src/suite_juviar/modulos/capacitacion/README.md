@@ -31,6 +31,14 @@ la marca `SIN VALIDEZ LEGAL` y también puede imprimirse para firma en papel.
   invitación» en el dictado; la pantalla muestra cuántos convocados no tienen correo. Sin
   casilla configurada el dictado se crea igual y se avisa con un mensaje claro.
 
+- Asistencia por QR: cada dictado tiene un código propio (`GET /dictados/{id}/qr`) para proyectar en
+  la sala o imprimir en la planilla (`/planilla?formato=html`). Lleva a la página pública `/asistencia`
+  de Gestión; la persona escribe legajo y DNI (completo o los últimos 4 números) y queda presente
+  con `estado_firma = QR_CELULAR`, la hora del celular y la del servidor. Sólo dentro de la ventana
+  (por defecto 30 minutos antes del inicio a 30 después del final, en Parámetros), una vez por
+  persona y dictado. La API pública (`/api/v1/asistencia-qr/{código}`) nunca devuelve datos de
+  personas y corta los intentos fallidos por legajo y por equipo.
+
 ## Deuda técnica y datos pendientes
 
 | Deuda o dato | Estado | Para resolverla |
@@ -40,4 +48,5 @@ la marca `SIN VALIDEZ LEGAL` y también puede imprimirse para firma en papel.
 | API con identidad | PENDIENTE | Exponer el repositorio PostgreSQL sólo cuando exista el perfil real autorizado. |
 | Bitácora de consultas | PENDIENTE | Registrar quién consulta planillas y reportes al incorporar la API con identidad. |
 | Turno e invitación en PostgreSQL | PENDIENTE | El repositorio PostgreSQL (no conectado a la API) no guarda turno ni envíos; agregar columnas al conectarlo. |
+| QR en PostgreSQL | PENDIENTE | El repositorio PostgreSQL no guarda el código del QR ni la hora del celular; agregar columnas al conectarlo. |
 | Transporte de avisos a supervisores | PENDIENTE | Definir destinatarios y conectar el notificador cuando exista la API con identidad. |

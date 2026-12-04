@@ -141,7 +141,45 @@ function MicroPersonal() {
   </section>;
 }
 
-const PESTANAS = [["correo", "Correo de RRHH"], ["remitos", "Remitos"], ["preventivo", "Mantenimiento preventivo"], ["costos", "Costos de equipos"], ["mosto", "Mosto"], ["arca", "Controles ARCA"], ["micro", "Micro del personal"], ["impresora", "Impresora de etiquetas"]] as const;
+type ParametrosLegajo = { meses_vigencia_ddjj_domicilio: number; por_defecto: number; actualizado_por: string | null; actualizado_en: string | null };
+type ParametrosQr = { minutos_antes: number; minutos_despues: number; actualizado_por: string | null; actualizado_en: string | null };
+
+/** Vencimiento de la DDJJ de domicilio (Legajo) y ventana del QR de asistencia (Capacitaciones). */
+function ParametrosRrhh() {
+  const [legajo, setLegajo] = useState<ParametrosLegajo | null>(null); const [qr, setQr] = useState<ParametrosQr | null>(null);
+  const [error, setError] = useState(""); const [exito, setExito] = useState(""); const [ocupado, setOcupado] = useState(false);
+  useEffect(() => {
+    Promise.all([api<ParametrosLegajo>("legajo/parametros"), api<ParametrosQr>("capacitaciones/parametros-qr")])
+      .then(([l, q]) => { setLegajo(l); setQr(q); }).catch(x => setError(x instanceof Error ? x.message : String(x)));
+  }, []);
+  async function guardar(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault(); const f = new FormData(e.currentTarget); setError(""); setExito(""); setOcupado(true);
+    try {
+      setLegajo(await api<ParametrosLegajo>("legajo/parametros", { method: "PUT", body: JSON.stringify({ meses_vigencia_ddjj_domicilio: Number(f.get("meses")) }) }));
+      setQr(await api<ParametrosQr>("capacitaciones/parametros-qr", { method: "PUT", body: JSON.stringify({ minutos_antes: Number(f.get("antes")), minutos_despues: Number(f.get("despues")) }) }));
+      setExito("Parámetros guardados.");
+    } catch (x) { setError(x instanceof Error ? x.message : String(x)); }
+    setOcupado(false);
+  }
+  if (error && (!legajo || !qr)) return <ErrorVisible mensaje={error} />;
+  if (!legajo || !qr) return <p className="ayuda">Cargando…</p>;
+  const ultimo = [legajo, qr].filter(p => p.actualizado_en).sort((a, b) => String(b.actualizado_en).localeCompare(String(a.actualizado_en)))[0];
+  return <section className="tarjeta">
+    <h2>Legajo y capacitaciones</h2>
+    {error && <ErrorVisible mensaje={error} />}
+    {exito && <p className="aviso-exito">{exito}</p>}
+    <form className="form-grid" onSubmit={guardar}>
+      <label>Vencimiento de la DDJJ de domicilio (meses)<input name="meses" type="number" min={1} max={120} required defaultValue={legajo.meses_vigencia_ddjj_domicilio} /></label>
+      <label>QR de asistencia: abre minutos antes del inicio<input name="antes" type="number" min={0} max={1440} required defaultValue={qr.minutos_antes} /></label>
+      <label>QR de asistencia: cierra minutos después del final<input name="despues" type="number" min={0} max={1440} required defaultValue={qr.minutos_despues} /></label>
+      <button className="primario" disabled={ocupado}>{ocupado ? "Guardando…" : "Guardar"}</button>
+    </form>
+    <p className="ayuda">Pasado ese plazo, la ficha del legajo muestra «DDJJ de domicilio vencida». El QR de cada dictado sólo registra asistencia entre esos minutos antes del inicio y después del final del turno.</p>
+    {ultimo && <p className="ayuda">Modificado por {ultimo.actualizado_por} el {fecha(String(ultimo.actualizado_en))}</p>}
+  </section>;
+}
+
+const PESTANAS = [["correo", "Correo de RRHH"], ["rrhh", "Legajo y capacitaciones"], ["remitos", "Remitos"], ["preventivo", "Mantenimiento preventivo"], ["costos", "Costos de equipos"], ["mosto", "Mosto"], ["arca", "Controles ARCA"], ["micro", "Micro del personal"], ["impresora", "Impresora de etiquetas"]] as const;
 type Pestana = (typeof PESTANAS)[number][0];
 
 export function ParametrosGestion() {
@@ -149,6 +187,7 @@ export function ParametrosGestion() {
   return <>
     <Pestanas opciones={PESTANAS} activa={pestana} cambiar={setPestana} />
     {pestana === "correo" && <CorreosRrhh />}
+    {pestana === "rrhh" && <ParametrosRrhh />}
     {pestana === "remitos" && <ParametrosRemitos />}
     {pestana === "preventivo" && <ParametrosPreventivo />}
     {pestana === "costos" && <ParametrosCostos />}

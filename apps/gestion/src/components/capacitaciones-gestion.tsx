@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { hoyLocal } from "@/lib/fechas";
 import { ErrorVisible, FormularioVentana, PanelFirma, Pestanas, Tabla, Vacio, Ventana, urlDeArchivo } from "./compartidos";
@@ -14,7 +14,16 @@ type CapacitacionDelAnio = { fecha: string; tema: string; instructor: string; ho
 type Trabajador = { legajo: string; nombre_completo: string; empresa: string; sector: string; puesto: string; en_padron: boolean; horas: number; capacitaciones: CapacitacionDelAnio[] };
 type PersonaSinCapacitacion = { legajo: string; nombre_completo: string; empresa: string; sector: string; puesto: string };
 type InformeAnual = { anio: number; padron_disponible: boolean; padron_sin_permiso: boolean; padron_simulado: boolean; en_padron: number; trabajadores: Trabajador[]; sin_capacitacion: PersonaSinCapacitacion[]; fecha_corte: string };
-const FIRMAS: Record<string, string> = { PENDIENTE_FIRMA_PAPEL: "En planilla impresa", FIRMADA_EN_PAPEL: "Planilla en papel escaneada", SIMULADO_SIN_VALIDEZ_LEGAL: "Tablet (prueba)" };
+const FIRMAS: Record<string, string> = { PENDIENTE_FIRMA_PAPEL: "En planilla impresa", FIRMADA_EN_PAPEL: "Planilla en papel escaneada", SIMULADO_SIN_VALIDEZ_LEGAL: "Tablet (prueba)", QR_CELULAR: "QR desde el celular" };
+type QrDictado = { tema: string; fecha: string; horario: string | null; estado: "abierta" | "todavia_no" | "cerrada"; abre: string; cierra: string; url: string; svg: string; registrados_qr: number };
+const ESTADOS_QR = { abierta: "Abierta: ya se pueden registrar", todavia_no: "Todavía no abrió", cerrada: "Cerrada" };
+const horaDe = (iso?: string | null) => { if (!iso) return ""; const d = new Date(iso); return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" }); };
+function comoSeRegistro(a: Asistencia) {
+  const forma = FIRMAS[String(a.estado_firma)] ?? String(a.estado_firma ?? "");
+  if (a.estado_firma !== "QR_CELULAR") return forma;
+  const celular = horaDe(a.hora_dispositivo as string | null); const servidor = horaDe(a.registrada_en as string | null);
+  return `${forma}${celular ? ` · hora del celular ${celular}` : ""}${servidor && servidor !== celular ? ` (recibida ${servidor})` : ""}`;
+}
 type FilaPlanilla = { legajo: string; nombre_completo: string; presente: boolean | null };
 type Planilla = { id: string; dictado_id: string; tema: string; fecha_dictado: string | null; nombre_archivo: string; cargada_en: string; cargada_por: string; estado: "PENDIENTE" | "APROBADA" | "DESCARTADA"; motor: string; mensaje: string; filas: FilaPlanilla[]; revisada_por: string | null; revisada_en: string | null; motivo_descarte: string | null; resultado: { presentes: number; ausentes: number; firmas_confirmadas: number; sin_cambios: string[] } | null; contenido_base64?: string };
 const ESTADOS_PLANILLA = { PENDIENTE: "Para revisar", APROBADA: "Aprobada", DESCARTADA: "Descartada" };
@@ -34,7 +43,7 @@ export function CapacitacionesGestion() {
   const [nuevo, setNuevo] = useState<"tema" | "dictado" | null>(null);
   const [avisoPlanilla, setAvisoPlanilla] = useState(""); const [bandeja, setBandeja] = useState(0);
   const [avisoDictado, setAvisoDictado] = useState<{ texto: string; ok: boolean } | null>(null);
-  const [vistaDictado, setVistaDictado] = useState<"asistencia" | "invitacion">("asistencia");
+  const [vistaDictado, setVistaDictado] = useState<"asistencia" | "qr" | "invitacion">("asistencia");
   const [invitacion, setInvitacion] = useState<EstadoInvitacion | null>(null); const [reenviando, setReenviando] = useState(false);
   const [modoFirma, setModoFirma] = useState<"papel" | "tablet">("papel"); const [trazo, setTrazo] = useState(""); const [lienzoFirma, setLienzoFirma] = useState(0);
   const informar = (x: unknown) => setError(x instanceof Error ? x.message : "No se pudo completar la operación.");
@@ -73,9 +82,10 @@ export function CapacitacionesGestion() {
     {pestana === "historico" && <section className="tarjeta"><h2>Carga del histórico de RRHH</h2><p className="ayuda">Previsualiza altas, coincidencias y desapariciones. Las desapariciones nunca se borran del histórico.</p><label className="carga">Excel histórico<input aria-label="Excel histórico" type="file" accept=".xlsx" onChange={e => previsualizar(e.target.files?.[0])} /></label>{previa && <div className="previsualizacion"><pre>{JSON.stringify(previa, null, 2)}</pre><button className="primario" onClick={aplicarHistorico}>Aplicar histórico conservando anteriores</button></div>}</section>}
     {nuevo === "tema" && <FormularioVentana titulo="Nuevo tema" boton="Crear tema" cerrar={() => setNuevo(null)} enviar={crearTema}><label>Nombre<input name="nombre" required /></label><label>Horas<input name="horas" type="number" min="0.5" step="0.5" required /></label><label>Periodicidad en meses — la define HyS<input name="periodicidad" type="number" min="1" /></label></FormularioVentana>}
     {nuevo === "dictado" && <FormularioVentana titulo="Nuevo dictado" boton="Crear dictado" cerrar={() => setNuevo(null)} enviar={crearDictado}><label>Tema<select name="tema_id" required>{temas.map(t => <option value={t.id} key={t.id}>{t.nombre}</option>)}</select></label><label>Fecha<input name="fecha" type="date" defaultValue={hoyLocal()} required /></label><label>Turno desde<input name="hora_desde" type="time" defaultValue="08:00" required /></label><label>Turno hasta<input name="hora_hasta" type="time" defaultValue="09:00" required /></label><label>Instructor<input name="instructor" required /></label><label>Duración<input name="duracion" type="number" min="0.5" step="0.5" required /></label><label>Convocatoria<select name="convocatoria_tipo"><option value="">Sin convocatoria</option><option value="SECTOR">Sector</option><option value="PUESTO">Puesto</option><option value="LISTA">Lista</option></select></label><label>Detalle<input name="detalle" /></label><label>Legajos convocados, separados por coma<input name="convocados" /></label><p className="ayuda">Al crear el dictado se manda la invitación por correo a cada convocado que tenga correo cargado en su legajo.</p></FormularioVentana>}
-    {dictadoId && <Ventana tamano="amplia" titulo={dictadoAbierto ? `${dictadoAbierto.tema} · ${dictadoAbierto.fecha}${dictadoAbierto.horario ? ` · ${dictadoAbierto.horario}` : ""}` : "Dictado"} cerrar={cerrarDictado}>{errorVentana && <ErrorVisible mensaje={errorVentana} />}<Pestanas chica activa={vistaDictado} cambiar={v => { setVistaDictado(v); if (v === "invitacion") cargarInvitacion(dictadoId); }} opciones={[["asistencia", "Toma de asistencia"], ["invitacion", "Invitación por correo"]] as const} />
+    {dictadoId && <Ventana tamano="amplia" titulo={dictadoAbierto ? `${dictadoAbierto.tema} · ${dictadoAbierto.fecha}${dictadoAbierto.horario ? ` · ${dictadoAbierto.horario}` : ""}` : "Dictado"} cerrar={cerrarDictado}>{errorVentana && <ErrorVisible mensaje={errorVentana} />}<Pestanas chica activa={vistaDictado} cambiar={v => { setVistaDictado(v); if (v === "invitacion") cargarInvitacion(dictadoId); }} opciones={[["asistencia", "Toma de asistencia"], ["qr", "QR de asistencia"], ["invitacion", "Invitación por correo"]] as const} />
       {vistaDictado === "invitacion" && <InvitacionDictado estado={invitacion} reenviando={reenviando} reenviar={reenviar} />}
-      {vistaDictado === "asistencia" && <><form className="form-grid" onSubmit={tomar}><label>Legajo<input name="legajo" required /></label><label>Nombre<input name="nombre" required /></label><label>Firma<select name="firma" value={modoFirma} onChange={e => { setModoFirma(e.target.value as "papel" | "tablet"); setTrazo(""); }}><option value="papel">Pendiente en planilla impresa</option><option value="tablet">Firma en tablet</option></select></label>{modoFirma === "tablet" && <PanelFirma key={lienzoFirma} alCambiar={setTrazo} />}<label><input type="checkbox" name="supervisor" /> Es supervisor</label><button className="primario">Registrar asistencia</button><a className="boton" target="_blank" href={`${process.env.NEXT_PUBLIC_API_URL ?? "/backend"}/capacitaciones/dictados/${dictadoId}/planilla`}>Imprimir planilla</a></form><h3>Planilla firmada en papel</h3><p className="ayuda">Subí la foto o el PDF de la planilla firmada. Queda en la bandeja de revisión y nada se carga hasta que alguien la apruebe.</p>{avisoPlanilla && <div className="aviso-exito" role="status">{avisoPlanilla}</div>}<label className="carga">Planilla escaneada<input aria-label="Planilla escaneada" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" onChange={e => cargarPlanilla(e.currentTarget)} /></label>{asistenciasDe !== dictadoId ? <Vacio>Cargando asistencias…</Vacio> : asistencias.length ? <Tabla etiqueta="Asistencias" filas={asistencias} columnas={[{ clave: "participante", titulo: "Persona", valor: f => `${f.participante.legajo} · ${f.participante.nombre_completo}` }, { clave: "presente", titulo: "Estado", valor: f => f.anulada ? `Anulada: ${f.anulacion?.motivo}` : f.presente ? "Presente" : "Ausente" }, { clave: "accion", titulo: "Auditoría", valor: f => f.anulada ? `${f.anulacion?.anulada_por} · ${f.anulacion?.anulada_en}` : <button onClick={() => { setErrorVentana(""); setAnulando(f as Asistencia); }}>Anular con motivo</button> }]} /> : <Vacio>Sin asistencias.</Vacio>}</>}</Ventana>}
+      {vistaDictado === "qr" && <QrDelDictado dictadoId={dictadoId} informar={informarVentana} alRegistrar={() => api<Asistencia[]>(`capacitaciones/dictados/${dictadoId}/asistencias`).then(setAsistencias).catch(informarVentana)} />}
+      {vistaDictado === "asistencia" && <><form className="form-grid" onSubmit={tomar}><label>Legajo<input name="legajo" required /></label><label>Nombre<input name="nombre" required /></label><label>Firma<select name="firma" value={modoFirma} onChange={e => { setModoFirma(e.target.value as "papel" | "tablet"); setTrazo(""); }}><option value="papel">Pendiente en planilla impresa</option><option value="tablet">Firma en tablet</option></select></label>{modoFirma === "tablet" && <PanelFirma key={lienzoFirma} alCambiar={setTrazo} />}<label><input type="checkbox" name="supervisor" /> Es supervisor</label><button className="primario">Registrar asistencia</button><a className="boton" target="_blank" href={`${process.env.NEXT_PUBLIC_API_URL ?? "/backend"}/capacitaciones/dictados/${dictadoId}/planilla?formato=html`}>Imprimir planilla (con QR)</a></form><h3>Planilla firmada en papel</h3><p className="ayuda">Subí la foto o el PDF de la planilla firmada. Queda en la bandeja de revisión y nada se carga hasta que alguien la apruebe.</p>{avisoPlanilla && <div className="aviso-exito" role="status">{avisoPlanilla}</div>}<label className="carga">Planilla escaneada<input aria-label="Planilla escaneada" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" onChange={e => cargarPlanilla(e.currentTarget)} /></label>{asistenciasDe !== dictadoId ? <Vacio>Cargando asistencias…</Vacio> : asistencias.length ? <Tabla etiqueta="Asistencias" filas={asistencias} columnas={[{ clave: "participante", titulo: "Persona", valor: f => `${f.participante.legajo} · ${f.participante.nombre_completo}` }, { clave: "presente", titulo: "Estado", valor: f => f.anulada ? `Anulada: ${f.anulacion?.motivo}` : f.presente ? "Presente" : "Ausente" }, { clave: "estado_firma", titulo: "Cómo se registró", valor: f => comoSeRegistro(f as Asistencia) }, { clave: "accion", titulo: "Auditoría", valor: f => f.anulada ? `${f.anulacion?.anulada_por} · ${f.anulacion?.anulada_en}` : <button onClick={() => { setErrorVentana(""); setAnulando(f as Asistencia); }}>Anular con motivo</button> }]} /> : <Vacio>Sin asistencias.</Vacio>}</>}</Ventana>}
     {anulando && <Ventana tamano="chica" titulo="Anular asistencia" cerrar={() => setAnulando(null)}><form className="formulario-ventana" onSubmit={anular}><p><strong>{anulando.participante.legajo} · {anulando.participante.nombre_completo}</strong>. La anulación queda auditada con tu usuario.</p>{errorVentana && <ErrorVisible mensaje={errorVentana} />}<label>Motivo obligatorio de la anulación<input name="motivo" required autoFocus /></label><div className="acciones"><button type="button" onClick={() => setAnulando(null)}>Cancelar</button><button className="peligro">Anular asistencia</button></div></form></Ventana>}
   </>;
 }
@@ -140,5 +150,36 @@ function BandejaPlanillas({ informar, recarga, alAprobar }: { informar: (x: unkn
             : <form className="formulario-ventana" onSubmit={descartar}><label>Motivo del descarte<input name="motivo" required autoFocus /></label><div className="acciones"><button type="button" onClick={() => setDescartando(false)}>Cancelar</button><button className="peligro">Descartar</button></div></form>}</>}
       </div>{archivo ? <iframe className="visor visor-original" title="Planilla escaneada" src={archivo} /> : <Vacio>Cargando imagen…</Vacio>}</div>
     </Ventana>}
+  </section>;
+}
+
+/** El QR del dictado para proyectar en la sala o imprimir en la planilla. Muestra cuántos se
+ * anotaron con el celular, sin nombres (la pantalla está a la vista de todos). */
+function QrDelDictado({ dictadoId, informar, alRegistrar }: { dictadoId: string; informar: (x: unknown) => void; alRegistrar: () => void }) {
+  const [qr, setQr] = useState<QrDictado | null>(null); const [proyectando, setProyectando] = useState(false);
+  const previos = useRef<number | null>(null); const avisar = useRef(alRegistrar);
+  useEffect(() => { avisar.current = alRegistrar; }, [alRegistrar]);
+  useEffect(() => {
+    let vigente = true;
+    const leer = () => api<QrDictado>(`capacitaciones/dictados/${dictadoId}/qr`).then(d => {
+      if (!vigente) return; setQr(d);
+      if (previos.current !== null && d.registrados_qr !== previos.current) avisar.current();
+      previos.current = d.registrados_qr;
+    }).catch(x => { if (vigente) informar(x); });
+    leer(); const reloj = window.setInterval(leer, 15000);
+    return () => { vigente = false; window.clearInterval(reloj); };
+  }, [dictadoId]);
+  if (!qr) return <Vacio>Cargando QR…</Vacio>;
+  const dibujo = <div className="qr-dibujo" dangerouslySetInnerHTML={{ __html: qr.svg }} />;
+  return <section>
+    <div className="qr-dictado">{dibujo}<div>
+      <p className="ayuda">Cada persona escanea el código con su celular, escribe su legajo y su DNI y queda registrada. Se puede registrar de {qr.abre} a {qr.cierra} (los minutos de margen se eligen en Parámetros). Quien no tenga celular firma la planilla en papel.</p>
+      <div className="metricas"><article><span>Estado</span><strong>{ESTADOS_QR[qr.estado]}</strong><small>De {qr.abre} a {qr.cierra}</small></article><article><span>Registrados con el QR</span><strong>{qr.registrados_qr}</strong><small>Se actualiza solo</small></article></div>
+      <div className="acciones"><button className="primario" onClick={() => setProyectando(true)}>Mostrar en pantalla completa</button><a className="boton" target="_blank" href={`${process.env.NEXT_PUBLIC_API_URL ?? "/backend"}/capacitaciones/dictados/${dictadoId}/planilla?formato=html`}>Imprimir planilla con QR</a></div>
+    </div></div>
+    {proyectando && <Ventana tamano="completa" titulo={`${qr.tema} · Asistencia`} cerrar={() => setProyectando(false)}><div className="qr-proyeccion">
+      <h3>Escaneá con tu celular para registrar tu asistencia</h3>{dibujo}
+      <p>Se puede registrar de {qr.abre} a {qr.cierra} · Registrados: {qr.registrados_qr}</p>
+    </div></Ventana>}
   </section>;
 }

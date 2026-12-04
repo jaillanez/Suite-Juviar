@@ -204,7 +204,7 @@ function Pendiente({ seccion }: { seccion: Seccion }) { return <><Encabezado tit
 
 function Contenido({ seccion, sesion, guardar, actualizar }: { seccion: Seccion; sesion: SesionGestion; guardar: (empresa: Empresa, perfil: Perfil) => void; actualizar: (yo: Yo) => void }) {
   if (seccion === "usuarios") return <Usuarios />;
-  if (seccion === "parametros") return <><Encabezado titulo="Parámetros" descripcion="Casillas de Gmail de RRHH de las que el sistema trae los CV cada noche, impresora de etiquetas, remitos y avisos de mantenimiento, mosto y controles de ARCA." /><ParametrosGestion /></>;
+  if (seccion === "parametros") return <><Encabezado titulo="Parámetros" descripcion="Casillas de Gmail de RRHH de las que el sistema trae los CV cada noche, vencimiento de la DDJJ de domicilio y QR de capacitaciones, impresora de etiquetas, remitos y avisos de mantenimiento, mosto y controles de ARCA." /><ParametrosGestion /></>;
   if (seccion === "activos") return <><Encabezado titulo="Equipos y activos" descripcion="Bombas, maquinarias y demás bienes de planta: ubicación, traslados, reparaciones externas, remitos de salida, mantenimiento preventivo y etiquetas con código de barras." /><ActivosGestion perfil={sesion.perfil} /></>;
   if (seccion === "cosecha") return <TurnosCosecha />;
   if (seccion === "whatsapp-rrhh") return <><Encabezado titulo="WhatsApp del personal" descripcion="Certificados médicos y pedidos de EPP que manda el personal por WhatsApp, pendientes de revisión, y recorridos del micro para el aviso de llegada." /><RrhhWhatsappGestion /></>;

@@ -23,6 +23,7 @@ dependencies = [
     "pypdfium2>=4.30,<6",  # páginas de PDF escaneados como imagen para la IA
     "pillow>=11",  # ya venía con reportlab; ahora se usa directo para preparar la foto del QR
     "zxing-cpp>=2.3,<4",  # QR de la factura en el servidor cuando el celular no lo lee (borroso)
+    "segno>=1.6,<2",  # QR de asistencia de cada dictado de capacitación (SVG, sin archivos)
 ]
 
 [project.optional-dependencies]
