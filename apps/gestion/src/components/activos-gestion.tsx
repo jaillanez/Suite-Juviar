@@ -7,7 +7,7 @@ import { hoyLocal } from "@/lib/fechas";
 import { Confirmacion, ErrorVisible, FormularioVentana as Formulario, Pestanas, Tabla, Vacio, Ventana } from "./compartidos";
 import { LectorCamara } from "./lector-camara";
 import { archivoParaEnviar, CamposArchivo, RemitosGestion } from "./remitos-gestion";
-import { dia, EditorRepuestos, PlanDelEquipo, PreventivoGestion, repuestosParaEnviar, type Repuesto, type RepuestoEditable } from "./preventivo-gestion";
+import { dia, EditorRepuestos, MEDIDORES, PlanDelEquipo, PreventivoGestion, repuestosParaEnviar, type Medidor, type Repuesto, type RepuestoEditable } from "./preventivo-gestion";
 
 type Tipo = { id: string; nombre: string; prefijo: string };
 type Sector = { id: string; nombre: string; bodega: string; bodega_nombre: string };
@@ -19,8 +19,10 @@ type Equipo = Record<string, unknown> & {
   baja_motivo: string; baja_en: string | null; baja_por: string;
   fecha_instalacion: string | null; proveedor: string; garantia_hasta: string | null; valor: number | null;
   datos_tecnicos: string; importancia: "" | "alta" | "media" | "baja"; usa_horometro: boolean; horas_actuales: number | null;
+  medidor?: Medidor;
 };
-type Lectura = { horas: number; fecha: string; actor: string; origen: string };
+type Lectura = { horas: number; fecha: string; actor: string; origen: string; medidor?: Medidor };
+const ORIGEN_LECTURA: Record<string, string> = { mantenimiento: "Un mantenimiento", ficha: "La ficha", celular: "El celular", whatsapp: "WhatsApp" };
 type Movimiento = { tipo: string; fecha: string; actor: string; desde_sector: string; hacia_sector: string; detalle: string };
 type Adjunto = { id: string; clase: "presupuesto" | "factura"; tipo: string; nombre: string; monto: number | null; numero: string; origen: string; cargado_por: string; cargado_en: string };
 type Reparacion = { id: string; ott: string; taller: string; motivo: string; salida_en: string; regreso_en: string | null; costo: number | null; trabajo_realizado: string; empresa: string | null; repuestos: Repuesto[]; adjuntos: Adjunto[] };
@@ -88,16 +90,19 @@ function GastosDelEquipo({ gastos }: { gastos: Gastos }) {
 /** Datos de la ficha ampliada que salen de un formulario (todos opcionales). */
 function datosFicha(f: FormData) {
   const texto = (n: string) => String(f.get(n) ?? "").trim();
-  const usa = f.get("usa_horometro") === "on"; const horas = texto("horas_actuales"); const valor = texto("valor");
+  const usa = f.get("usa_horometro") === "on"; const horas = texto("horas_actuales"); const valor = texto("valor"); const medidor = texto("medidor");
   return {
     fecha_instalacion: texto("fecha_instalacion") || null, garantia_hasta: texto("garantia_hasta") || null, proveedor: texto("proveedor"),
     valor: valor ? Number(valor) : null, datos_tecnicos: texto("datos_tecnicos"), importancia: texto("importancia"), usa_horometro: usa,
+    ...(usa && medidor ? { medidor } : {}),
     ...(usa && horas ? { horas_actuales: Number(horas) } : {}),
   };
 }
 
 function CamposFicha({ equipo, fechaPorDefecto }: { equipo?: Equipo; fechaPorDefecto?: string }) {
   const [usa, setUsa] = useState(equipo?.usa_horometro ?? false);
+  const [medidor, setMedidor] = useState<Medidor>(equipo?.medidor ?? "horas");
+  const mismo = medidor === (equipo?.medidor ?? "horas");
   return <>
     <div className="campos-en-linea">
       <label>Fecha de compra o instalación<input name="fecha_instalacion" type="date" max={hoyLocal()} defaultValue={equipo?.fecha_instalacion ?? fechaPorDefecto ?? ""} /></label>
@@ -108,8 +113,14 @@ function CamposFicha({ equipo, fechaPorDefecto }: { equipo?: Equipo; fechaPorDef
       <label>Valor ($)<input name="valor" type="number" min={0} step="0.01" defaultValue={equipo?.valor ?? ""} /></label>
     </div>
     <label>Importancia<select name="importancia" defaultValue={equipo?.importancia ?? ""}><option value="">Sin cargar</option>{Object.entries(IMPORTANCIAS).map(([id, n]) => <option key={id} value={id}>{n}</option>)}</select></label>
-    <label className="tilde"><input type="checkbox" name="usa_horometro" checked={usa} onChange={e => setUsa(e.target.checked)} /> Tiene horómetro (cuenta las horas de uso)</label>
-    {usa && <label>Horas que marca ahora{equipo?.horas_actuales != null ? ` (última: ${numeroHoras(equipo.horas_actuales)})` : ""}<input name="horas_actuales" type="number" min={0} step="0.1" defaultValue={equipo?.horas_actuales ?? ""} /></label>}
+    <label className="tilde"><input type="checkbox" name="usa_horometro" checked={usa} onChange={e => setUsa(e.target.checked)} /> Tiene contador de uso (horómetro, contador de ciclos o cuentakilómetros)</label>
+    {usa && <div className="campos-en-linea">
+      <label>Qué cuenta<select name="medidor" value={medidor} onChange={e => setMedidor(e.target.value as Medidor)}>
+        <option value="horas">Horas de uso (horómetro)</option><option value="ciclos">Ciclos (contador de ciclos)</option><option value="km">Kilómetros (cuentakilómetros)</option>
+      </select></label>
+      <label>Lo que marca ahora ({MEDIDORES[medidor].unidad}){mismo && equipo?.horas_actuales != null ? ` (última: ${numeroHoras(equipo.horas_actuales)})` : ""}<input key={medidor} name="horas_actuales" type="number" min={0} step="any" defaultValue={mismo ? equipo?.horas_actuales ?? "" : ""} /></label>
+    </div>}
+    {usa && equipo?.usa_horometro && !mismo && <p className="ayuda">Al cambiar lo que cuenta, la lectura anterior deja de usarse para calcular los vencimientos.</p>}
     <label>Datos técnicos<textarea name="datos_tecnicos" maxLength={2000} rows={3} defaultValue={equipo?.datos_tecnicos} placeholder="Potencia, caudal, tensión, medidas de sellos y rodamientos…" /></label>
   </>;
 }
@@ -147,6 +158,7 @@ function VentanaEquipo({ codigo, sectores, perfil, cerrar, cambio, vistaInicial 
 
   async function hecho(texto: string) { setAccion(null); setAviso(texto); await cargar(); cambio(); }
   const enviar = (sufijo: string, cuerpo: unknown, metodo = "POST") => api(`${ruta}${sufijo}`, { method: metodo, body: JSON.stringify(cuerpo) });
+  const medidorFicha = MEDIDORES[ficha?.medidor ?? "horas"];
 
   return <Ventana titulo={ficha ? `${ficha.codigo} · ${ficha.descripcion}` : codigo} tamano="amplia" cerrar={cerrar}>
     {error && <ErrorVisible mensaje={error} />}
@@ -186,14 +198,14 @@ function VentanaEquipo({ codigo, sectores, perfil, cerrar, cambio, vistaInicial 
         <div><dt>Garantía</dt><dd>{ficha.garantia_hasta ? `${ficha.garantia_hasta < hoyLocal() ? "Venció el" : "Hasta el"} ${dia(ficha.garantia_hasta)}` : "—"}</dd></div>
         <div><dt>Valor</dt><dd>{ficha.valor != null ? pesos(ficha.valor) : "—"}</dd></div>
         <div><dt>Importancia</dt><dd>{ficha.importancia ? IMPORTANCIAS[ficha.importancia] : "—"}</dd></div>
-        <div><dt>Horómetro</dt><dd>{ficha.usa_horometro ? <>{ficha.horas_actuales != null ? `${numeroHoras(ficha.horas_actuales)} h` : "Sin horas cargadas"}{ficha.estado !== "DE_BAJA" && <> · <button className="boton-chico" onClick={() => { setAviso(""); setAccion("horas"); }}>Cargar horas</button></>}</> : "No tiene"}</dd></div>
+        <div><dt>Contador de uso</dt><dd>{ficha.usa_horometro ? <>{medidorFicha.nombre}: {ficha.horas_actuales != null ? `${numeroHoras(ficha.horas_actuales)} ${medidorFicha.unidad}` : "sin lectura cargada"}{ficha.estado !== "DE_BAJA" && <> · <button className="boton-chico" onClick={() => { setAviso(""); setAccion("horas"); }}>Cargar lectura</button></>}</> : "No tiene"}</dd></div>
         {ficha.estado === "DE_BAJA" && <div><dt>Baja</dt><dd>{ficha.baja_motivo} · {ficha.baja_por} · {fecha(ficha.baja_en)}</dd></div>}
         {ficha.datos_tecnicos && <div className="ficha-ancha"><dt>Datos técnicos</dt><dd className="texto-libre">{ficha.datos_tecnicos}</dd></div>}
       </dl>}
-      {vista === "datos" && ficha.usa_horometro && ficha.lecturas_horometro.length > 0 && <><h3>Lecturas del horómetro</h3><Tabla etiqueta="Lecturas del horómetro" filas={ficha.lecturas_horometro.map(l => ({ ...l }))} columnas={[
+      {vista === "datos" && ficha.usa_horometro && ficha.lecturas_horometro.length > 0 && <><h3>Lecturas del contador</h3><Tabla etiqueta="Lecturas del contador" filas={ficha.lecturas_horometro.map(l => ({ ...l }))} columnas={[
         { clave: "fecha", titulo: "Fecha", valor: l => fecha(l.fecha) },
-        { clave: "horas", titulo: "Horas", valor: l => numeroHoras(l.horas) },
-        { clave: "origen", titulo: "Cargada en", valor: l => l.origen === "mantenimiento" ? "Un mantenimiento" : "La ficha" },
+        { clave: "horas", titulo: "Marcaba", valor: l => `${numeroHoras(l.horas)} ${MEDIDORES[l.medidor ?? "horas"].unidad}` },
+        { clave: "origen", titulo: "Cargada en", valor: l => ORIGEN_LECTURA[l.origen] ?? l.origen },
         { clave: "actor", titulo: "Usuario" },
       ]} /></>}
       {vista === "gastos" && (gastos ? <GastosDelEquipo gastos={gastos} /> : <p className="ayuda">Cargando…</p>)}
@@ -248,9 +260,9 @@ function VentanaEquipo({ codigo, sectores, perfil, cerrar, cambio, vistaInicial 
         <label>Qué es<select name="clase" required defaultValue={adjuntando.regreso_en ? "factura" : "presupuesto"}><option value="presupuesto">Presupuesto del proveedor</option><option value="factura">Factura o remito valorizado</option></select></label>
         <CamposArchivo leyenda="Archivo" requerido ayuda="Una foto (JPG, PNG o WEBP) o un PDF de hasta 10 MB." />
       </Formulario>}
-      {accion === "horas" && <Formulario titulo="Cargar horas del horómetro" boton="Guardar" cerrar={() => setAccion(null)} enviar={async f => { await enviar("/horometro", { horas: Number(f.get("horas")) }); await hecho("Horas cargadas."); }}>
-        <p className="ayuda">Queda anotado con la fecha y quién lo cargó.{ficha.horas_actuales != null ? ` La última lectura fue ${numeroHoras(ficha.horas_actuales)} h.` : ""}</p>
-        <label>Horas que marca ahora<input name="horas" type="number" min={0} step="0.1" required autoFocus /></label>
+      {accion === "horas" && <Formulario titulo={`Cargar lectura del ${medidorFicha.nombre}`} boton="Guardar" cerrar={() => setAccion(null)} enviar={async f => { await enviar("/horometro", { horas: Number(f.get("horas")) }); await hecho("Lectura cargada."); }}>
+        <p className="ayuda">Queda anotado con la fecha y quién lo cargó.{ficha.horas_actuales != null ? ` La última lectura fue ${numeroHoras(ficha.horas_actuales)} ${medidorFicha.unidad}.` : ""}</p>
+        <label>Lo que marca ahora ({medidorFicha.unidad})<input name="horas" type="number" min={0} step="any" required autoFocus /></label>
       </Formulario>}
       {accion === "editar" && <Formulario titulo="Editar datos" boton="Guardar" tamano="ancha" cerrar={() => setAccion(null)} enviar={async f => { await enviar("", { descripcion: f.get("descripcion"), marca: f.get("marca"), modelo: f.get("modelo"), numero_serie: f.get("numero_serie"), ...datosFicha(f) }, "PUT"); await hecho("Datos guardados."); }}>
         <label>Descripción<input name="descripcion" required maxLength={120} defaultValue={ficha.descripcion} /></label>

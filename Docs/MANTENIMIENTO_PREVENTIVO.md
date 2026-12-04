@@ -50,10 +50,10 @@ Para cada equipo que no está dado de baja y cada tarea que le corresponde:
 - si nunca se hizo: se cuenta desde la fecha de compra o instalación y, si no está, desde
   el alta en el sistema. Para las tareas por horas, desde la primera lectura del horómetro.
 
-Estados: **vencida**, **vence este mes**, **al día**. Las tareas por horas calculan la fecha
-aproximada según cuántas horas por día se viene usando el equipo (con dos lecturas o más);
-sin eso, avisan cuando falta menos del 10 % de las horas. Un equipo con horómetro sin horas
-cargadas figura como «Faltan las horas».
+Estados: **vencida**, **vence este mes**, **al día**. Las tareas por uso calculan la fecha
+aproximada según cuánto por día se viene usando el equipo (con dos lecturas o más) y avisan al
+llegar al porcentaje del ciclo de Parámetros (90 %, ver Fase 2). Un equipo con contador sin
+lectura cargada figura como «Falta la lectura».
 
 Preventivo → Vencimientos muestra lo vencido y lo próximo, con filtros por bodega, sector y
 tipo. Tocando una fila se abre el equipo; en su ficha está el plan y el historial.
@@ -111,3 +111,36 @@ En el mismo lugar se elige el porcentaje del valor del equipo a partir del cual 
 se cambia; se puede apagar). La ficha muestra el aviso arriba y la lista **Equipos y activos → Reparar
 o reemplazar → Equipos para evaluar reemplazo** junta a todos. Sin valor cargado no se compara: se
 pide «cargá el valor del equipo para comparar».
+
+## Checklist en el celular, contadores de ciclos y km, y aviso por uso (Fase 2)
+
+**Checklist en el celular.** Al leer el QR de la etiqueta con el celular (pantalla «Leer QR de un
+equipo»), además de la ficha aparece «Mantenimiento para hacer»: las tareas vencidas, las que vencen
+este mes y las que esperan la lectura del contador. Se toca una y se marca cada paso como **Bien**,
+**Con problema** (con nota obligatoria) o **No se hizo**, con fotos por paso o del trabajo entero (se
+sacan con la cámara; hasta 12 por trabajo), los minutos, la lectura del contador, los repuestos (costo
+opcional) y quién lo hizo (el usuario del celular, se puede cambiar). «Guardar» registra lo mismo que el
+formulario de Gestión. También están «Otro trabajo (fuera del plan)» y «Cargar lectura del …».
+
+Las fotos quedan con el trabajo (también la que llega por WhatsApp) y se ven en el historial de
+mantenimientos (columna «Fotos»). Al borrar el registro se borran sus fotos.
+
+**Contador de uso.** En «Editar datos», «Tiene contador de uso» y qué cuenta: **horas** (horómetro),
+**ciclos** (contador de ciclos) o **km** (cuentakilómetros). Los equipos cargados antes siguen con
+horas. Las tareas del plan pueden ir **cada tantas horas, ciclos o km** (hasta 1.000.000.000; por
+ejemplo «cada 1.000.000 ciclos»); sólo se piden en los equipos con ese contador. Si se cambia lo que
+cuenta un equipo, la lectura anterior deja de usarse para calcular. La lectura se carga en la ficha, en
+el celular o por WhatsApp.
+
+**Aviso al X % del ciclo.** En Parámetros → Mantenimiento preventivo → «Contadores y aviso por uso» se
+elige a qué porcentaje del ciclo se avisa (90 % si no se cambia, de 50 % a 99 %). Reemplaza al 10 %
+fijo de antes. La tarea pasa a «vence este mes» y el resumen mensual, el aviso semanal y el WhatsApp de
+los lunes dicen la tarea, el equipo y que se prepare el kit de repuestos (por ahora sólo el texto; el
+pañol con stock es una fase posterior).
+
+**Recordatorio de lecturas.** En la misma pestaña: pedir la lectura de los equipos con contador cada
+tantos días (7 si no se cambia; se puede apagar). Los equipos en planta sin lectura en esos días salen
+en el aviso semanal, el resumen mensual y el WhatsApp de los lunes.
+
+No hace falta migración: todo queda en la base local del módulo (SQLite); los datos nuevos se agregan
+al final y lo guardado antes sigue cargando.

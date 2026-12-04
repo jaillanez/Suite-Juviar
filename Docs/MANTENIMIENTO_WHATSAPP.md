@@ -30,7 +30,11 @@ salida a taller.
 3. Si falta algo, el bot pregunta:
    - **¿Qué equipo?** Con botones si hay varios parecidos («la bomba»), o pidiendo el código.
    - **¿Qué tarea?** Las tareas del plan de ese tipo de equipo y «Otro trabajo».
-   - **¿Cuánto marca el horómetro?** Sólo en tareas que van por horas de uso.
+   - **¿Cuánto marca el horómetro?** (o el contador de ciclos, o el cuentakilómetros) Sólo en
+     tareas que van por uso.
+   - **Sólo la lectura**: «PRE-0001 contador 1.250.000», «BOM-1 horómetro 1250» o «AUT-2 45.300 km»
+     sin contar un trabajo se anota como lectura del contador del equipo (con «Confirmar»), sin
+     registrar un mantenimiento.
 4. **Salida a taller**: «Bomba 3 sale a taller Pérez para cambio de sello» (con la foto, si
    quiere). El bot contesta, por ejemplo: «Salida a taller: BOM-0003 · Bomba de remontaje · sale
    de Chimbas (Fermentación) → Taller Pérez · motivo: cambio de sello. ¿Confirmás?», con
@@ -81,10 +85,10 @@ En Parámetros se ve si la IA y la transcripción están configuradas.
 ## Cuidado de los datos
 
 - El audio se baja de WhatsApp, se pasa a texto y se borra: en la DMZ se borra apenas Gestión lo
-  toma y en Gestión nunca se guarda. Queda sólo el texto. Lo mismo con la foto de la etiqueta:
-  se usa para leer el código en el servidor (no sale de la empresa) y se descarta. La foto de una
-  **salida a taller** se guarda mientras se conversa y, al confirmar, pasa al remito (o al
-  mensaje de la bandeja); si se cancela, se descarta.
+  toma y en Gestión nunca se guarda. Queda sólo el texto. La foto se usa para leer el código en el
+  servidor (no sale de la empresa) y se guarda mientras se conversa: si es un **trabajo hecho**, al
+  confirmar queda con el trabajo (se ve en el historial, columna «Fotos»); si es una **salida a
+  taller**, pasa al remito (o al mensaje de la bandeja); si se cancela, se descarta.
 - A la IA (DeepSeek) va el texto del mensaje y la lista de equipos y tareas del plan; nada de
   datos personales. Al servicio de transcripción va sólo el audio.
 - Cada envío a un servicio externo queda anotado (`ENVIO_MENSAJE_MANTENIMIENTO_A_IA_EXTERNA_DEEPSEEK`,

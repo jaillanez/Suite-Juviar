@@ -39,7 +39,8 @@ Respondé solamente JSON válido con estas claves:
   del paso del plan: [{"paso": ..., "resultado": "problema" | "no_hecho", "nota": qué pasó}].
 - repuestos: lo que cambió: [{"descripcion": ..., "cantidad": número, "costo": número en pesos o null}].
 - minutos: cuánto tardó, en minutos (número) o null.
-- horas: lo que marca el horómetro (número) si lo dice, o null. No confundir con lo que tardó.
+- horas: lo que marca el contador de uso del equipo (horómetro, contador de ciclos o
+  cuentakilómetros), como número, si lo dice; o null. No confundir con lo que tardó.
 - observaciones: otra cosa importante que dijo, corta, o null.
 - destino: sólo si es una salida, el taller o lugar al que va (por ejemplo "Taller Pérez"), o null.
 - motivo: sólo si es una salida, para qué va (por ejemplo "cambio de sello"), o null.

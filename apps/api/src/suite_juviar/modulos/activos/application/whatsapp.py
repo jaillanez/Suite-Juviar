@@ -32,12 +32,18 @@ from datetime import UTC, date, datetime, timedelta
 from threading import RLock
 from typing import Any, Protocol
 
-from ..domain.modelos import BODEGAS, Activo, EstadoActivo, RepuestoCambiado, normalizar_codigo
+from ..domain.modelos import (
+    BODEGAS,
+    Activo,
+    EstadoActivo,
+    RepuestoCambiado,
+    normalizar_codigo,
+    tipo_de_foto,
+)
 from ..domain.preventivo import (
     RESULTADOS_PASO,
     EnvioAviso,
     EstadoVencimiento,
-    Frecuencia,
     PasoResultado,
 )
 from ..domain.puertos import PuertaTrabajos, RepositorioTrabajos, TrabajoEntrante
@@ -52,6 +58,7 @@ CONFIRMAR, CORREGIR, CANCELAR = "Confirmar", "Corregir", "Cancelar"
 ES_TRABAJO, ES_FALLA, ES_SALIDA = "Es un trabajo hecho", "Es una falla", "Es una salida a taller"
 SIN_CODIGO = "No tiene código"
 OTRO_TRABAJO = "Otro trabajo"
+SOLO_LECTURA = "Sólo la lectura"  # mandó lo que marca el contador, sin un trabajo hecho
 MAXIMO_OPCIONES = 10  # lo que entra en una lista de WhatsApp
 MAXIMO_EQUIPOS_IA = 400  # equipos que se le pasan a la IA para que elija
 
@@ -69,7 +76,13 @@ _TODO_BIEN = re.compile(r"\b(todo (bien|ok|en orden|correcto)|sin novedad(es)?|s
 _MINUTOS = re.compile(r"\b(\d{1,4})\s*(?:min|mins|minutos)\b", re.IGNORECASE)
 _HORAS_TRABAJO = re.compile(r"\b(\d{1,2}(?:[.,]\d)?)\s*(?:h|hs|hora|horas)\b(?!\s*(?:de\s+)?(?:uso|hor[oó]metro))",
                             re.IGNORECASE)
-_HOROMETRO = re.compile(r"hor[oó]metro\D{0,20}?(\d{1,3}(?:[.\s]\d{3})*(?:,\d+)?|\d+(?:[.,]\d+)?)", re.IGNORECASE)
+# Lo que marca el contador de uso: «horómetro 1.250», «contador 1.250.000», «45000 km», «1200000 ciclos».
+# Primero el número con puntos de miles; si no, el número entero (antes «1250» se leía como 125).
+_NUMERO_LECTURA = r"(\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?)"
+_HOROMETRO = re.compile(
+    r"(?:hor[oó]metro|contador(?:\s+de\s+ciclos)?|cuentakil[oó]metros|kilometraje|od[oó]metro)\D{0,20}?"
+    + _NUMERO_LECTURA + r"|" + _NUMERO_LECTURA + r"\s*(?:ciclos|km|kil[oó]metros)\b", re.IGNORECASE)
+LECTURA_MAXIMA = 1e10 - 1
 _FALLA = re.compile(r"\b(falla|rot[oa]|romp\w*|no anda|no funciona|no arranca|pierde|se par[oó]|se trab[oó]|"
                     r"aver[ií]a\w*|quemad[oa])\b", re.IGNORECASE)
 _HECHO = re.compile(r"\b(hice|hicimos|revis[eé]|cambi[eé]|cambiamos|engras\w*|lubric\w*|limpi[eé]|ajust[eé]|"
@@ -152,7 +165,7 @@ def limpiar_interpretacion(cruda: dict[str, Any] | None) -> dict[str, Any]:
         "pasos": pasos,
         "repuestos": repuestos,
         "minutos": int(minutos) if minutos else None,
-        "horas": _numero(cruda.get("horas"), 0, 1e7 - 1),
+        "horas": _numero(cruda.get("horas"), 0, LECTURA_MAXIMA),
         "observaciones": _texto(cruda.get("observaciones"), 1000),
         "destino": _texto(cruda.get("destino"), 120),
         "motivo": _texto(cruda.get("motivo"), 300),
@@ -175,7 +188,7 @@ def interpretar_local(texto: str, catalogo: dict[str, Any]) -> dict[str, Any]:
         minutos = round(float(hallado.group(1).replace(",", ".")) * 60)
     horas = None
     if hallado := _HOROMETRO.search(texto):
-        horas = _numero(hallado.group(1), 0, 1e7 - 1)
+        horas = _numero(hallado.group(1) or hallado.group(2), 0, LECTURA_MAXIMA)
     falla = bool(_FALLA.search(texto)) and not _HECHO.search(texto) and not _TODO_BIEN.search(texto)
     codigos = codigos_en_texto(texto)
     return limpiar_interpretacion({
@@ -377,8 +390,8 @@ class TrabajosPorWhatsapp:
 
     @staticmethod
     def _guardar_foto(conversacion: dict[str, Any], entrante: TrabajoEntrante) -> None:
-        """La foto queda sólo mientras se conversa: si es una salida a taller va al remito; si no,
-        se descarta (ver _soltar_foto)."""
+        """La foto queda sólo mientras se conversa: si es una salida a taller va al remito; si es un
+        trabajo hecho, queda guardada con el trabajo; si se cancela, se descarta (ver _soltar_foto)."""
         if entrante.tipo == "foto" and entrante.archivo:
             conversacion["foto"], conversacion["foto_tipo"] = entrante.archivo, entrante.archivo_tipo
 
@@ -489,7 +502,7 @@ class TrabajosPorWhatsapp:
                 return
             self._seguir_salida(conversacion)
             return
-        self._soltar_foto(conversacion)  # la foto de la etiqueta ya se leyó: no se guarda
+        # La foto queda hasta confirmar: se guarda con el trabajo hecho (Fase 2).
         if b.get("intencion") == "falla" and not b.get("intencion_confirmada"):
             self._preguntar(conversacion, "intencion", "Parece un aviso de falla, no un trabajo hecho. ¿Qué es?",
                             {ES_TRABAJO: "registro", ES_FALLA: "falla"})
@@ -509,10 +522,25 @@ class TrabajosPorWhatsapp:
                 return
         tareas = self.preventivo.tareas(activo.tipo_id)
         tarea = next((t for t in tareas if t.id == b.get("tarea_id")), None)
+        con_lectura = b.get("horas") is not None and activo.usa_horometro
+        if con_lectura and (b.get("tarea_elegida") == SOLO_LECTURA or (
+                tarea is None and not b.get("tarea_elegida") and not b.get("otro") and not b.get("minutos")
+                and not b.get("repuestos") and not _HECHO.search(texto))):
+            # Sólo mandó lo que marca el contador: se anota la lectura, sin trabajo hecho.
+            b["solo_lectura"] = True
+            resumen = (f"{activo.descripcion} {activo.codigo} · lectura del {activo.nombre_medidor}: "
+                       f"{_horas_texto(b['horas'])} {activo.unidad}")
+            conversacion["resumen"] = resumen
+            self._preguntar(conversacion, "confirmar", f"Entendimos esto:\n{resumen}\n\n¿Lo guardamos así?",
+                            {CONFIRMAR: CONFIRMAR, CORREGIR: CORREGIR, CANCELAR: CANCELAR})
+            return
+        b.pop("solo_lectura", None)
         otro = b.get("tarea_elegida") == OTRO_TRABAJO or (b.get("otro") and not b.get("tarea_id"))
         if tarea is None and not otro and tareas:
-            opciones = {t.nombre[:100]: t.id for t in tareas[:MAXIMO_OPCIONES - 1]}
+            opciones = {t.nombre[:100]: t.id for t in tareas[:MAXIMO_OPCIONES - (2 if con_lectura else 1)]}
             opciones[OTRO_TRABAJO] = OTRO_TRABAJO
+            if con_lectura:
+                opciones[SOLO_LECTURA] = SOLO_LECTURA
             self._preguntar(conversacion, "tarea", f"¿Qué tarea hiciste en {activo.codigo}?", opciones)
             return
         if tarea is None:
@@ -520,12 +548,15 @@ class TrabajosPorWhatsapp:
             b["otro"] = b.get("otro") or texto[:200] or "Trabajo contado por WhatsApp"
         frecuencia = self.preventivo._frecuencia_de(activo, tarea)[0] if tarea else None
         if b.get("horas") is not None and not activo.usa_horometro:
-            nota = f"Horómetro informado: {_horas_texto(b['horas'])} h (el equipo no tiene horómetro cargado)."
+            nota = (f"Horómetro o contador informado: {_horas_texto(b['horas'])} (el equipo no tiene contador "
+                    "de uso cargado).")
             b["observaciones"] = " ".join(filter(None, [b.get("observaciones"), nota]))[:1000]
             b["horas"] = None
-        if frecuencia is Frecuencia.HORAS and activo.usa_horometro and b.get("horas") is None:
+        if frecuencia is not None and frecuencia.medidor == activo.medidor and activo.usa_horometro \
+                and b.get("horas") is None:
+            cuantos = {"horas": "Cuántas horas", "ciclos": "Cuántos ciclos", "km": "Cuántos km"}[activo.medidor]
             self._preguntar(conversacion, "dato_horas",
-                            f"¿Cuántas horas marca el horómetro de {activo.codigo}? Mandá sólo el número.")
+                            f"¿{cuantos} marca el {activo.nombre_medidor} de {activo.codigo}? Mandá sólo el número.")
             return
         b["pasos_resultado"] = self._pasos(tarea, b) if tarea else []
         resumen = self._resumen(activo, tarea, b)
@@ -569,7 +600,7 @@ class TrabajosPorWhatsapp:
         if b.get("minutos"):
             partes.append(f"{b['minutos']} min")
         if b.get("horas") is not None:
-            partes.append(f"horómetro {_horas_texto(b['horas'])} h")
+            partes.append(f"{activo.nombre_medidor} {_horas_texto(b['horas'])} {activo.unidad}")
         texto = " · ".join(partes)
         if b.get("observaciones"):
             texto += f"\nObservaciones: {b['observaciones']}"
@@ -713,6 +744,8 @@ class TrabajosPorWhatsapp:
         if pregunta == "confirmar" and eleccion == CONFIRMAR:
             if b.get("intencion") == "salida":
                 self._guardar_salida(conversacion)
+            elif b.get("solo_lectura"):
+                self._guardar_lectura(conversacion)
             else:
                 self._guardar(conversacion)
             return
@@ -733,14 +766,14 @@ class TrabajosPorWhatsapp:
         elif pregunta == "equipo" and eleccion:
             b.update(codigo=mapa[eleccion], codigo_elegido=mapa[eleccion])
         elif pregunta == "tarea" and eleccion:
-            if mapa[eleccion] == OTRO_TRABAJO:
-                b.update(tarea_id="", tarea_elegida=OTRO_TRABAJO)
+            if mapa[eleccion] in (OTRO_TRABAJO, SOLO_LECTURA):
+                b.update(tarea_id="", tarea_elegida=mapa[eleccion])
             else:
                 b.update(tarea_id=mapa[eleccion], tarea_elegida=mapa[eleccion], otro="")
         elif pregunta == "dato_equipo" and self._equipo_de_respuesta(texto, codigos, conversacion):
             pass
-        elif pregunta == "dato_horas" and (horas := _numero(texto.lower().replace("horas", "").replace("hs", "")
-                                                            .replace("h", ""), 0, 1e7 - 1)) is not None:
+        elif pregunta == "dato_horas" and (horas := _numero(re.sub(r"horas|hs|h|ciclos|km", "", texto.lower()),
+                                                            0, LECTURA_MAXIMA)) is not None:
             b.update(horas=horas, horas_dato=horas)
         else:
             # Cualquier otra cosa es una corrección: se vuelve a interpretar todo junto.
@@ -790,6 +823,14 @@ class TrabajosPorWhatsapp:
         b = conversacion["borrador"]
         nombre = " ".join(conversacion["nombre"].split()).title()
         fecha = min(fecha_local(conversacion["recibido_en"]), self.preventivo.hoy())
+        fotos = []
+        if conversacion.get("foto"):
+            try:
+                tipo_de_foto(conversacion["foto"])
+                fotos.append((conversacion["foto"], ""))
+            except ValueError:
+                _registro.info("La foto de la conversación %s no es una imagen válida: no se guarda.",
+                               conversacion["id"])
         try:
             hecho = self.preventivo.registrar(
                 b["codigo"], b.get("tarea_id") or None, fecha, nombre, f"WhatsApp ({nombre})",
@@ -798,14 +839,31 @@ class TrabajosPorWhatsapp:
                 repuestos=[RepuestoCambiado(r["descripcion"], r["cantidad"], r.get("costo")) for r in
                            b.get("repuestos", [])],
                 pasos_resultado=[PasoResultado(p["paso"], p["resultado"], p["nota"]) for p in
-                                 b.get("pasos_resultado", [])])
+                                 b.get("pasos_resultado", [])],
+                fotos=fotos, origen_fotos="whatsapp")
         except (ValueError, LookupError) as exc:
             conversacion["estado"] = "error"
+            self._soltar_foto(conversacion)
             conversacion["error"] = str(exc)[:300]
             self._mandar(conversacion, f"No se pudo guardar: {exc} Mandá el trabajo de nuevo, corregido.", None, [])
             return
+        self._soltar_foto(conversacion)  # ya quedó guardada con el trabajo
         conversacion.update(estado="registrado", hecho_id=hecho.id)
         self._mandar(conversacion, f"Listo, quedó registrado:\n{conversacion['resumen']}\nGracias.", None, [])
+
+    def _guardar_lectura(self, conversacion: dict[str, Any]) -> None:
+        b = conversacion["borrador"]
+        nombre = " ".join(conversacion["nombre"].split()).title()
+        self._soltar_foto(conversacion)
+        try:
+            self.activos.cargar_horas(b["codigo"], b["horas"], f"WhatsApp ({nombre})", "whatsapp")
+        except (ValueError, LookupError) as exc:
+            conversacion["estado"] = "error"
+            conversacion["error"] = str(exc)[:300]
+            self._mandar(conversacion, f"No se pudo guardar: {exc}", None, [])
+            return
+        conversacion["estado"] = "registrado"
+        self._mandar(conversacion, f"Listo, quedó anotada la lectura:\n{conversacion['resumen']}\nGracias.", None, [])
 
     # --- Mensajes al empleado ------------------------------------------------------
     def _preguntar(self, conversacion: dict[str, Any], pregunta: str, texto: str,
@@ -850,7 +908,10 @@ class TrabajosPorWhatsapp:
         vencidas = [f for f in filas if f["estado"] == EstadoVencimiento.VENCIDA.value]
         semana = [f for f in filas if f["estado"] != EstadoVencimiento.VENCIDA.value and f["proximo"]
                   and hoy <= f["proximo"] <= domingo]
-        if not vencidas and not semana:
+        kits = [f for f in filas if f.get("preparar")]
+        p = self.preventivo.parametros()
+        lecturas = self.preventivo.lecturas_pendientes(hoy, bodega) if p.recordar_lecturas else []
+        if not vencidas and not semana and not kits and not lecturas:
             return None
         nombre = (str(persona.get("nombre") or "").split(",")[-1].strip().split(" ")[0] or "").title() or "hola"
 
@@ -867,6 +928,13 @@ class TrabajosPorWhatsapp:
         if semana:
             partes.append(f"VENCE ESTA SEMANA ({len(semana)})\n" + "\n".join(linea(f, False) for f in semana[:15])
                           + (f"\n… y {len(semana) - 15} más" if len(semana) > 15 else ""))
+        if kits:
+            partes.append(f"PREPARÁ EL KIT DE REPUESTOS ({len(kits)})\n" + "\n".join(
+                f"- {f['codigo']} {f['descripcion']} · {f['tarea']} · va el {f['usado']} %" for f in kits[:10]))
+        if lecturas:
+            partes.append(f"CARGÁ LA LECTURA DEL CONTADOR ({len(lecturas)})\n" + "\n".join(
+                self.preventivo.linea_lectura(f) for f in lecturas[:10])
+                + "\nMandala por acá, por ejemplo «PRE-0001 contador 1.250.000».")
         partes.append("Cuando termines cada trabajo, contanos por este WhatsApp qué hiciste.")
         texto = "\n\n".join(partes)[:1500]
         cuentas = []
@@ -874,6 +942,10 @@ class TrabajosPorWhatsapp:
             cuentas.append(f"{len(vencidas)} vencido{'s' if len(vencidas) > 1 else ''}")
         if semana:
             cuentas.append(f"{len(semana)} para esta semana")
+        if kits:
+            cuentas.append(f"{len(kits)} para preparar repuestos")
+        if lecturas:
+            cuentas.append(f"{len(lecturas)} lecturas para cargar")
         detalle = ", ".join(f"{f['codigo']} {f['tarea']}" + (" (vencido)" if f in vencidas else "")
                             for f in (vencidas + semana)[:4])
         resumen = f"{' y '.join(cuentas)}: {detalle}"

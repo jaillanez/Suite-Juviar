@@ -1,21 +1,23 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { api } from "@/lib/api";
+import { abrirArchivo, api } from "@/lib/api";
 import { normalizarCodigo } from "@/lib/codigos";
 import { hoyLocal, rangoMesActual } from "@/lib/fechas";
 import { Confirmacion, ErrorVisible, FormularioVentana as Formulario, Pestanas, Tabla, Vacio } from "./compartidos";
 
 type Tipo = { id: string; nombre: string };
 type Sector = { id: string; nombre: string; bodega: string; bodega_nombre: string };
-type Estado = "VENCIDA" | "ESTE_MES" | "AL_DIA" | "SIN_HORAS";
-type FrecuenciaId = "dias" | "horas" | "vendimia";
+export type Estado = "VENCIDA" | "ESTE_MES" | "AL_DIA" | "SIN_HORAS";
+type FrecuenciaId = "dias" | "horas" | "ciclos" | "km" | "vendimia";
+export type Medidor = "horas" | "ciclos" | "km";
 export type Repuesto = { descripcion: string; cantidad: number; costo: number | null };
-type FilaPlan = Record<string, unknown> & {
+export type FilaPlan = Record<string, unknown> & {
   tarea_id: string; tarea: string; pasos: string[]; ejemplo: boolean; frecuencia: FrecuenciaId; cada: number | null;
   frecuencia_texto: string; frecuencia_tipo: string; ajustada: boolean; activa: boolean; ultima: string | null;
   ultima_horas: number | null; aplica: boolean; motivo: string; estado: Estado | null; proximo: string | null;
   proximas_horas: number | null; horas_restantes: number | null; dias_restantes: number | null;
+  unidad?: string; usado?: number | null; preparar?: boolean;
 };
 type Vencimiento = FilaPlan & {
   codigo: string; descripcion: string; tipo: string; sector: string; bodega: string; bodega_nombre: string;
@@ -26,30 +28,43 @@ type Hecho = Record<string, unknown> & {
   minutos: number | null; observaciones: string; pasos_hechos: string[]; horas: number | null; repuestos: Repuesto[];
   cargado_por: string; descripcion: string; tipo: string; costo_repuestos: number; fuera_del_plan: boolean;
   pasos_resultado?: PasoHecho[]; cumplimiento?: number | null; con_problemas?: boolean; por_whatsapp?: boolean;
+  fotos?: FotoHecho[]; unidad?: string;
 };
-type ResultadoPaso = "ok" | "problema" | "no_hecho";
-type PasoHecho = { paso: string; resultado: ResultadoPaso; nota: string };
-const RESULTADOS: [ResultadoPaso, string][] = [["ok", "Bien"], ["problema", "Con problema"], ["no_hecho", "No se hizo"]];
+type FotoHecho = { id: string; tipo: string; paso: string; origen: string };
+export type ResultadoPaso = "ok" | "problema" | "no_hecho";
+export type PasoHecho = { paso: string; resultado: ResultadoPaso; nota: string };
+export const RESULTADOS: [ResultadoPaso, string][] = [["ok", "Bien"], ["problema", "Con problema"], ["no_hecho", "No se hizo"]];
 type Tarea = Record<string, unknown> & { id: string; tipo_id: string; nombre: string; frecuencia: FrecuenciaId; cada: number | null; pasos: string[]; ejemplo: boolean; tipo: string; frecuencia_texto: string };
-type PlanEquipo = { codigo: string; dado_de_baja: boolean; usa_horometro: boolean; horas_actuales: number | null; plan: FilaPlan[]; hechos: Hecho[] };
+export type PlanEquipo = { codigo: string; descripcion?: string; dado_de_baja: boolean; usa_horometro: boolean; horas_actuales: number | null; medidor?: Medidor; unidad?: string; nombre_medidor?: string; plan: FilaPlan[]; hechos: Hecho[] };
 type Usuario = { id: string; nombre: string; email: string; perfil: string };
 type Envio = { clave: string; tipo: string; enviado_en: string; destinatarios: string[]; asunto: string; prueba: boolean; actor: string };
 type Parametros = {
   vendimia_mes: number; vendimia_dia: number; destinatarios: string[]; dia_resumen: number; aviso_semanal: boolean;
   dia_semanal: number; dias_anticipacion: number; hora_envio: number; actualizado_por: string; actualizado_en: string | null;
   aviso_whatsapp: boolean; hora_whatsapp: number; whatsapp_ia?: boolean; whatsapp_transcripcion?: boolean;
+  aviso_uso?: number; recordar_lecturas?: boolean; dias_lecturas?: number;
 };
 
-export const ESTADOS_PREVENTIVO: Record<Estado, string> = { VENCIDA: "Vencida", ESTE_MES: "Vence este mes", AL_DIA: "Al día", SIN_HORAS: "Faltan las horas" };
+export const ESTADOS_PREVENTIVO: Record<Estado, string> = { VENCIDA: "Vencida", ESTE_MES: "Vence este mes", AL_DIA: "Al día", SIN_HORAS: "Falta la lectura" };
 const ORDEN: Record<Estado, number> = { VENCIDA: 0, SIN_HORAS: 1, ESTE_MES: 2, AL_DIA: 3 };
-const FRECUENCIAS: Record<FrecuenciaId, string> = { dias: "Cada tantos días", horas: "Cada tantas horas de uso (equipos con horómetro)", vendimia: "Una vez por año, antes de la vendimia" };
+const FRECUENCIAS: Record<FrecuenciaId, string> = {
+  dias: "Cada tantos días", horas: "Cada tantas horas de uso (equipos con horómetro)", ciclos: "Cada tantos ciclos (equipos con contador de ciclos)",
+  km: "Cada tantos km (equipos con cuentakilómetros)", vendimia: "Una vez por año, antes de la vendimia",
+};
+export const MEDIDORES: Record<Medidor, { nombre: string; unidad: string; cuanto: string }> = {
+  horas: { nombre: "horómetro", unidad: "h", cuanto: "Cada cuántas horas de uso" },
+  ciclos: { nombre: "contador de ciclos", unidad: "ciclos", cuanto: "Cada cuántos ciclos" },
+  km: { nombre: "cuentakilómetros", unidad: "km", cuanto: "Cada cuántos km" },
+};
+const porUso = (f: FrecuenciaId): f is Medidor => f === "horas" || f === "ciclos" || f === "km";
+const USO_MAXIMO = 1_000_000_000;
 const BODEGAS: Record<string, string> = { chimbas: "Chimbas", "media-agua": "Media Agua", lavalle: "Lavalle" };
 const MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 const DIAS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
 const IMPORTANCIAS: Record<string, string> = { alta: "Alta", media: "Media", baja: "Baja" };
 const mensaje = (x: unknown, defecto: string) => x instanceof Error ? x.message : defecto;
 const pesos = (v: number) => v.toLocaleString("es-AR", { style: "currency", currency: "ARS" });
-const horas = (v: number) => v.toLocaleString("es-AR", { maximumFractionDigits: 1 });
+export const horas = (v: number) => v.toLocaleString("es-AR", { maximumFractionDigits: 1 });
 const momento = (v: string | null) => v ? new Date(v).toLocaleString("es-AR", { dateStyle: "short", timeStyle: "short" }) : "—";
 /** «2026-11-05» → «5/11/2026» sin pasar por la hora (en UTC cambiaría de día). */
 export const dia = (v: string | null) => { if (!v) return "—"; const [a, m, d] = v.slice(0, 10).split("-"); return `${Number(d)}/${Number(m)}/${a}`; };
@@ -60,12 +75,14 @@ export function EstadoPreventivo({ estado }: { estado: Estado | null }) {
   return <span className={`estado estado-prev-${estado.toLowerCase()}`}>{ESTADOS_PREVENTIVO[estado]}</span>;
 }
 
-function cuando(f: FilaPlan): string {
+export function cuando(f: FilaPlan): string {
   if (!f.aplica) return f.motivo;
-  if (f.estado === "SIN_HORAS") return "Cargá las horas del horómetro";
-  if (f.frecuencia === "horas" && f.horas_restantes !== null) {
-    const base = f.horas_restantes <= 0 ? `Se pasó ${horas(-f.horas_restantes)} h` : `Faltan ${horas(f.horas_restantes)} h`;
-    return f.proximo && f.horas_restantes > 0 ? `${base} (cerca del ${dia(f.proximo)})` : base;
+  if (f.estado === "SIN_HORAS") return "Cargá la lectura del contador";
+  if (porUso(f.frecuencia) && f.horas_restantes !== null) {
+    const u = f.unidad ?? MEDIDORES[f.frecuencia].unidad;
+    const base = f.horas_restantes <= 0 ? `Se pasó ${horas(-f.horas_restantes)} ${u}` : `Faltan ${horas(f.horas_restantes)} ${u}`;
+    const fecha = f.proximo && f.horas_restantes > 0 ? `${base} (cerca del ${dia(f.proximo)})` : base;
+    return f.preparar ? `${fecha} · va el ${f.usado} %: prepará el kit de repuestos` : fecha;
   }
   if (f.dias_restantes === null) return dia(f.proximo);
   if (f.dias_restantes < 0) return `${dia(f.proximo)} · hace ${-f.dias_restantes} ${f.dias_restantes === -1 ? "día" : "días"}`;
@@ -73,7 +90,7 @@ function cuando(f: FilaPlan): string {
   return `${dia(f.proximo)} · en ${f.dias_restantes} ${f.dias_restantes === 1 ? "día" : "días"}`;
 }
 
-const ultimaVez = (f: FilaPlan) => f.ultima ? `${dia(f.ultima)}${f.ultima_horas !== null ? ` · ${horas(f.ultima_horas)} h` : ""}` : "Nunca";
+export const ultimaVez = (f: FilaPlan) => f.ultima ? `${dia(f.ultima)}${f.ultima_horas !== null ? ` · ${horas(f.ultima_horas)} ${f.unidad ?? "h"}` : ""}` : "Nunca";
 
 // --- Repuestos cambiados (sólo registro, sin stock) ----------------------------
 export type RepuestoEditable = { descripcion: string; cantidad: string; costo: string };
@@ -172,7 +189,7 @@ export function FormularioMantenimiento({ codigo: codigoFijo, tareaInicial, cerr
         {personal.length > 0 && quien !== "__otra" ? <input type="hidden" name="hecho_por" value={quien} />
           : <label>{personal.length ? "Nombre de quien lo hizo" : "Quién lo hizo"}<input name="hecho_por" required maxLength={120} /></label>}
         <label>Tiempo (minutos)<input name="minutos" type="number" min={1} max={10000} /></label>
-        {plan.usa_horometro && <label>Horas del horómetro{elegida?.frecuencia === "horas" ? "" : " (opcional)"}<input name="horas" type="number" min={0} step="0.1" required={elegida?.frecuencia === "horas"} placeholder={plan.horas_actuales !== null ? `Última: ${horas(plan.horas_actuales)}` : ""} /></label>}
+        {plan.usa_horometro && <label>Lectura del {plan.nombre_medidor ?? "horómetro"} ({plan.unidad ?? "h"}){elegida?.frecuencia === (plan.medidor ?? "horas") ? "" : " (opcional)"}<input name="horas" type="number" min={0} step="any" required={elegida?.frecuencia === (plan.medidor ?? "horas")} placeholder={plan.horas_actuales !== null ? `Última: ${horas(plan.horas_actuales)}` : ""} /></label>}
       </div>
       <label>Observaciones<textarea name="observaciones" maxLength={1000} rows={3} /></label>
       <EditorRepuestos repuestos={repuestos} cambiar={setRepuestos} />
@@ -220,7 +237,7 @@ export function PlanDelEquipo({ codigo, perfil, cambio }: { codigo: string; perf
         <option value="">La del tipo: {ajustar.frecuencia_tipo.toLowerCase()}</option>
         {Object.entries(FRECUENCIAS).map(([id, n]) => <option key={id} value={id}>{n}</option>)}
       </select></label>
-      {(frecuencia === "dias" || frecuencia === "horas") && <label>{frecuencia === "dias" ? "Cada cuántos días" : "Cada cuántas horas de uso"}<input name="cada" type="number" min={1} max={frecuencia === "dias" ? 3650 : 100000} required defaultValue={ajustar.ajustada && ajustar.frecuencia === frecuencia ? ajustar.cada ?? "" : ""} /></label>}
+      {frecuencia && frecuencia !== "vendimia" && <label>{frecuencia === "dias" ? "Cada cuántos días" : MEDIDORES[frecuencia].cuanto}<input name="cada" type="number" min={1} max={frecuencia === "dias" ? 3650 : USO_MAXIMO} required defaultValue={ajustar.ajustada && ajustar.frecuencia === frecuencia ? ajustar.cada ?? "" : ""} /></label>}
       {(ajustar.ajustada || !ajustar.activa) && <button type="button" onClick={async () => { await api(`${ruta}/${ajustar.tarea_id}`, { method: "DELETE" }); await hecho("Vuelve a usar el plan del tipo."); }}>Volver a lo del tipo</button>}
     </Formulario>}
   </>;
@@ -236,9 +253,11 @@ function TablaHechos({ hechos, alBorrar, alElegir }: { hechos: Hecho[]; alBorrar
       {(h.pasos_resultado ?? []).filter(p => p.resultado !== "ok").map(p => <small key={p.paso} className="ayuda paso-con-problema">{p.resultado === "problema" ? "⚠" : "✕"} {p.paso}{p.nota ? `: ${p.nota}` : ""}</small>)}</> },
     { clave: "hecho_por", titulo: "Quién", valor: h => <>{h.hecho_por}{h.por_whatsapp && <small className="estado estado-ok" title="Lo cargó la persona desde WhatsApp y lo confirmó"> por WhatsApp</small>}</> },
     { clave: "minutos", titulo: "Tiempo", valor: h => h.minutos ? `${h.minutos} min` : "—" },
-    { clave: "horas", titulo: "Horómetro", valor: h => h.horas !== null ? `${horas(h.horas)} h` : "—" },
+    { clave: "horas", titulo: "Contador", valor: h => h.horas !== null ? `${horas(h.horas)} ${h.unidad ?? "h"}` : "—" },
     { clave: "repuestos", titulo: "Repuestos", valor: h => h.repuestos.length ? `${h.repuestos.map(r => `${r.cantidad} × ${r.descripcion}`).join(", ")}${h.costo_repuestos ? ` · ${pesos(h.costo_repuestos)}` : ""}` : "—" },
     { clave: "observaciones", titulo: "Observaciones", valor: h => h.observaciones || "—" },
+    { clave: "fotos", titulo: "Fotos", valor: h => (h.fotos ?? []).length ? <span className="acciones-fila">{(h.fotos ?? []).map((f, i) => <button key={f.id} className="boton-chico" title={`${f.paso ? `Paso «${f.paso}»` : "Del trabajo"}${f.origen === "whatsapp" ? " · llegó por WhatsApp" : f.origen === "celular" ? " · sacada con el celular" : ""}`}
+      onClick={e => { e.stopPropagation(); void abrirArchivo(`activos/preventivo/hechos/${h.id}/fotos/${f.id}`).catch(() => null); }}>{f.paso ? `${f.paso.slice(0, 18)}` : `Foto ${i + 1}`}</button>)}</span> : "—" },
     ...(alBorrar ? [{ clave: "id" as const, titulo: "", valor: (h: Hecho) => <button className="peligro" onClick={e => { e.stopPropagation(); alBorrar(h); }}>Borrar</button> }] : []),
   ]} />;
 }
@@ -275,7 +294,7 @@ function Vencimientos({ tipos, sectores, abrirEquipo }: { tipos: Tipo[]; sectore
     {filas && <div className="resumen-preventivo">
       <button className={`estado estado-prev-vencida${estado === "VENCIDA" ? " elegido" : ""}`} onClick={() => setEstado("VENCIDA")}>{cuenta("VENCIDA")} vencidas</button>
       <button className={`estado estado-prev-este_mes${estado === "ESTE_MES" ? " elegido" : ""}`} onClick={() => setEstado("ESTE_MES")}>{cuenta("ESTE_MES")} vencen este mes</button>
-      {cuenta("SIN_HORAS") > 0 && <button className={`estado estado-prev-sin_horas${estado === "SIN_HORAS" ? " elegido" : ""}`} onClick={() => setEstado("SIN_HORAS")}>{cuenta("SIN_HORAS")} sin horas cargadas</button>}
+      {cuenta("SIN_HORAS") > 0 && <button className={`estado estado-prev-sin_horas${estado === "SIN_HORAS" ? " elegido" : ""}`} onClick={() => setEstado("SIN_HORAS")}>{cuenta("SIN_HORAS")} sin lectura del contador</button>}
       <button className={`estado estado-prev-al_dia${estado === "AL_DIA" ? " elegido" : ""}`} onClick={() => setEstado("AL_DIA")}>{cuenta("AL_DIA")} al día</button>
     </div>}
     <div className="barra-filtros">
@@ -369,8 +388,8 @@ function PlanPorTipo({ perfil, tipos }: { perfil: string; tipos: Tipo[] }) {
       <label>Nombre de la tarea<input name="nombre" required maxLength={120} autoFocus defaultValue={editando === "nueva" ? "" : editando.nombre} placeholder="Revisión semanal de la bomba" /></label>
       <label>Frecuencia<select value={frecuencia} onChange={e => setFrecuencia(e.target.value as FrecuenciaId)}>{Object.entries(FRECUENCIAS).map(([id, n]) => <option key={id} value={id}>{n}</option>)}</select></label>
       {frecuencia === "vendimia" ? <p className="ayuda">Se pide una vez por año, antes de la fecha de vendimia que figura en Parámetros.</p>
-        : <label>{frecuencia === "dias" ? "Cada cuántos días" : "Cada cuántas horas de uso"}<input name="cada" type="number" min={1} max={frecuencia === "dias" ? 3650 : 100000} required defaultValue={editando !== "nueva" && editando.frecuencia === frecuencia ? editando.cada ?? "" : ""} /></label>}
-      {frecuencia === "horas" && <p className="ayuda">Sólo se pide en los equipos que tienen horómetro (se marca en la ficha del equipo).</p>}
+        : <label>{frecuencia === "dias" ? "Cada cuántos días" : MEDIDORES[frecuencia].cuanto}<input name="cada" type="number" min={1} max={frecuencia === "dias" ? 3650 : USO_MAXIMO} required defaultValue={editando !== "nueva" && editando.frecuencia === frecuencia ? editando.cada ?? "" : ""} /></label>}
+      {porUso(frecuencia) && <p className="ayuda">Sólo se pide en los equipos que tienen {MEDIDORES[frecuencia].nombre} (se marca en la ficha del equipo). Se avisa al llegar al porcentaje del ciclo que se elige en Parámetros.</p>}
       <label>Pasos para tildar (uno por renglón, opcional)<textarea name="pasos" rows={6} defaultValue={editando === "nueva" ? "" : editando.pasos.join("\n")} placeholder={"Revisar pérdidas\nEngrasar rodamientos"} /></label>
       {editando !== "nueva" && editando.ejemplo && <p className="ayuda">Al guardarla deja de figurar como ejemplo.</p>}
     </Formulario>}
@@ -393,6 +412,7 @@ function PlanPorTipo({ perfil, tipos }: { perfil: string; tipos: Tipo[] }) {
 export function ParametrosPreventivo() {
   const [datos, setDatos] = useState<Parametros | null>(null); const [usuarios, setUsuarios] = useState<Usuario[]>([]); const [envios, setEnvios] = useState<Envio[]>([]);
   const [error, setError] = useState(""); const [aviso, setAviso] = useState(""); const [ocupado, setOcupado] = useState("");
+  const [seccion, setSeccion] = useState<"mail" | "whatsapp" | "uso">("mail");
   async function cargar() {
     try {
       const [p, u, e] = await Promise.all([api<Parametros>("activos/parametros-preventivo"), api<Usuario[]>("activos/parametros-preventivo/usuarios"), api<Envio[]>("activos/parametros-preventivo/envios")]);
@@ -408,6 +428,7 @@ export function ParametrosPreventivo() {
         dia_resumen: Number(f.get("dia_resumen")), aviso_semanal: f.get("aviso_semanal") === "on", dia_semanal: Number(f.get("dia_semanal")),
         dias_anticipacion: Number(f.get("dias_anticipacion")), hora_envio: Number(f.get("hora_envio")),
         aviso_whatsapp: f.get("aviso_whatsapp") === "on", hora_whatsapp: Number(f.get("hora_whatsapp")),
+        aviso_uso: Number(f.get("aviso_uso")), recordar_lecturas: f.get("recordar_lecturas") === "on", dias_lecturas: Number(f.get("dias_lecturas")),
       }) }));
       setAviso("Guardado.");
     } catch (x) { setError(mensaje(x, "No se pudo guardar.")); }
@@ -428,9 +449,12 @@ export function ParametrosPreventivo() {
     setOcupado("");
   }
   return <section className="tarjeta">
-    <h2>Mantenimiento preventivo: vendimia y avisos por mail</h2>
+    <h2>Mantenimiento preventivo: vendimia, avisos y contadores de uso</h2>
     {error && <ErrorVisible mensaje={error} />}
+    <Pestanas chica opciones={[["mail", "Vendimia y mail"], ["whatsapp", "WhatsApp"], ["uso", "Contadores y aviso por uso"]] as const} activa={seccion} cambiar={setSeccion} />
     {datos && <form className="formulario-ventana" onSubmit={e => { e.preventDefault(); void guardar(new FormData(e.currentTarget)); }}>
+      {/* Las tres partes quedan en el formulario (ocultas) para que «Guardar» mande todo. */}
+      <div hidden={seccion !== "mail"} className="formulario-ventana">
       <fieldset className="franjas"><legend>Fecha de vendimia</legend>
         <p className="ayuda">Las tareas «antes de vendimia» se piden una vez por año, antes de esta fecha.</p>
         <div className="campos-en-linea">
@@ -452,8 +476,10 @@ export function ParametrosPreventivo() {
           <label>Día del aviso semanal<select name="dia_semanal" defaultValue={datos.dia_semanal}>{DIAS.map((d, i) => <option key={d} value={i}>{d}</option>)}</select></label>
           <label>Días de anticipación<input name="dias_anticipacion" type="number" min={1} max={60} required defaultValue={datos.dias_anticipacion} /></label>
         </div>
-        <p className="ayuda">El resumen mensual trae lo vencido, lo que vence en el mes, los equipos que están en un taller externo hace más de los días máximos de los remitos y lo que se gastó el mes anterior. El aviso semanal trae lo que vence en los días de anticipación. Cada uno sale una sola vez; si ese día el sistema estuvo apagado, sale apenas vuelve.</p>
+        <p className="ayuda">El resumen mensual trae lo vencido, lo que vence en el mes, los equipos que están en un taller externo hace más de los días máximos de los remitos y lo que se gastó el mes anterior. El aviso semanal trae lo que vence en los días de anticipación. Los dos suman las tareas por uso que llegaron al porcentaje de aviso y los contadores que hay que leer. Cada uno sale una sola vez; si ese día el sistema estuvo apagado, sale apenas vuelve.</p>
       </fieldset>
+      </div>
+      <div hidden={seccion !== "whatsapp"} className="formulario-ventana">
       <fieldset className="franjas"><legend>WhatsApp del personal de Mantenimiento</legend>
         <label className="tilde"><input type="checkbox" name="aviso_whatsapp" defaultChecked={datos.aviso_whatsapp} /> Los lunes, mandarle por WhatsApp a cada persona de Mantenimiento lo vencido y lo que vence en la semana en su bodega</label>
         <div className="campos-en-linea">
@@ -462,6 +488,22 @@ export function ParametrosPreventivo() {
         <p className="ayuda">Quién es de Mantenimiento (y de qué bodega) se marca en «Personal en el bot». Sale una vez por semana, sólo el lunes; «Mandar el aviso por WhatsApp ahora» manda el de esta semana y no se repite. Para que llegue aunque la persona no haya escrito en las últimas 24 horas, Meta tiene que aprobar la plantilla «mantenimiento_semanal».</p>
         <p className="ayuda">Trabajo hecho por WhatsApp: {datos.whatsapp_ia ? "lo interpreta la IA (DeepSeek)" : "sin IA cargada: se interpreta con reglas simples"} · {datos.whatsapp_transcripcion ? "los audios se pasan a texto" : "falta la clave para pasar los audios a texto: el bot pide que lo escriban"}.</p>
       </fieldset>
+      </div>
+      <div hidden={seccion !== "uso"} className="formulario-ventana">
+      <fieldset className="franjas"><legend>Tareas por uso (horas, ciclos o km)</legend>
+        <div className="campos-en-linea">
+          <label>Avisar al llegar al (% del ciclo)<input name="aviso_uso" type="number" min={50} max={99} required defaultValue={datos.aviso_uso ?? 90} /></label>
+        </div>
+        <p className="ayuda">Por ejemplo, con 90 % una tarea «cada 1.000.000 ciclos» se avisa a los 900.000 ciclos: figura como «vence este mes» y el aviso dice que se prepare el kit de repuestos de la tarea.</p>
+      </fieldset>
+      <fieldset className="franjas"><legend>Recordatorio para leer los contadores</legend>
+        <label className="tilde"><input type="checkbox" name="recordar_lecturas" defaultChecked={datos.recordar_lecturas ?? true} /> Pedir la lectura de los equipos con horómetro, contador de ciclos o cuentakilómetros</label>
+        <div className="campos-en-linea">
+          <label>Cada cuántos días<input name="dias_lecturas" type="number" min={1} max={90} required defaultValue={datos.dias_lecturas ?? 7} /></label>
+        </div>
+        <p className="ayuda">Los equipos en planta a los que no se les cargó la lectura en esos días salen en el aviso semanal, en el resumen mensual y en el WhatsApp de los lunes. La lectura se carga en la ficha, con el celular (leyendo el QR del equipo) o por WhatsApp (por ejemplo «PRE-0001 contador 1.250.000»).</p>
+      </fieldset>
+      </div>
       <div className="acciones">
         <button className="primario" disabled={!!ocupado}>{ocupado === "guardar" ? "Guardando…" : "Guardar"}</button>
         <button type="button" disabled={!!ocupado} onClick={() => void enviar("mensual")}>{ocupado === "mensual" ? "Enviando…" : "Enviar resumen ahora"}</button>
