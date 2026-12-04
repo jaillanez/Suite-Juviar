@@ -15,6 +15,8 @@ class Sesion:
     # y sólo puede cargar en estas empresas.
     subida_pin: bool = False
     empresas: tuple[str, ...] = ()
+    # Sector del usuario guardado en el servidor (nunca de una cabecera del navegador).
+    sector: str | None = None
 
     def puede(self, permiso: str) -> bool:
         return permiso in self.permisos

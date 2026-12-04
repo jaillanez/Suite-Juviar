@@ -52,6 +52,13 @@ def clave_coincide(clave: str, guardada: str) -> bool:
 SIN_CAMBIO = object()  # modificar_usuario: el celular no vino en el pedido
 
 
+def _sector(texto: str | None) -> str | None:
+    limpio = " ".join((texto or "").split())
+    if len(limpio) > 80:
+        raise DatosDeUsuarioInvalidos("El sector no puede tener más de 80 caracteres.")
+    return limpio or None
+
+
 def ultimos_digitos(celular: str | None) -> str:
     """Para la bitácora: nunca el número completo."""
     return f"…{celular[-4:]}" if celular else "ninguno"
@@ -216,7 +223,7 @@ class ServicioIngreso:
 
     def crear_usuario(self, actor: str, email: str, nombre: str, perfil: str,
                       empresas: list[str] | tuple[str, ...], clave_inicial: str,
-                      celular: str | None = None) -> Usuario:
+                      celular: str | None = None, sector: str | None = None) -> Usuario:
         perfil, elegidas = self._validar_perfil_empresas(perfil, empresas)
         if not nombre.strip():
             raise DatosDeUsuarioInvalidos("El nombre es obligatorio.")
@@ -224,6 +231,7 @@ class ServicioIngreso:
         usuario = Usuario(
             str(uuid4()), _normalizar_email(email), nombre.strip(), perfil, elegidas,
             activo=True, debe_cambiar_clave=True, creado_en=datetime.now(UTC), celular=celular or None,
+            sector=_sector(sector),
         )
         try:
             self.repositorio.crear(usuario, cifrar_clave(clave_inicial))
@@ -234,7 +242,8 @@ class ServicioIngreso:
 
     def modificar_usuario(self, actor: str, usuario_id: str, *, nombre: str, perfil: str,
                           empresas: list[str] | tuple[str, ...], activo: bool,
-                          celular: str | None | object = SIN_CAMBIO) -> Usuario:
+                          celular: str | None | object = SIN_CAMBIO,
+                          sector: str | None | object = SIN_CAMBIO) -> Usuario:
         usuario = self.repositorio.obtener(usuario_id)
         if usuario is None:
             raise LookupError("Usuario inexistente.")
@@ -244,8 +253,9 @@ class ServicioIngreso:
         if usuario.email == actor and (not activo or perfil != usuario.perfil):
             raise DatosDeUsuarioInvalidos("No podés desactivarte ni cambiar tu propio perfil.")
         nuevo_celular = usuario.celular if celular is SIN_CAMBIO else (celular or None)
+        nuevo_sector = usuario.sector if sector is SIN_CAMBIO else _sector(sector)  # type: ignore[arg-type]
         nuevo = replace(usuario, nombre=nombre.strip(), perfil=perfil, empresas=elegidas, activo=activo,
-                        celular=nuevo_celular)  # type: ignore[arg-type]
+                        celular=nuevo_celular, sector=nuevo_sector)  # type: ignore[arg-type]
         self.repositorio.actualizar(nuevo)
         if not activo or perfil != usuario.perfil or not set(elegidas) >= set(usuario.empresas):
             self.repositorio.borrar_sesiones_de(usuario.id)
@@ -253,7 +263,9 @@ class ServicioIngreso:
             actor, "MODIFICACION_USUARIO",
             f"{usuario.email}: perfil {usuario.perfil}→{perfil}, activo {usuario.activo}→{activo}"
             + (f", celular {ultimos_digitos(usuario.celular)}→{ultimos_digitos(nuevo.celular)}"
-               if nuevo.celular != usuario.celular else ""),
+               if nuevo.celular != usuario.celular else "")
+            + (f", sector {usuario.sector or 'ninguno'}→{nuevo.sector or 'ninguno'}"
+               if nuevo.sector != usuario.sector else ""),
         )
         return nuevo
 

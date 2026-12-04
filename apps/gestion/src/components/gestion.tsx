@@ -137,7 +137,7 @@ function Salud() {
 }
 
 function Turnos() {
-  return <><Encabezado titulo="Turnos y conciliación" descripcion="Cronogramas versionados, desvíos y propuestas que nunca se imputan solas." /><TurnosGestion /></>;
+  return <><Encabezado titulo="Turnos y permisos" descripcion="Cronogramas, conciliación, cambios de turno, banco de horas y permisos excepcionales. Nada se imputa ni se acredita solo." /><TurnosGestion /></>;
 }
 
 function Seleccion() {

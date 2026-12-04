@@ -6,7 +6,7 @@ import { api } from "@/lib/api";
 import { celularLegible, EnvioClave, estadoEnvio, pareceCelular } from "@/lib/celular";
 import { ErrorVisible, Pestanas, Tabla, Ventana } from "./compartidos";
 
-type Usuario = { id: string; email: string; nombre: string; perfil: Perfil; empresas: string[]; activo: boolean; debe_cambiar_clave: boolean; creado_en: string; celular: string | null; envio_clave?: EnvioClave };
+type Usuario = { id: string; email: string; nombre: string; perfil: Perfil; empresas: string[]; activo: boolean; debe_cambiar_clave: boolean; creado_en: string; celular: string | null; sector: string | null; envio_clave?: EnvioClave };
 type ResultadoWhatsApp = { ok: boolean; destino?: string; mensaje?: string };
 type Acceso = { momento: string; actor: string; accion: string; detalle: string };
 
@@ -18,6 +18,15 @@ const acciones: Record<string, string> = {
   ENLACE_CLAVE_ERROR: "No pudo mandar el enlace por WhatsApp",
   RECUPERACION_CLAVE_CAMBIADA: "Eligió su contraseña con un enlace",
 };
+
+/** Sector del personal que supervisa: la lista sale de los legajos (Turnos). Limita lo que ve en Turnos. */
+function CampoSector({ valor, sectores }: { valor: string | null; sectores: string[] }) {
+  return <label>Sector (para supervisores)<select name="sector" defaultValue={valor ?? ""}>
+    <option value="">Sin sector</option>
+    {valor && !sectores.includes(valor) && <option value={valor}>{valor}</option>}
+    {sectores.map((s) => <option key={s} value={s}>{s}</option>)}
+  </select></label>;
+}
 
 /** Casilla para mandar el enlace por WhatsApp: viene tildada; RRHH decide cada vez. */
 function CasillaWhatsApp({ celular, valor, cambiar }: { celular: string; valor: boolean; cambiar: (v: boolean) => void }) {
@@ -63,13 +72,14 @@ export function UsuariosGestion() {
   const [whatsappNuevo, setWhatsappNuevo] = useState(true);
   const [restableciendo, setRestableciendo] = useState(false);
   const [whatsappClave, setWhatsappClave] = useState(true);
+  const [sectores, setSectores] = useState<string[]>([]);
 
   async function refrescar() {
     setUsuarios(await api<Usuario[]>("usuarios"));
     setAccesos(await api<Acceso[]>("usuarios/accesos"));
   }
   function informar(x: unknown) { setAviso(""); setError(x instanceof Error ? x.message : "No pudimos completar la operación."); }
-  useEffect(() => { refrescar().catch(informar); }, []);
+  useEffect(() => { refrescar().catch(informar); api<string[]>("turnos/sectores").then(setSectores).catch(() => setSectores([])); }, []);
 
   async function crear(e: FormEvent<HTMLFormElement>) {
     e.preventDefault(); setError(""); setAviso(""); setErrorVentana("");
@@ -80,6 +90,7 @@ export function UsuariosGestion() {
       const creado = await api<Usuario & { whatsapp?: ResultadoWhatsApp }>("usuarios", { method: "POST", body: JSON.stringify({
         nombre: f.get("nombre"), email: f.get("email"), perfil: perfilNuevo, empresas: empresasElegidas(f),
         clave_inicial: porWhatsApp ? null : f.get("clave"), celular: celularNuevo.trim() || null, enviar_whatsapp: porWhatsApp,
+        sector: String(f.get("sector") ?? "") || null,
       }) });
       setCreando(false); setPerfilNuevo("RRHH"); setCelularNuevo(""); setWhatsappNuevo(true);
       if (creado.whatsapp?.ok) setAviso(`Usuario creado. Le mandamos a ${creado.nombre} por WhatsApp (${creado.whatsapp.destino}) un enlace para elegir su contraseña. Vence en 24 horas y sirve una sola vez.`);
@@ -96,7 +107,7 @@ export function UsuariosGestion() {
     try {
       await api(`usuarios/${editando.id}`, { method: "PUT", body: JSON.stringify({
         nombre: f.get("nombre"), perfil: editando.perfil, empresas: empresasElegidas(f), activo: f.get("activo") === "si",
-        celular: String(f.get("celular") ?? "").trim() || null,
+        celular: String(f.get("celular") ?? "").trim() || null, sector: String(f.get("sector") ?? "") || null,
       }) });
       setAviso("Cambios guardados.");
       setEditando(null); await refrescar();
@@ -127,6 +138,7 @@ export function UsuariosGestion() {
         <label>Correo<input name="email" type="email" required autoComplete="off" /></label>
         <label>Perfil<SelectorPerfil valor={perfilNuevo} cambiar={setPerfilNuevo} /></label>
         <SelectorEmpresas valor={["ENAV"]} />
+        <CampoSector valor={null} sectores={sectores} />
         <label>Celular (opcional)<input value={celularNuevo} onChange={(e) => setCelularNuevo(e.target.value)} inputMode="tel" autoComplete="off" placeholder="264 15 456-7890" /></label>
         {pareceCelular(celularNuevo) && <CasillaWhatsApp celular={celularNuevo.trim()} valor={whatsappNuevo} cambiar={setWhatsappNuevo} />}
         {pareceCelular(celularNuevo) && whatsappNuevo
@@ -143,6 +155,7 @@ export function UsuariosGestion() {
         <label>Nombre y apellido<input name="nombre" defaultValue={editando.nombre} required maxLength={120} /></label>
         <label>Perfil<SelectorPerfil valor={editando.perfil} cambiar={(p) => setEditando({ ...editando, perfil: p })} /></label>
         <SelectorEmpresas valor={editando.empresas} />
+        <CampoSector valor={editando.sector} sectores={sectores} />
         <label>Estado<select name="activo" defaultValue={editando.activo ? "si" : "no"}><option value="si">Activo</option><option value="no">Sin acceso</option></select></label>
         <label>Celular (opcional)<input name="celular" defaultValue={editando.celular ? celularLegible(editando.celular) : ""} inputMode="tel" autoComplete="off" placeholder="264 15 456-7890" /></label>
         {editando.envio_clave && <p className="ayuda">{estadoEnvio(editando.envio_clave)}</p>}
@@ -173,6 +186,7 @@ export function UsuariosGestion() {
         { clave: "email", titulo: "Correo" },
         { clave: "perfil", titulo: "Perfil", valor: (u) => perfiles[u.perfil]?.nombre ?? u.perfil },
         { clave: "empresas", titulo: "Empresas", valor: (u) => u.empresas.join(" y ") },
+        { clave: "sector", titulo: "Sector", valor: (u) => u.sector ?? "—" },
         { clave: "activo", titulo: "Estado", valor: estadoCuenta },
       ]} />
     </section>}

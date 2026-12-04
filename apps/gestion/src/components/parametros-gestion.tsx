@@ -8,6 +8,7 @@ import { ParametrosRemitos } from "./remitos-gestion";
 import { ParametrosCostos } from "./activos-gestion";
 import { ParametrosPreventivo } from "./preventivo-gestion";
 import { ParametrosControlesArca } from "./controles-arca-gestion";
+import { ParametrosTurnos } from "./turnos-novedades";
 
 type Resultado = { leida_en: string; adjuntos: number; incorporados: number; repetidos: number; error: string | null; incompleta?: boolean };
 type Correo = { empresa: string; casilla: string; clave_cargada: boolean; actualizado_por: string | null; actualizado_en: string | null; ultima_lectura: string | null; ultimo_resultado: Resultado | null };
@@ -141,7 +142,7 @@ function MicroPersonal() {
   </section>;
 }
 
-const PESTANAS = [["correo", "Correo de RRHH"], ["remitos", "Remitos"], ["preventivo", "Mantenimiento preventivo"], ["costos", "Costos de equipos"], ["mosto", "Mosto"], ["arca", "Controles ARCA"], ["micro", "Micro del personal"], ["impresora", "Impresora de etiquetas"]] as const;
+const PESTANAS = [["correo", "Correo de RRHH"], ["remitos", "Remitos"], ["preventivo", "Mantenimiento preventivo"], ["costos", "Costos de equipos"], ["mosto", "Mosto"], ["arca", "Controles ARCA"], ["micro", "Micro del personal"], ["turnos", "Turnos y permisos"], ["impresora", "Impresora de etiquetas"]] as const;
 type Pestana = (typeof PESTANAS)[number][0];
 
 export function ParametrosGestion() {
@@ -155,6 +156,7 @@ export function ParametrosGestion() {
     {pestana === "mosto" && <ParametrosMosto />}
     {pestana === "arca" && <ParametrosControlesArca />}
     {pestana === "micro" && <MicroPersonal />}
+    {pestana === "turnos" && <ParametrosTurnos />}
     {pestana === "impresora" && <ImpresoraEtiquetas />}
   </>;
 }

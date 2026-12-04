@@ -37,6 +37,9 @@ PERMISOS_POR_PERFIL: dict[str, frozenset[str]] = {
         "suite.acceder", "epp.catalogo.leer", "epp.entrega.leer", "epp.stock.leer",
         "seleccion.gestionar", "capacitacion.gestionar", "legajo.leer", "legajo.adjuntos.gestionar",
         "turnos.cronograma.leer", "turnos.imputacion.aprobar",
+        # Cambios de turno (pedir, aprobar y pasar el tope del mes), banco de horas y permisos.
+        "turnos.cambios.pedir", "turnos.cambios.aprobar", "turnos.cambios.excepcion",
+        "turnos.banco.gestionar", "turnos.permisos.gestionar",
         # Lo que el personal manda por WhatsApp (certificados, EPP) y recorridos del micro.
         "rrhh.bandeja.gestionar", "rrhh.micro.gestionar",
     }),
@@ -51,7 +54,9 @@ PERMISOS_POR_PERFIL: dict[str, frozenset[str]] = {
     }),
     "COMPRAS": frozenset({"suite.acceder", "epp.catalogo.leer", "epp.stock.leer", "epp.stock.editar", "epp.aviso.gestionar", "epp.analitica.leer",
                          "mosto.leer", "mosto.compras.gestionar", "controles_fiscales.operar"}),
-    "SUPERVISOR": frozenset({"suite.acceder", "capacitacion.leer", "turnos.cronograma.leer", "turnos.cronograma.editar"}),
+    # El supervisor pide y aprueba cambios de turno; pasar el tope del mes es excepción de RRHH.
+    "SUPERVISOR": frozenset({"suite.acceder", "capacitacion.leer", "turnos.cronograma.leer", "turnos.cronograma.editar",
+                             "turnos.cambios.pedir", "turnos.cambios.aprobar"}),
     "MANTENIMIENTO": frozenset({"suite.acceder", "activos.gestionar"}),
     # Sólo el Encargado autoriza (firma) los remitos de salida de equipos y herramientas.
     # También arma el plan de mantenimiento preventivo (tareas por tipo y ajustes por equipo).
@@ -197,6 +202,7 @@ def resolver_sesion(
             empresa=guardada.empresa,
             permisos=PERMISOS_POR_PERFIL.get(usuario.perfil, frozenset()),
             identidad_simulada=False,
+            sector=usuario.sector,
         )
     perfil_resuelto = (
         perfil

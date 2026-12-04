@@ -23,6 +23,8 @@ class Usuario:
     creado_en: datetime
     # Celular (549 + área + número) para mandarle por WhatsApp el enlace para elegir la clave.
     celular: str | None = None
+    # Sector del personal que supervisa (como figura en los legajos). Limita lo que ve en Turnos.
+    sector: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
