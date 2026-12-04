@@ -237,3 +237,74 @@ def test_api_permisos_por_perfil_y_excel(tmp_path):
     assert cliente.get("/personas/9001", params={"fecha": "2026-09-15"}, headers=SUPERVISOR).json()[
         "turno_desde"] == "14:00:00"
     assert cliente.get("/permisos", headers={"X-Perfil-Simulado": "DEPOSITO"}).status_code == 403
+
+
+# --- Alcance por sector, días cerrados y excepciones (revisión de seguridad) --------------
+
+
+def test_supervisor_solo_opera_y_ve_su_sector(tmp_path):
+    turnos, s, _ = armar(tmp_path)
+    cliente = TestClient(crear_app(turnos, novedades=s))
+    sup = {**SUPERVISOR, "X-Sector-Simulado": "Bodega"}
+    otro_sector = {"legajo": "9003", "fecha": "2026-09-15", "desde_original": "06:00", "hasta_original": "14:00",
+                   "desde_nuevo": "14:00", "hasta_nuevo": "22:00", "motivo": "x"}
+    assert cliente.post("/cambios-turno", headers=sup, json=otro_sector).status_code == 404
+    # El compañero del intercambio también tiene que ser del sector.
+    con_companero = {**otro_sector, "legajo": "9001", "companero": "9003"}
+    assert cliente.post("/cambios-turno", headers=sup, json=con_companero).status_code == 404
+    # La búsqueda de legajos no revela personas de otro sector: mismo 404 que un legajo inexistente.
+    ajeno = cliente.get("/personas/9003", headers=sup)
+    inexistente = cliente.get("/personas/7777", headers=sup)
+    assert ajeno.status_code == inexistente.status_code == 404
+    assert "9003" in ajeno.json()["detail"] and "sector" not in ajeno.json()["detail"]
+    assert cliente.get("/personas/9003", headers=RRHH).status_code == 200
+    # Un cambio de otro sector (cargado por RRHH) no lo ve ni lo resuelve el supervisor de Bodega.
+    ajeno_id = cliente.post("/cambios-turno", headers=RRHH, json=otro_sector).json()["id"]
+    propio_id = cliente.post("/cambios-turno", headers=sup, json={**otro_sector, "legajo": "9001"}).json()["id"]
+    assert [c["id"] for c in cliente.get("/cambios-turno", headers=sup).json()] == [propio_id]
+    assert len(cliente.get("/cambios-turno", headers=RRHH).json()) == 2
+    assert cliente.get("/cambios-turno", params={"sector": "Fraccionamiento"}, headers=sup).status_code == 403
+    assert cliente.post(f"/cambios-turno/{ajeno_id}/resolver", headers=sup, json={"aprobar": True}).status_code == 404
+    assert cliente.post(f"/cambios-turno/{ajeno_id}/anular", headers=sup, json={"motivo": "x"}).status_code == 404
+
+
+def test_dia_ya_pasado_lo_resuelve_rrhh_no_el_supervisor(tmp_path):
+    turnos, s, reloj = armar(tmp_path)
+    cliente = TestClient(crear_app(turnos, novedades=s))
+    pedido = cliente.post("/cambios-turno", headers=SUPERVISOR, json={
+        "legajo": "9001", "fecha": "2026-09-11", "desde_original": "06:00", "hasta_original": "14:00",
+        "desde_nuevo": "14:00", "hasta_nuevo": "22:00", "motivo": "x"}).json()["id"]
+    reloj[0] = datetime(2026, 9, 12, 15, tzinfo=UTC)
+    assert cliente.post(f"/cambios-turno/{pedido}/resolver", headers=SUPERVISOR,
+                        json={"aprobar": True}).status_code == 403
+    assert turnos.cronograma_del_dia("9001", date(2026, 9, 11)) is None
+    assert cliente.post(f"/cambios-turno/{pedido}/resolver", headers=RRHH, json={"aprobar": True}).status_code == 200
+    # Anular uno aprobado de un día pasado también toca el cronograma: sólo RRHH.
+    assert cliente.post(f"/cambios-turno/{pedido}/anular", headers=SUPERVISOR, json={"motivo": "x"}).status_code == 403
+    assert cliente.post(f"/cambios-turno/{pedido}/anular", headers=RRHH, json={"motivo": "x"}).status_code == 200
+
+
+def test_motivo_de_excepcion_sin_permiso_se_rechaza_siempre_y_tope_se_revisa_al_aprobar(tmp_path):
+    _, s, _ = armar(tmp_path)
+    base = {"desde_original": time(6), "hasta_original": time(14)}
+    # Aunque no llegue al tope, quien no puede exceptuar no deja motivo de excepción.
+    with pytest.raises(PermissionError):
+        s.pedir_cambio("9001", date(2026, 9, 15), time(14), time(22), "x", "sup", excepcion_motivo="Truco", **base)
+    primero = s.pedir_cambio("9001", date(2026, 9, 15), time(14), time(22), "x", "sup", **base)
+    # RRHH carga un segundo pedido como excepción (tope 1).
+    segundo = s.pedir_cambio("9001", date(2026, 9, 16), time(14), time(22), "x", "rrhh",
+                             excepcion_motivo="Autorizado", puede_exceptuar=True, **base)
+    s.resolver_cambio(primero.id, True, "sup")
+    # Al aprobar el segundo ya hay uno aprobado: el supervisor no puede, aunque el pedido traiga excepción.
+    with pytest.raises(PermissionError):
+        s.resolver_cambio(segundo.id, True, "sup")
+    with pytest.raises(PermissionError):
+        s.resolver_cambio(segundo.id, True, "sup", excepcion_motivo="Igual", puede_exceptuar=False)
+    aprobado = s.resolver_cambio(segundo.id, True, "rrhh", puede_exceptuar=True)
+    assert aprobado.estado is EstadoCambioTurno.APROBADO and aprobado.excepcion_por == "rrhh"
+    # Un pedido sin excepción que al aprobar ya pasa el tope exige motivo a RRHH.
+    s.guardar_parametros(3, None, ["Médico"], ["Otro"], True, "admin")
+    tercero = s.pedir_cambio("9001", date(2026, 9, 17), time(14), time(22), "x", "sup", **base)
+    s.guardar_parametros(1, None, ["Médico"], ["Otro"], True, "admin")
+    with pytest.raises(ValueError, match="motivo de la excepción"):
+        s.resolver_cambio(tercero.id, True, "rrhh", puede_exceptuar=True)

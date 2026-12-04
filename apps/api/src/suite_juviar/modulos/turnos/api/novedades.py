@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import asdict, fields, is_dataclass
 from datetime import date, time
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
@@ -27,7 +27,18 @@ APROBAR = "turnos.cambios.aprobar"
 EXCEPCION = "turnos.cambios.excepcion"
 BANCO = "turnos.banco.gestionar"
 PERMISOS = "turnos.permisos.gestionar"
+# Resolver un día ya pasado (regularización tardía) es de RRHH, como las imputaciones.
+TARDIO = "turnos.imputacion.aprobar"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+SectorPropio = Annotated[str, Header(alias="X-Sector-Simulado")]
+
+
+def alcance_sector(sesion, propio: str) -> str | None:
+    """RRHH ve a todo el personal; cualquier otro perfil, sólo a su sector."""
+    es_rrhh = any(sesion.puede(p) for p in (TARDIO, BANCO, PERMISOS))
+    return None if es_rrhh else propio
 
 
 class PedidoCambioEntrada(BaseModel):
@@ -140,8 +151,9 @@ def crear_router_novedades(servicio: GestionarNovedades) -> APIRouter:
             entrada.origenes_credito, entrada.permiso_con_goce_por_defecto, sesion.actor)))
 
     @app.get("/personas/{legajo}", dependencies=[Depends(alguno)])
-    def persona(legajo: str, fecha: date | None = None):
-        datos = asdict(hacer(lambda: servicio.persona(legajo)))
+    def persona(legajo: str, sesion: SesionActual, sector_propio: SectorPropio = "Bodega",
+                fecha: date | None = None):
+        datos = asdict(hacer(lambda: servicio.persona_en_alcance(legajo, alcance_sector(sesion, sector_propio))))
         plan = servicio.turnos.cronograma_del_dia(datos["legajo"], fecha) if fecha else None
         cambios = servicio.cambios_del_mes(datos["legajo"], fecha) if fecha else 0
         return {**datos, "turno_desde": plan.desde if plan else None, "turno_hasta": plan.hasta if plan else None,
@@ -149,30 +161,40 @@ def crear_router_novedades(servicio: GestionarNovedades) -> APIRouter:
 
     # --- Cambios de turno ---------------------------------------------------------------
     @app.get("/cambios-turno", dependencies=[Depends(exigir_permiso(LEER))])
-    def listar_cambios(desde: date | None = None, hasta: date | None = None, sector: str | None = None,
-                       empresa: str | None = None, estado: EstadoCambioTurno | None = None,
-                       legajo: str | None = None):
+    def listar_cambios(sesion: SesionActual, sector_propio: SectorPropio = "Bodega", desde: date | None = None,
+                       hasta: date | None = None, sector: str | None = None, empresa: str | None = None,
+                       estado: EstadoCambioTurno | None = None, legajo: str | None = None):
+        propio = alcance_sector(sesion, sector_propio)
+        if propio:
+            if sector and sector.casefold() != propio.casefold():
+                raise HTTPException(403, "El supervisor sólo puede ver su sector.")
+            sector = propio
         inicio, fin = (desde, hasta) if desde or hasta else (None, None)
         return [plano(c) for c in servicio.listar_cambios(
             desde=inicio, hasta=fin, sector=sector, empresa=empresa, estado=estado, legajo=legajo)]
 
     @app.post("/cambios-turno", dependencies=[Depends(exigir_permiso(PEDIR))])
-    def pedir_cambio(entrada: PedidoCambioEntrada, sesion: SesionActual):
+    def pedir_cambio(entrada: PedidoCambioEntrada, sesion: SesionActual, sector_propio: SectorPropio = "Bodega"):
         return plano(hacer(lambda: servicio.pedir_cambio(
             entrada.legajo, entrada.fecha, entrada.desde_nuevo, entrada.hasta_nuevo, entrada.motivo, sesion.actor,
             desde_original=entrada.desde_original, hasta_original=entrada.hasta_original,
             companero=entrada.companero, excepcion_motivo=entrada.excepcion_motivo,
-            puede_exceptuar=sesion.puede(EXCEPCION))))
+            puede_exceptuar=sesion.puede(EXCEPCION), sector=alcance_sector(sesion, sector_propio))))
 
     @app.post("/cambios-turno/{cambio_id}/resolver", dependencies=[Depends(exigir_permiso(APROBAR))])
-    def resolver_cambio(cambio_id: str, entrada: ResolucionCambioEntrada, sesion: SesionActual):
+    def resolver_cambio(cambio_id: str, entrada: ResolucionCambioEntrada, sesion: SesionActual,
+                        sector_propio: SectorPropio = "Bodega"):
         return plano(hacer(lambda: servicio.resolver_cambio(
             cambio_id, entrada.aprobar, sesion.actor, entrada.motivo, excepcion_motivo=entrada.excepcion_motivo,
-            puede_exceptuar=sesion.puede(EXCEPCION))))
+            puede_exceptuar=sesion.puede(EXCEPCION), puede_tardio=sesion.puede(TARDIO),
+            sector=alcance_sector(sesion, sector_propio))))
 
     @app.post("/cambios-turno/{cambio_id}/anular", dependencies=[Depends(exigir_alguno(PEDIR, APROBAR))])
-    def anular_cambio(cambio_id: str, entrada: MotivoEntrada, sesion: SesionActual):
-        return plano(hacer(lambda: servicio.anular_cambio(cambio_id, sesion.actor, entrada.motivo)))
+    def anular_cambio(cambio_id: str, entrada: MotivoEntrada, sesion: SesionActual,
+                      sector_propio: SectorPropio = "Bodega"):
+        return plano(hacer(lambda: servicio.anular_cambio(
+            cambio_id, sesion.actor, entrada.motivo, puede_tardio=sesion.puede(TARDIO),
+            sector=alcance_sector(sesion, sector_propio))))
 
     # --- Banco de horas -----------------------------------------------------------------
     banco = [Depends(exigir_permiso(BANCO))]

@@ -86,6 +86,11 @@ class GestionarNovedades:
             raise LookupError(f"No encontramos el legajo {legajo} entre el personal activo.")
         return DatosPersona(encontrada.legajo, encontrada.nombre_completo, encontrada.sector, encontrada.empresa)
 
+    def persona_en_alcance(self, legajo: str, sector: str | None) -> DatosPersona:
+        persona = self.persona(legajo)
+        _en_sector(persona, sector)
+        return persona
+
     # --- Parámetros -------------------------------------------------------------------
     def parametros(self) -> ParametrosNovedades:
         return self.estado.parametros.get("novedades") or ParametrosNovedades()
@@ -126,8 +131,9 @@ class GestionarNovedades:
     def pedir_cambio(self, legajo: str, fecha: date, desde_nuevo: time, hasta_nuevo: time, motivo: str,
                      actor: str, *, desde_original: time | None = None, hasta_original: time | None = None,
                      companero: str | None = None, excepcion_motivo: str | None = None,
-                     puede_exceptuar: bool = False) -> PedidoCambioTurno:
+                     puede_exceptuar: bool = False, sector: str | None = None) -> PedidoCambioTurno:
         persona = self.persona(legajo)
+        _en_sector(persona, sector)
         motivo = _exigir(motivo, "Contá el motivo del cambio.")
         plan = self.turnos.cronograma_del_dia(persona.legajo, fecha)
         if desde_original is None or hasta_original is None:
@@ -143,6 +149,7 @@ class GestionarNovedades:
             otro = self.persona(_texto(companero))
             if otro.legajo == persona.legajo:
                 raise ValueError("El compañero del intercambio tiene que ser otra persona.")
+            _en_sector(otro, sector)
         excepcion = self._excepcion(persona.legajo, fecha, excepcion_motivo, puede_exceptuar)
         pedido = PedidoCambioTurno(
             persona, fecha, desde_original, hasta_original, desde_nuevo, hasta_nuevo, motivo, actor,
@@ -152,6 +159,8 @@ class GestionarNovedades:
 
     def _excepcion(self, legajo: str, fecha: date, motivo: str | None, puede_exceptuar: bool,
                    excluir: str | None = None, estados=ACTIVOS) -> str | None:
+        if _texto(motivo) and not puede_exceptuar:
+            raise PermissionError("Marcar una excepción al tope de cambios de turno es algo que sólo hace RRHH.")
         tope = self.parametros().tope_cambios_mes
         if self.cambios_del_mes(legajo, fecha, excluir=excluir, estados=estados) < tope:
             return _texto(motivo) or None
@@ -163,24 +172,51 @@ class GestionarNovedades:
             raise PermissionError("Pasar el tope de cambios de turno es una excepción que sólo marca RRHH.")
         return _texto(motivo)
 
-    def _cambio(self, cambio_id: str) -> PedidoCambioTurno:
+    def _cambio(self, cambio_id: str, sector: str | None = None) -> PedidoCambioTurno:
         cambio = self.estado.cambios_turno.get(cambio_id)
         if cambio is None:
             raise LookupError("No existe ese cambio de turno.")
+        _en_sector(cambio.persona, sector)
+        if cambio.companero:
+            _en_sector(cambio.companero, sector)
         return cambio
 
+    def _exigir_tardio(self, fecha: date, puede_tardio: bool) -> None:
+        if self.turnos.dia_cerrado(fecha) and not puede_tardio:
+            raise PermissionError(
+                "Ese día ya pasó: el cambio quedaría como regularización tardía y eso lo resuelve RRHH.")
+
+    def _excepcion_al_aprobar(self, cambio: PedidoCambioTurno, motivo: str | None,
+                              puede_exceptuar: bool) -> str | None:
+        """El tope se vuelve a mirar al aprobar, contra los cambios ya aprobados del mes."""
+        if _texto(motivo) and not puede_exceptuar:
+            raise PermissionError("Marcar una excepción al tope de cambios de turno es algo que sólo hace RRHH.")
+        tope = self.parametros().tope_cambios_mes
+        aprobados = self.cambios_del_mes(cambio.persona.legajo, cambio.fecha, excluir=cambio.id,
+                                         estados=(EstadoCambioTurno.APROBADO,))
+        if aprobados < tope:
+            return None
+        if not puede_exceptuar:
+            raise PermissionError(
+                f"Esta persona ya tiene {aprobados} cambio(s) aprobado(s) en el mes (tope {tope}): "
+                "aprobarlo es una excepción que sólo hace RRHH.")
+        excepcion = _texto(motivo) or cambio.excepcion_motivo
+        if not excepcion:
+            raise ValueError(f"Ya llegó al tope de {tope} cambio(s) en el mes: indicá el motivo de la excepción.")
+        return excepcion
+
     def resolver_cambio(self, cambio_id: str, aprobar: bool, actor: str, motivo: str | None = None,
-                        *, excepcion_motivo: str | None = None, puede_exceptuar: bool = False) -> PedidoCambioTurno:
-        cambio = self._cambio(cambio_id)
+                        *, excepcion_motivo: str | None = None, puede_exceptuar: bool = False,
+                        puede_tardio: bool = True, sector: str | None = None) -> PedidoCambioTurno:
+        cambio = self._cambio(cambio_id, sector)
         if cambio.estado is not EstadoCambioTurno.PEDIDO:
             raise ValueError("Sólo se puede aprobar o rechazar un cambio que está pedido.")
         if not aprobar:
             cambio.motivo_resolucion = _exigir(motivo, "Contá por qué se rechaza.")
             cambio.estado = EstadoCambioTurno.RECHAZADO
         else:
-            excepcion = None if cambio.excepcion_motivo else self._excepcion(
-                cambio.persona.legajo, cambio.fecha, excepcion_motivo, puede_exceptuar,
-                excluir=cambio.id, estados=(EstadoCambioTurno.APROBADO,))
+            self._exigir_tardio(cambio.fecha, puede_tardio)
+            excepcion = self._excepcion_al_aprobar(cambio, excepcion_motivo, puede_exceptuar)
             notas = [self._reflejar(cambio.persona, cambio.fecha, cambio.desde_nuevo, cambio.hasta_nuevo, actor)]
             if cambio.companero:
                 notas.append(f"Compañero {cambio.companero.legajo}: " + self._reflejar(
@@ -194,12 +230,14 @@ class GestionarNovedades:
         self.estado.cambios_turno[cambio.id] = cambio
         return cambio
 
-    def anular_cambio(self, cambio_id: str, actor: str, motivo: str) -> PedidoCambioTurno:
-        cambio = self._cambio(cambio_id)
+    def anular_cambio(self, cambio_id: str, actor: str, motivo: str, *, puede_tardio: bool = True,
+                      sector: str | None = None) -> PedidoCambioTurno:
+        cambio = self._cambio(cambio_id, sector)
         motivo = _exigir(motivo, "Contá por qué se anula.")
         if cambio.estado not in ACTIVOS:
             raise ValueError("Sólo se puede anular un cambio pedido o aprobado.")
         if cambio.estado is EstadoCambioTurno.APROBADO:
+            self._exigir_tardio(cambio.fecha, puede_tardio)
             # Se vuelve al turno original con otra versión: el historial muestra las dos.
             nota = self._reflejar(cambio.persona, cambio.fecha, cambio.desde_original, cambio.hasta_original, actor)
             if cambio.companero:
@@ -368,6 +406,14 @@ class GestionarNovedades:
                  if desde <= p.fecha <= hasta and _coincide(p.persona, sector, empresa, legajo)
                  and (not _texto(motivo) or p.motivo.casefold() == _texto(motivo).casefold())]
         return sorted(filas, key=lambda p: (p.fecha, p.desde), reverse=True)
+
+
+def _en_sector(persona: DatosPersona, sector: str | None) -> None:
+    """Quien no es RRHH sólo opera sobre personas de su sector (como en el cronograma).
+
+    Se responde igual que si no existiera, para no revelar legajos de otros sectores."""
+    if sector and persona.sector.casefold() != sector.casefold():
+        raise LookupError(f"No encontramos el legajo {persona.legajo} entre el personal activo.")
 
 
 def _coincide(persona: DatosPersona, sector: str | None, empresa: str | None, legajo: str | None) -> bool:

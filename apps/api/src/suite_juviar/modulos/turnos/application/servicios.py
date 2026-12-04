@@ -63,6 +63,9 @@ class ConciliarTurnos:
         ))
         return nueva
 
+    def dia_cerrado(self, fecha: date) -> bool:
+        return fecha < self._ahora().date()
+
     def cronograma_del_dia(self, legajo: str, fecha: date) -> Cronograma | None:
         return next((x for x in self._cronogramas_activos()
                      if x.legajo == legajo and x.fecha == fecha), None)
