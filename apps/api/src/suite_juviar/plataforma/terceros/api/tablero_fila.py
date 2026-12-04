@@ -60,7 +60,7 @@ def _del_dia(momento: datetime | None, hoy: date) -> bool:
 
 ESTADO_ORGANICA = """
 SELECT s.sede, e.recibe, e.abierta, e.origen, e.desde, e.hasta, e.abierta_por, e.abierta_desde,
-       e.prioridad, e.quien_abre, e.modo_franjas
+       e.prioridad, e.quien_abre, e.modo_franjas, e.cosecha_cerrada, e.cosecha_cerrada_en
   FROM unnest(%(sedes)s::text[]) AS s(sede), fila.estado_organica(s.sede) e
 """
 
@@ -309,8 +309,9 @@ def mes_turnos(_: GestionaTurnos, sede: str, mes: str = Query(pattern=r"^\d{4}-\
     filas = _leer(
         """SELECT t.id, t.fecha, t.clientecuit, t.clientecodigo, t.camiones, t.camiones_usados,
                   t.kg_por_camion, t.declara_organica, t.estado, t.pedido_por, t.canal,
-                  p.razonsocial
+                  p.razonsocial, c.estado AS confirmacion, c.motivo AS confirmacion_motivo
              FROM fila.turno t LEFT JOIN fila.productor p ON p.clientecuit = t.clientecuit
+             LEFT JOIN fila.confirmacion c ON c.id = t.confirmacion_id
             WHERE t.sede = %(sede)s AND t.fecha >= %(inicio)s AND t.fecha < %(fin)s
             ORDER BY t.fecha, t.creado_en""",
         {"sede": sede, "inicio": inicio, "fin": fin},
@@ -329,6 +330,7 @@ def mes_turnos(_: GestionaTurnos, sede: str, mes: str = Query(pattern=r"^\d{4}-\
                 "codigo": f["clientecodigo"], "camiones": f["camiones"], "camiones_usados": f["camiones_usados"],
                 "kg_por_camion": f["kg_por_camion"], "organica": f["declara_organica"], "estado": f["estado"],
                 "pedido_por": f["pedido_por"], "canal": f["canal"],
+                "confirmacion": f["confirmacion"], "confirmacion_motivo": f["confirmacion_motivo"],
             } for f in del_dia],
         })
         dia = date.fromordinal(dia.toordinal() + 1)
@@ -344,9 +346,18 @@ def fijar_capacidad(entrada: CapacidadEntrada, sesion: GestionaTurnos):
     )
 
 
+def exigir_organica_abierta(sede: str) -> None:
+    """Con la cosecha orgánica cerrada (infra/051) la base lo toma como convencional: se avisa antes."""
+    filas = _leer("SELECT fila.cosecha_organica_cerrada(%(sede)s) AS cerrada", {"sede": sede})
+    if filas and filas[0]["cerrada"]:
+        raise HTTPException(409, "La cosecha orgánica de esta bodega está cerrada: anotalo como convencional.")
+
+
 @turnos.post("", status_code=201)
 def anotar_turno(entrada: TurnoEntrada, sesion: GestionaTurnos):
     _sede_valida(entrada.sede)
+    if entrada.organica:
+        exigir_organica_abierta(entrada.sede)
     return _escribir(
         """SELECT * FROM fila.reservar_turno_bodega(%(sede)s, %(fecha)s, %(cuit)s, %(codigo)s,
                %(camiones)s, %(kg)s, %(organica)s, %(actor)s)""",

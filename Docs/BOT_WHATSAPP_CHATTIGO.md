@@ -253,3 +253,21 @@ Plantillas nuevas, **todavía sin enviar a Meta**: `invitacion_contacto`, `camio
 `registrar_plantillas`) y `comprobante_descarga` (lleva un PDF de ejemplo: se carga a mano en el
 Administrador de WhatsApp con el mismo nombre y texto). Hasta que Meta las apruebe, sale el texto
 o el PDF solo, que llega si la persona escribió en las últimas 24 h.
+
+
+## «Confirmo» / «No puedo» (infra/051)
+
+Cuando la bodega pasa turnos por lluvia o cierra la cosecha orgánica, cada productor afectado
+recibe un aviso con dos botones de respuesta rápida, «Confirmo» y «No puedo», en cada celular
+activo con «pedir turnos» o «ver informes». Cada botón lleva el número del aviso
+(`cf:<confirmación>:si|no`), así la respuesta va al aviso correcto; escribir «Confirmo» o
+«No puedo» contesta el último aviso sin respuesta. Se puede cambiar de opinión mientras la bodega no
+lo haya resuelto. Lo que contesta queda en Gestión → Turnos de cosecha → Lluvia y avisos.
+
+Con la cosecha orgánica de una bodega cerrada, «Ofrecer uva» no pregunta si es orgánica: avisa que
+se toma como convencional.
+
+Plantillas nuevas, **todavía sin enviar a Meta** (las crea `registrar_plantillas`):
+`turno_reprogramado_lluvia` y `cosecha_organica_cerrada` (con los botones), `turno_suspendido_lluvia`
+y `reprogramacion_anulada`. Hasta que Meta las apruebe, sale el texto con los dos botones (llega si
+la persona escribió en las últimas 24 h).

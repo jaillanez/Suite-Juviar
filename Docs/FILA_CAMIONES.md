@@ -94,3 +94,29 @@ Aplicar `infra/038_ofertas_uva.sql` en la DMZ antes de desplegar el bot y Gesti�
 
 Aplicar `infra/050_fase1_fila_dmz.sql` en la DMZ y `infra/050_fase1_fila_suite.sql` en Suite antes
 de desplegar. La fila instala `segno` (QR del ticket) desde su `pyproject.toml`.
+
+## Fase 2: cierre de la orgánica, día de lluvia y confirmaciones (infra/051)
+
+- **Cerrar cosecha orgánica** (por bodega y temporada): desde Gestión → Turnos de cosecha → Sesión
+  orgánica (perfil Bodega), desde el tablero de la fila (Báscula) o desde la consola del portón
+  (guardia). Báscula y la guardia sólo si los parámetros los dejan abrir la sesión. Antes de cerrar
+  se ve cuántos turnos y ofertas orgánicos pasan a convencional. Al cerrar: se cierra la sesión
+  abierta, los turnos orgánicos de hoy en adelante y las ofertas orgánicas sin terminar pasan a
+  convencional (queda en `fila.evento`), y cada productor recibe un aviso para que confirme. Con la
+  cosecha cerrada no se abre la sesión, la orgánica no pasa adelante y todo lo nuevo de esa bodega
+  (bot, Gestión, fila) entra como convencional. **Reabrir** sólo desde Gestión (perfil Bodega):
+  vuelve a orgánico lo que se pasó, si no se descargó y el certificado sigue vigente.
+- **Día de lluvia** (Gestión → Turnos de cosecha → Lluvia y avisos, perfil Bodega): se elige el día
+  y se ve antes a qué día pasa cada turno. Ningún día se pasa de su capacidad, no se usan domingos
+  y se busca lugar en los próximos N días hábiles (parámetro por bodega, 6 por defecto). Estrategia
+  por bodega: «Repartir en los próximos días con cupo» (por defecto: cada turno al primer día con
+  lugar, primero la orgánica y después en el orden en que se anotaron) o «Correr todo al día
+  siguiente hábil con cupo». Los turnos que ya descargaron camiones ese día no se mueven; los que
+  no entran se suspenden y quedan para reasignar. Se puede **deshacer** la última reprogramación
+  mientras no haya llegado ningún camión de los turnos movidos y el día de lluvia no haya pasado.
+- **Respuestas**: «Productores que no pueden» lista a los que contestaron «No puedo» y los turnos sin
+  lugar, hasta que la bodega los marca como reasignados. El calendario muestra la respuesta de cada
+  turno.
+
+Aplicar `infra/051_fase2_fila.sql` en la DMZ antes de desplegar (sólo DMZ: los permisos de Gestión
+están en el código).

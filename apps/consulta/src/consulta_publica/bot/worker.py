@@ -34,7 +34,15 @@ from .dialogo import (
 )
 from .estadisticas import formatear_kg, resumir
 from .graficos import generar as generar_grafico
-from .plantillas import COMPROBANTE_DESCARGA, INVITACION_CONTACTO, LLEGADA_MICRO, MANTENIMIENTO_SEMANAL, armar
+from .plantillas import (
+    COMPROBANTE_DESCARGA,
+    CONFIRMO,
+    INVITACION_CONTACTO,
+    LLEGADA_MICRO,
+    MANTENIMIENTO_SEMANAL,
+    NO_PUEDO,
+    armar,
+)
 from .reporte_pdf import Comprobante, generar_comprobante, nombre_comprobante
 from .reporte_pdf import generar as generar_reporte
 from .turnos import NOMBRE_SEDE
@@ -310,6 +318,8 @@ def procesar_una_vez(bot: RepositorioBot, consultas, salida, maximo_hora: int = 
                 continue
             bot.cerrar(pendiente.id, "respondido", respuesta=texto, wamid_salida=wamid)
             continue
+        if not _con_archivo(pendiente) and atender_confirmacion(bot, salida, pendiente):
+            continue
         if not _con_archivo(pendiente) and atender_invitacion(bot, salida, pendiente):
             continue
         cuentas = bot.cuentas(pendiente.telefono)
@@ -395,6 +405,89 @@ def procesar_una_vez(bot: RepositorioBot, consultas, salida, maximo_hora: int = 
         bot.cerrar(pendiente.id, "respondido", respuesta=texto, wamid_salida=wamid)
     return (len(pendientes) + enviar_avisos(bot, salida) + enviar_avisos_personal(bot, salida)
             + enviar_comprobantes_automaticos(bot, salida, base_archivos))
+
+
+# --- «Confirmo» / «No puedo» después de la lluvia o del cierre de la orgánica (infra/051) ----
+
+_DATO_CONFIRMACION = re.compile(r"cf:(\d{1,18}):(si|no)")
+_CONFIRMA = {"confirmo", "confirmar", "si confirmo", "confirmado"}
+_NO_PUEDE = {"no puedo", "no puedo ir", "no voy a poder", "no podemos"}
+
+
+def respuesta_confirmacion(texto: str | None) -> tuple[int | None, bool] | None:
+    """(confirmación, confirma) si el mensaje es la respuesta a un aviso con «Confirmo» / «No puedo».
+    El botón de la plantilla trae a qué aviso responde; escrito a mano (o con los botones que salen
+    cuando Meta todavía no aprobó la plantilla) responde al último aviso sin contestar."""
+    crudo = (texto or "").strip()
+    dato = _DATO_CONFIRMACION.fullmatch(crudo)
+    if dato:
+        return int(dato.group(1)), dato.group(2) == "si"
+    limpio = " ".join(re.sub(r"[^\w ]+", " ", crudo.removeprefix("op:").casefold()).split())
+    limpio = limpio.replace("í", "i")
+    if limpio in _CONFIRMA:
+        return None, True
+    if limpio in _NO_PUEDE:
+        return None, False
+    return None
+
+
+def texto_confirmacion(resultado: dict) -> str:
+    estado, motivo = resultado.get("estado"), resultado.get("motivo")
+    if estado == "confirmado":
+        if motivo == "cierre_organica":
+            return "¡Gracias! Quedó anotado: tu uva se recibe como convencional, en los mismos días."
+        detalle = (resultado.get("detalle") or "").strip()
+        return f"¡Gracias! Quedó confirmado. {detalle}.\nLo ves en «Mis turnos»." if detalle else (
+            "¡Gracias! Quedó confirmado. Lo ves en «Mis turnos».")
+    if estado == "no_puede":
+        if motivo == "cierre_organica":
+            return "Listo, le avisamos a la bodega que no estás de acuerdo. Te van a escribir."
+        return "Listo, le avisamos a la bodega que no podés. Te van a escribir para darte otro día."
+    return "Ese aviso ya no está vigente. Escribí «hola» para ver el menú."
+
+
+def atender_confirmacion(bot, salida, pendiente) -> bool:
+    """Si el mensaje contesta un aviso con «Confirmo» / «No puedo», lo anota. True si lo atendió."""
+    if not hasattr(bot, "confirmaciones_pendientes"):
+        return False
+    respuesta = respuesta_confirmacion(pendiente.texto)
+    if respuesta is None:
+        return False
+    confirmacion, confirma = respuesta
+    try:
+        if confirmacion is None:
+            pendientes = bot.confirmaciones_pendientes(pendiente.telefono)
+            if not pendientes:
+                return False  # «confirmo» sin aviso pendiente: sigue el diálogo de siempre
+            confirmacion = pendientes[0]["id"]
+        resultado = bot.responder_confirmacion(pendiente.telefono, confirmacion, confirma)
+    except (psycopg.Error, ValueError, OSError) as exc:
+        bot.reintentar(pendiente.id, str(exc), MAX_INTENTOS)
+        log.warning("confirmación (intento %s): %s", pendiente.intentos + 1, exc.__class__.__name__)
+        return True
+    texto = texto_confirmacion(resultado)
+    try:
+        wamid = salida.enviar_texto(pendiente.telefono, texto)
+    except (ErrorChattigo, transporte.ErrorTransporte, RuntimeError, ValueError, OSError) as exc:
+        # Ya quedó anotado: reintentar lo contestaría dos veces. Se cierra sin respuesta.
+        bot.cerrar(pendiente.id, "error", respuesta=texto, error=f"registrado; falló la respuesta: {exc}")
+        return True
+    bot.cerrar(pendiente.id, "respondido", respuesta=texto, wamid_salida=wamid)
+    return True
+
+
+def enviar_confirmacion(salida, aviso: dict, plantilla, valores: list[str]) -> tuple[str, str | None]:
+    """(wamid, nota). Plantilla con los botones «Confirmo» / «No puedo», cada uno con el número del
+    aviso. Si Meta no acepta la plantilla, sale el texto con los mismos dos botones (dentro de 24 h)."""
+    datos = [f"cf:{aviso['confirmacion_id']}:si", f"cf:{aviso['confirmacion_id']}:no"]
+    try:
+        return salida.enviar_plantilla(aviso["telefono"], plantilla.nombre, plantilla.idioma, valores,
+                                       respuestas=datos), None
+    except ErrorChattigo as exc:
+        codigo = getattr(exc, "codigo", None)
+        log.warning("plantilla %s no salió (%s): sale como texto con botones", plantilla.nombre, codigo)
+        _, wamid = enviar_con_opciones(salida, aviso["telefono"], aviso["texto"], [CONFIRMO, NO_PUEDO])
+        return wamid, f"plantilla {plantilla.nombre} rechazada ({codigo}); salió como texto"
 
 
 # --- «Mis contactos»: la respuesta de quien fue invitado (infra/050) -----------------------
@@ -669,8 +762,18 @@ def enviar_avisos(bot, salida) -> int:
     hecho, así el ciclo principal no se queda girando sin pausa."""
     if not hasattr(bot, "tomar_avisos"):
         return 0
+
+    def enviar(aviso: dict) -> tuple[str, str | None]:
+        # Lluvia y cierre de la orgánica (infra/051): con los botones «Confirmo» / «No puedo».
+        armada = armar(aviso.get("plantilla"), aviso.get("parametros"))
+        if aviso.get("confirmacion_id") and armada and armada[0].respuestas:
+            if hasattr(salida, "enviar_plantilla"):
+                return enviar_confirmacion(salida, aviso, *armada)
+            return enviar_con_opciones(salida, aviso["telefono"], aviso["texto"], [CONFIRMO, NO_PUEDO])[1], None
+        return enviar_aviso(salida, aviso["telefono"], aviso["texto"], aviso.get("plantilla"), aviso.get("parametros"))
+
     return _enviar_cola(bot.tomar_avisos, bot.marcar_aviso, salida, lambda aviso: aviso["texto"],
-                        lambda aviso: (aviso.get("plantilla"), aviso.get("parametros")))
+                        lambda aviso: (aviso.get("plantilla"), aviso.get("parametros")), enviar)
 
 
 def enviar_avisos_personal(bot, salida) -> int:

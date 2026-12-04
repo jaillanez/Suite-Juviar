@@ -633,9 +633,15 @@ def _resumen(cuenta: Cuenta, borrador: Borrador, aviso: str = "") -> Respuesta:
 
 
 def _despues_de_sede(cuenta: Cuenta, borrador: Borrador, ctx: _Contexto) -> Respuesta:
-    """Orgánica se pregunta antes de las variedades, y sólo a quien tiene certificado."""
+    """Orgánica se pregunta antes de las variedades, y sólo a quien tiene certificado. Si la bodega
+    ya cerró la cosecha orgánica (infra/051), no se pregunta: la oferta va como convencional."""
     assert ctx.turnos is not None
     if ctx.turnos.tiene_organico(cuenta.clientecuit, ctx.hoy_turnos):
+        cerrada = getattr(ctx.turnos, "organica_cerrada", None)
+        if borrador.sede and cerrada is not None and cerrada(borrador.sede):
+            aviso = (f"La bodega {NOMBRE_SEDE.get(borrador.sede, borrador.sede)} ya cerró la cosecha orgánica: "
+                     "esta oferta se toma como uva convencional.")
+            return _pedir_variedad(cuenta, replace(borrador, organica=False), ctx, aviso)
         return _pedir_organica(cuenta, borrador)
     return _pedir_variedad(cuenta, replace(borrador, organica=None), ctx)
 
