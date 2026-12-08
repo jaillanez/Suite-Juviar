@@ -8,6 +8,7 @@ import { ParametrosRemitos } from "./remitos-gestion";
 import { ParametrosCostos } from "./activos-gestion";
 import { ParametrosPreventivo } from "./preventivo-gestion";
 import { ParametrosCentros, ParametrosOrdenes } from "./ordenes-gestion";
+import { ParametrosPanol } from "./panol-gestion";
 import { ParametrosControlesArca } from "./controles-arca-gestion";
 import { ParametrosTurnos } from "./turnos-novedades";
 import { ParametrosFilaUva } from "./fila-uva";
@@ -184,7 +185,7 @@ function ParametrosRrhh() {
   </section>;
 }
 
-const PESTANAS = [["correo", "Correo de RRHH"], ["rrhh", "Legajo y capacitaciones"], ["nexus", "Excel de Nexus"], ["examenes", "Exámenes periódicos"], ["remitos", "Remitos"], ["preventivo", "Mantenimiento preventivo"], ["costos", "Costos de equipos"], ["centros", "Centros de costos"], ["ordenes", "Órdenes de trabajo"], ["mosto", "Mosto"], ["arca", "Controles ARCA"], ["micro", "Micro del personal"], ["turnos", "Turnos y permisos"], ["fila", "Fila de uva"], ["impresora", "Impresora de etiquetas"]] as const;
+const PESTANAS = [["correo", "Correo de RRHH"], ["rrhh", "Legajo y capacitaciones"], ["nexus", "Excel de Nexus"], ["examenes", "Exámenes periódicos"], ["remitos", "Remitos"], ["preventivo", "Mantenimiento preventivo"], ["costos", "Costos de equipos"], ["centros", "Centros de costos"], ["ordenes", "Órdenes de trabajo"], ["panol", "Pañol"], ["mosto", "Mosto"], ["arca", "Controles ARCA"], ["micro", "Micro del personal"], ["turnos", "Turnos y permisos"], ["fila", "Fila de uva"], ["impresora", "Impresora de etiquetas"]] as const;
 type Pestana = (typeof PESTANAS)[number][0];
 
 export function ParametrosGestion() {
@@ -200,6 +201,7 @@ export function ParametrosGestion() {
     {pestana === "costos" && <ParametrosCostos />}
     {pestana === "centros" && <ParametrosCentros />}
     {pestana === "ordenes" && <ParametrosOrdenes />}
+    {pestana === "panol" && <ParametrosPanol />}
     {pestana === "mosto" && <ParametrosMosto />}
     {pestana === "arca" && <ParametrosControlesArca />}
     {pestana === "micro" && <MicroPersonal />}

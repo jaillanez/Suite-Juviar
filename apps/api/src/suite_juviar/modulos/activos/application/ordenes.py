@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterable
+from contextlib import nullcontext
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime
 from threading import RLock
@@ -28,6 +29,7 @@ from ..domain.ordenes import (
     numero_ot,
 )
 from ..domain.puertos import RepositorioOrdenes
+from .panol import GestionarPanol
 from .preventivo import EnviarCorreo, GestionarPreventivo
 from .servicios import fecha_local
 
@@ -56,6 +58,8 @@ class OrdenesDeTrabajo:
         self._celulares = celulares
         self._reloj = reloj
         self._bloqueo = RLock()
+        # Pañol: los repuestos que salen al cerrar y los vales de cada OT (lo conecta la app).
+        self.panol: GestionarPanol | None = None
 
     # --- Parámetros del aviso --------------------------------------------
     def parametros(self) -> ParametrosOrdenes:
@@ -134,8 +138,11 @@ class OrdenesDeTrabajo:
             orden = self.obtener(orden_id)
             if orden.estado not in {EstadoOT.PEDIDA, EstadoOT.APROBADA}:
                 raise ValueError(f"La {orden.ot} ya está {ESTADOS_OT_TEXTO[orden.estado].lower()}: no se puede rechazar.")
-            return self._guardar(replace(orden, estado=EstadoOT.RECHAZADA, rechazo_motivo=motivo.strip()[:300],
-                                         rechazada_por=actor, rechazada_en=self._reloj()))
+            orden = self._guardar(replace(orden, estado=EstadoOT.RECHAZADA, rechazo_motivo=motivo.strip()[:300],
+                                          rechazada_por=actor, rechazada_en=self._reloj()))
+        if self.panol is not None:
+            self.panol.anular_de_orden(orden.id, f"La {orden.ot} fue rechazada.", actor)
+        return orden
 
     def empezar(self, orden_id: str, actor: str) -> OrdenTrabajo:
         with self._bloqueo:
@@ -148,21 +155,34 @@ class OrdenesDeTrabajo:
                                          iniciada_en=self._reloj()))
 
     def cerrar(self, orden_id: str, actor: str, *, fecha: date, hecho_por: str, trabajo_realizado: str,
-               minutos: int | None = None, repuestos: Iterable[RepuestoCambiado] = ()) -> OrdenTrabajo:
-        """Se cierra una aprobada o en curso. Lo hecho queda como trabajo en planta del equipo."""
+               minutos: int | None = None, repuestos: Iterable[RepuestoCambiado] = (),
+               panol: Iterable[tuple[str, float]] = (), bodega_panol: str = "") -> OrdenTrabajo:
+        """Se cierra una aprobada o en curso. Lo hecho queda como trabajo en planta del equipo.
+        `repuestos`: los cargados a mano (sin pañol). `panol`: (insumo, cantidad) que salen del pañol de
+        `bodega_panol` (sin bodega, la del equipo): descuentan stock y su costo suma al equipo."""
+        panol = list(panol)
+        if panol and self.panol is None:
+            raise ValueError("El pañol no está disponible.")
         if not trabajo_realizado.strip():
             raise ValueError("Contá qué trabajo se hizo.")
-        with self._bloqueo:
+        # Con el pañol bloqueado: entre controlar el stock y sacarlo no entra otro movimiento.
+        with self._bloqueo, (self.panol.bloqueo if self.panol is not None else nullcontext()):
             orden = self.obtener(orden_id)
             if orden.estado not in {EstadoOT.APROBADA, EstadoOT.EN_CURSO}:
                 raise ValueError(f"Sólo se cierra una orden aprobada o en curso; la {orden.ot} está "
                                  f"{ESTADOS_OT_TEXTO[orden.estado].lower()}.")
+            if panol and self.panol is not None:
+                bodega_panol = bodega_panol or self.panol.bodega_del_equipo(orden.codigo)
+                self.panol.validar_salida(bodega_panol, panol)
             hecho = self.preventivo.registrar(
                 orden.codigo, None, fecha, hecho_por, actor, otro=f"{orden.ot}: {orden.pedido}"[:200],
                 minutos=minutos, observaciones=trabajo_realizado, repuestos=tuple(repuestos))
-            return self._guardar(replace(orden, estado=EstadoOT.CERRADA, cerrada_por=actor, cerrada_en=self._reloj(),
-                                         fecha_trabajo=fecha, trabajo_realizado=trabajo_realizado.strip()[:1000],
-                                         hecho_id=hecho.id))
+            orden = self._guardar(replace(
+                orden, estado=EstadoOT.CERRADA, cerrada_por=actor, cerrada_en=self._reloj(), fecha_trabajo=fecha,
+                trabajo_realizado=trabajo_realizado.strip()[:1000], hecho_id=hecho.id))
+            if panol and self.panol is not None:
+                self.panol.salida_de_orden(orden.id, orden.ot, orden.codigo, bodega_panol, panol, actor)
+            return orden
 
     def _guardar(self, orden: OrdenTrabajo) -> OrdenTrabajo:
         self.repo.ordenes[orden.id] = orden
@@ -177,7 +197,11 @@ class OrdenesDeTrabajo:
                 "descripcion": activo.descripcion if activo else "",
                 "minutos": hecho.minutos if hecho else None, "hecho_por": hecho.hecho_por if hecho else "",
                 "repuestos": [asdict(r) for r in hecho.repuestos] if hecho else [],
-                "costo_repuestos": hecho.costo_repuestos if hecho else 0}
+                "costo_repuestos": hecho.costo_repuestos if hecho else 0, **self._panol_de(orden)}
+
+    def _panol_de(self, orden: OrdenTrabajo) -> dict[str, Any]:
+        vales = self.panol.de_orden(orden.id) if self.panol is not None else []
+        return {"vales": vales, "costo_panol": round(sum(v["costo"] for v in vales if v["estado"] == "entregado"), 2)}
 
     def listar(self, estado: str | None = None, desde: date | None = None, hasta: date | None = None,
                codigo: str | None = None) -> list[dict[str, Any]]:

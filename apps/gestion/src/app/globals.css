@@ -1058,6 +1058,10 @@ th button {
 .estado-ot-en_curso { background: #ece6fa; color: #4b2f8a; }
 .estado-ot-cerrada { background: #e3f1e9; color: #1f5c45; }
 .estado-ot-rechazada { background: #eceeed; color: #5b6b64; }
+.estado-vale-pendiente { background: #fff1cf; color: #76500b; }
+.estado-vale-entregado { background: #e3f1e9; color: #1f5c45; }
+.estado-vale-anulado { background: #eceeed; color: #5b6b64; }
+.item-panol { display: grid; grid-template-columns: minmax(0, 1fr) 110px 40px; gap: 6px; align-items: center; margin-bottom: 6px; }
 .texto-alerta { color: #8a1c12; font-weight: 600; }
 .periodo-compacto { padding-top: 14px; padding-bottom: 14px; margin-bottom: 16px; }
 .periodo-compacto h3 { margin: 0 0 4px; }

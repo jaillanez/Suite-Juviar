@@ -16,6 +16,7 @@ from .modelos import (
     TipoActivo,
 )
 from .ordenes import OrdenTrabajo, ParametrosOrdenes
+from .panol import AvisoPanol, Insumo, KitTarea, MovimientoPanol, ParametrosPanol, Vale
 from .preventivo import (
     AjusteTarea,
     EnvioAviso,
@@ -59,6 +60,16 @@ class RepositorioCostos(Protocol):
 class RepositorioOrdenes(Protocol):
     ordenes: MutableMapping[str, OrdenTrabajo]
     parametros: MutableMapping[str, ParametrosOrdenes]
+
+
+class RepositorioPanol(Protocol):
+    insumos: MutableMapping[str, Insumo]
+    movimientos: MutableMapping[str, MovimientoPanol]
+    vales: MutableMapping[str, Vale]
+    kits: MutableMapping[str, KitTarea]  # por id de la tarea del preventivo
+    parametros: MutableMapping[str, ParametrosPanol]
+    avisos: MutableMapping[str, AvisoPanol]
+    ciclos: MutableMapping[str, str]  # ciclos del preventivo cuyo kit ya se pidió o avisó → id del vale o «aviso»
 
 
 class Impresora(Protocol):

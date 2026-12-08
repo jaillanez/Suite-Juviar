@@ -5,6 +5,7 @@ import { abrirArchivo, api } from "@/lib/api";
 import { normalizarCodigo } from "@/lib/codigos";
 import { hoyLocal, rangoMesActual } from "@/lib/fechas";
 import { Confirmacion, ErrorVisible, FormularioVentana as Formulario, Pestanas, Tabla, Vacio } from "./compartidos";
+import { EditarKit, leerKits, textoKit } from "./panol-gestion";
 
 type Tipo = { id: string; nombre: string };
 type Sector = { id: string; nombre: string; bodega: string; bodega_nombre: string };
@@ -356,9 +357,12 @@ function PlanPorTipo({ perfil, tipos }: { perfil: string; tipos: Tipo[] }) {
   const [error, setError] = useState(""); const [aviso, setAviso] = useState("");
   const [editando, setEditando] = useState<Tarea | "nueva" | null>(null); const [borrando, setBorrando] = useState<Tarea | null>(null); const [ejemplo, setEjemplo] = useState(false);
   const [frecuencia, setFrecuencia] = useState<FrecuenciaId>("dias");
+  // Kit del pañol de cada tarea (lo ve y lo arma quien planifica o gestiona el pañol).
+  const [kits, setKits] = useState<Awaited<ReturnType<typeof leerKits>> | null>(null); const [kitDe, setKitDe] = useState<Tarea | null>(null);
   useEffect(() => { if (!tipo && tipos[0]) setTipo(tipos[0].id); }, [tipos]);
   async function cargar() {
     try { setTareas(await api<Tarea[]>("activos/preventivo/tareas")); setError(""); } catch (x) { setTareas([]); setError(mensaje(x, "No se pudo leer el plan.")); }
+    leerKits().then(setKits).catch(() => setKits(null));
   }
   useEffect(() => { void cargar(); }, []);
   const propias = (tareas ?? []).filter(t => t.tipo_id === tipo);
@@ -376,7 +380,8 @@ function PlanPorTipo({ perfil, tipos }: { perfil: string; tipos: Tipo[] }) {
         { clave: "nombre", titulo: "Tarea", valor: t => <>{t.nombre}{t.ejemplo && <span className="marca-ejemplo" title="Cargada como ejemplo: revisala, cambiala o borrala">Ejemplo</span>}</> },
         { clave: "frecuencia_texto", titulo: "Frecuencia" },
         { clave: "pasos", titulo: "Pasos", valor: t => t.pasos.length ? <ul className="pasos-lista">{t.pasos.map(p => <li key={p}>{p}</li>)}</ul> : "—" },
-        ...(planificar ? [{ clave: "id" as const, titulo: "", valor: (t: Tarea) => <div className="acciones-fila"><button onClick={e => { e.stopPropagation(); abrir(t); }}>Editar</button><button className="peligro" onClick={e => { e.stopPropagation(); setBorrando(t); }}>Borrar</button></div> }] : []),
+        ...(kits ? [{ clave: "cada" as const, titulo: "Kit del pañol", valor: (t: Tarea) => textoKit(kits[t.id]) || "—" }] : []),
+        ...(planificar ? [{ clave: "id" as const, titulo: "", valor: (t: Tarea) => <div className="acciones-fila"><button onClick={e => { e.stopPropagation(); abrir(t); }}>Editar</button><button onClick={e => { e.stopPropagation(); setAviso(""); setKitDe(t); }}>Kit</button><button className="peligro" onClick={e => { e.stopPropagation(); setBorrando(t); }}>Borrar</button></div> }] : []),
       ]} /> : <Vacio>Este tipo todavía no tiene tareas.</Vacio>}
     </>}
     {editando && <Formulario titulo={editando === "nueva" ? "Nueva tarea" : `Editar «${editando.nombre}»`} boton="Guardar" tamano="ancha" cerrar={() => setEditando(null)} enviar={async f => {
@@ -393,6 +398,7 @@ function PlanPorTipo({ perfil, tipos }: { perfil: string; tipos: Tipo[] }) {
       <label>Pasos para tildar (uno por renglón, opcional)<textarea name="pasos" rows={6} defaultValue={editando === "nueva" ? "" : editando.pasos.join("\n")} placeholder={"Revisar pérdidas\nEngrasar rodamientos"} /></label>
       {editando !== "nueva" && editando.ejemplo && <p className="ayuda">Al guardarla deja de figurar como ejemplo.</p>}
     </Formulario>}
+    {kitDe && <EditarKit tarea={kitDe} kit={kits?.[kitDe.id]} cerrar={() => setKitDe(null)} guardado={() => { setKitDe(null); setAviso("Kit guardado."); void cargar(); }} />}
     <Confirmacion abierto={borrando !== null} titulo="Borrar tarea" detalle={`Se borra «${borrando?.nombre}» del plan de todos los equipos del tipo. Lo que ya se registró como hecho queda en el historial.`} cancelar={() => setBorrando(null)} confirmar={async () => {
       const t = borrando!; setBorrando(null);
       try { await api(`activos/preventivo/tareas/${t.id}`, { method: "DELETE" }); setAviso("Tarea borrada."); await cargar(); } catch (x) { setError(mensaje(x, "No se pudo borrar.")); }

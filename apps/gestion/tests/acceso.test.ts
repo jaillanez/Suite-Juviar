@@ -15,8 +15,13 @@ test("sólo el perfil médico recibe la sección Salud", () => {
 });
 
 test("el menú se construye con secciones permitidas", () => {
-  assert.deepEqual(perfiles.COMPRAS.secciones, ["inicio", "epp", "analitica", "mosto", "controles", "configuracion"]);
+  assert.deepEqual(perfiles.COMPRAS.secciones, ["inicio", "epp", "analitica", "mosto", "activos", "controles", "configuracion"]);
   assert.equal(puedeEntrar("SUPERVISOR", "turnos"), true);
+});
+
+test("el pañolero sólo entra a Equipos y activos (el pañol)", () => {
+  assert.deepEqual(perfiles.PANOL.secciones, ["inicio", "activos", "configuracion"]);
+  assert.equal(puedeEntrar("PANOL", "epp"), false);
 });
 
 test("Producción queda integrada para campo, báscula y administración de bodega", () => {

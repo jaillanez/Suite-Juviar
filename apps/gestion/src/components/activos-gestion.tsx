@@ -8,6 +8,7 @@ import { Confirmacion, ErrorVisible, FormularioVentana as Formulario, Pestanas, 
 import { LectorCamara } from "./lector-camara";
 import { archivoParaEnviar, CamposArchivo, RemitosGestion } from "./remitos-gestion";
 import { dia, EditorRepuestos, MEDIDORES, PlanDelEquipo, PreventivoGestion, repuestosParaEnviar, type Medidor, type Repuesto, type RepuestoEditable } from "./preventivo-gestion";
+import { PanolGestion, PedirVale, puedePedirPanol } from "./panol-gestion";
 import { FiltroCentro, FormularioOC, GastosPorCentro, leerCentros, OrdenesTaller, OrdenesTrabajo, PedirOrden, puedeCargarOC, SelectorCentro, TextoOC, type CentroCosto, type DatosOC } from "./ordenes-gestion";
 
 type Tipo = { id: string; nombre: string; prefijo: string };
@@ -27,9 +28,10 @@ const ORIGEN_LECTURA: Record<string, string> = { mantenimiento: "Un mantenimient
 type Movimiento = { tipo: string; fecha: string; actor: string; desde_sector: string; hacia_sector: string; detalle: string };
 type Adjunto = { id: string; clase: "presupuesto" | "factura"; tipo: string; nombre: string; monto: number | null; numero: string; origen: string; cargado_por: string; cargado_en: string };
 type Reparacion = DatosOC & { id: string; ott: string; taller: string; motivo: string; salida_en: string; regreso_en: string | null; costo: number | null; trabajo_realizado: string; empresa: string | null; repuestos: Repuesto[]; adjuntos: Adjunto[] };
-type LineaGasto = { fecha: string; origen: "taller" | "mantenimiento"; ott: string; que: string; detalle: string; minutos: number | null; taller: number | null; repuestos: number; mano_de_obra: number | null; total: number; en_taller: boolean };
+type LineaGasto = { fecha: string; origen: "taller" | "mantenimiento" | "panol"; ott: string; que: string; detalle: string; minutos: number | null; taller: number | null; repuestos: number; mano_de_obra: number | null; total: number; en_taller: boolean };
 type Gastos = {
   codigo: string; descripcion: string; valor: number | null; taller: number; reparaciones: number; repuestos_taller: number; repuestos_propios: number;
+  repuestos_panol?: number; vales_panol?: number;
   mantenimientos: number; minutos: number; sin_tiempo: number; costo_hora: number | null; mano_de_obra: number | null; total: number;
   porcentaje: number | null; evaluar_reemplazo: boolean; aviso_activo: boolean; porcentaje_aviso: number;
   movimientos?: LineaGasto[]; por_anio?: Array<{ anio: number; total: number; minutos: number }>;
@@ -69,6 +71,7 @@ function GastosDelEquipo({ gastos }: { gastos: Gastos }) {
       <div><dt>Talleres externos</dt><dd>{pesos(gastos.taller)} · {gastos.reparaciones === 1 ? "1 reparación" : `${gastos.reparaciones} reparaciones`}</dd></div>
       <div><dt>Repuestos que cambió el taller</dt><dd>{pesos(gastos.repuestos_taller)} <small className="ayuda">(aparte de su factura)</small></dd></div>
       <div><dt>Repuestos de mantenimientos en planta</dt><dd>{pesos(gastos.repuestos_propios)} · {gastos.mantenimientos === 1 ? "1 mantenimiento" : `${gastos.mantenimientos} mantenimientos`}</dd></div>
+      <div><dt>Repuestos del pañol</dt><dd>{pesos(gastos.repuestos_panol ?? 0)} · {gastos.vales_panol === 1 ? "1 vale" : `${gastos.vales_panol ?? 0} vales`} <small className="ayuda">(al último precio de ingreso, menos lo devuelto)</small></dd></div>
       <div><dt>Tiempo de trabajo propio</dt><dd>{tiempo}{gastos.mano_de_obra != null ? ` · ${pesos(gastos.mano_de_obra)} (a ${pesos(gastos.costo_hora ?? 0)} la hora)` : gastos.minutos ? " · sin costo: el valor de la hora se carga en Parámetros" : ""}</dd></div>
       <div><dt>Total invertido</dt><dd><strong>{pesos(gastos.total)}</strong></dd></div>
       <div><dt>Valor del equipo</dt><dd>{gastos.valor != null ? pesos(gastos.valor) : "Sin cargar: cargá el valor del equipo para comparar"}</dd></div>
@@ -146,7 +149,7 @@ function SelectorSector({ sectores, nombre = "sector_id", excluir, etiqueta = "S
 
 function VentanaEquipo({ codigo, sectores, centros, perfil, cerrar, cambio, vistaInicial = "datos" }: { codigo: string; sectores: Sector[]; centros: CentroCosto[]; perfil: string; cerrar: () => void; cambio: () => void; vistaInicial?: "datos" | "gastos" | "reparaciones" }) {
   const [ficha, setFicha] = useState<Ficha | null>(null); const [error, setError] = useState(""); const [aviso, setAviso] = useState("");
-  const [accion, setAccion] = useState<"traslado" | "taller" | "regreso" | "editar" | "etiqueta" | "baja" | "horas" | "ot" | null>(null);
+  const [accion, setAccion] = useState<"traslado" | "taller" | "regreso" | "editar" | "etiqueta" | "baja" | "horas" | "ot" | "vale" | null>(null);
   const [ocDe, setOcDe] = useState<Reparacion | null>(null);
   const [vista, setVista] = useState<"datos" | "gastos" | "preventivo" | "reparaciones" | "historial">(vistaInicial);
   const [gastos, setGastos] = useState<Gastos | null>(null); const [adjuntando, setAdjuntando] = useState<Reparacion | null>(null);
@@ -177,6 +180,7 @@ function VentanaEquipo({ codigo, sectores, centros, perfil, cerrar, cambio, vist
           <button onClick={() => { setAviso(""); setAccion("etiqueta"); }}>Imprimir etiqueta</button>
           <button onClick={() => { setAviso(""); setAccion("editar"); }}>Editar datos</button>
           <button onClick={() => { setAviso(""); setAccion("ot"); }}>Pedir orden de trabajo</button>
+          {puedePedirPanol(perfil) && <button onClick={() => { setAviso(""); setAccion("vale"); }}>Pedir al pañol</button>}
         </>}
         {ficha.estado === "EN_PLANTA" && <>
           <button className="peligro" onClick={() => { setAviso(""); setAccion("baja"); }}>Dar de baja</button>
@@ -278,6 +282,7 @@ function VentanaEquipo({ codigo, sectores, centros, perfil, cerrar, cambio, vist
         <SelectorCentro centros={centros} actual={ficha.centro_costo_id ?? ""} />
         <CamposFicha equipo={ficha} />
       </Formulario>}
+      {accion === "vale" && <PedirVale codigo={ficha.codigo} cerrar={() => setAccion(null)} guardado={v => { setAccion(null); setAviso(`Se pidió el ${v.vale} al pañol.${v.sin_stock ? " Ojo: no alcanza el stock de algún insumo." : ""}`); }} />}
       {accion === "ot" && <PedirOrden codigo={ficha.codigo} cerrar={() => setAccion(null)} guardado={ot => { setAccion(null); setAviso(`Se pidió la ${ot.ot}. ${ot.aviso}`); }} />}
       {ocDe && <FormularioOC reparacion={ocDe} cerrar={() => setOcDe(null)} guardado={() => { setOcDe(null); void hecho("Orden de compra guardada."); }} />}
       {accion === "baja" && <Formulario titulo="Dar de baja" boton="Dar de baja" cerrar={() => setAccion(null)} enviar={async f => { await enviar("/baja", { motivo: f.get("motivo") }); await hecho("Equipo dado de baja."); }}>
@@ -322,13 +327,25 @@ function Catalogo<T extends Record<string, unknown> & { id: string; nombre: stri
 }
 
 export function ActivosGestion({ perfil }: { perfil: string }) {
-  // Compras sólo carga la orden de compra de las OTT: no entra al resto de Mantenimiento.
-  if (perfil === "COMPRAS") return <OrdenesTaller perfil={perfil} />;
+  // Compras carga la orden de compra de las OTT y ve el stock del pañol: no entra al resto de Mantenimiento.
+  if (perfil === "COMPRAS") return <ActivosCompras perfil={perfil} />;
+  // El pañolero sólo trabaja en el pañol.
+  if (perfil === "PANOL") return <PanolGestion perfil={perfil} />;
   return <ActivosMantenimiento perfil={perfil} />;
 }
 
+function ActivosCompras({ perfil }: { perfil: string }) {
+  const [pestana, setPestana] = useState<"ott" | "panol">("ott");
+  return <>
+    <Pestanas opciones={[["ott", "Órdenes de taller"], ["panol", "Pañol"]] as const} activa={pestana} cambiar={setPestana} />
+    {pestana === "ott" && <OrdenesTaller perfil={perfil} />}
+    {pestana === "panol" && <PanolGestion perfil={perfil} />}
+    {pestana === "panol" && <PanolGestion perfil={perfil} />}
+  </>;
+}
+
 function ActivosMantenimiento({ perfil }: { perfil: string }) {
-  const [pestana, setPestana] = useState<"equipos" | "ot" | "preventivo" | "remitos" | "ott" | "gastos" | "tipos" | "sectores" | "reparados">("equipos");
+  const [pestana, setPestana] = useState<"equipos" | "ot" | "preventivo" | "panol" | "remitos" | "ott" | "gastos" | "tipos" | "sectores" | "reparados">("equipos");
   const [centros, setCentros] = useState<CentroCosto[]>([]); const [filtroCentro, setFiltroCentro] = useState(""); const [totalesCentro, setTotalesCentro] = useState(false);
   const [filtroBodegaSector, setFiltroBodegaSector] = useState("");
   const [tipos, setTipos] = useState<Tipo[]>([]); const [sectores, setSectores] = useState<Sector[]>([]);
@@ -384,7 +401,7 @@ function ActivosMantenimiento({ perfil }: { perfil: string }) {
   }
 
   const faltaCatalogo = !tipos.length || !sectores.length;
-  const pestanas = [["equipos", "Equipos"], ["ot", "Órdenes de trabajo"], ["preventivo", "Preventivo"], ["remitos", "Remitos de salida"], ["ott", "Órdenes de taller"], ["gastos", "Gastos"], ["tipos", "Tipos"], ["sectores", "Sectores"], ["reparados", "Reparar o reemplazar"]] as const;
+  const pestanas = [["equipos", "Equipos"], ["ot", "Órdenes de trabajo"], ["preventivo", "Preventivo"], ["panol", "Pañol"], ["remitos", "Remitos de salida"], ["ott", "Órdenes de taller"], ["gastos", "Gastos"], ["tipos", "Tipos"], ["sectores", "Sectores"], ["reparados", "Reparar o reemplazar"]] as const;
   // Totales del listado por centro de costos (con los filtros elegidos).
   const totales = Object.values((equipos ?? []).reduce<Record<string, { id: string; centro: string; equipos: number; valor: number; reparaciones: number; costo: number }>>((acc, e) => {
     const id = e.centro_costo_id || "";
@@ -433,6 +450,7 @@ function ActivosMantenimiento({ perfil }: { perfil: string }) {
 
     {pestana === "ot" && <OrdenesTrabajo perfil={perfil} />}
     {pestana === "ott" && <OrdenesTaller perfil={perfil} />}
+    {pestana === "panol" && <PanolGestion perfil={perfil} />}
     {pestana === "gastos" && <GastosPorCentro abrirEquipo={c => abrirEn(c, "gastos")} />}
     {pestana === "preventivo" && <PreventivoGestion perfil={perfil} tipos={tipos} sectores={sectores} abrirEquipo={setAbierto} />}
     {pestana === "remitos" && <RemitosGestion perfil={perfil} sectores={sectores} />}

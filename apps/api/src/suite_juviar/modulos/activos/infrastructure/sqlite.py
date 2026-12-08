@@ -62,6 +62,20 @@ class OrdenesSQLite:
         self.parametros = MapaSQLite(base, "activos.parametros_ordenes")
 
 
+class PanolSQLite:
+    """Pañol de Mantenimiento: catálogo, libro de movimientos, vales, kits del preventivo y avisos."""
+
+    def __init__(self, ruta: str | Path) -> None:
+        base = BaseColeccionesSQLite(ruta)
+        self.insumos = MapaSQLite(base, "activos.panol_insumos")
+        self.movimientos = MapaSQLite(base, "activos.panol_movimientos")
+        self.vales = MapaSQLite(base, "activos.panol_vales")
+        self.kits = MapaSQLite(base, "activos.panol_kits")
+        self.parametros = MapaSQLite(base, "activos.panol_parametros")
+        self.avisos = MapaSQLite(base, "activos.panol_avisos")
+        self.ciclos = MapaSQLite(base, "activos.panol_ciclos_kit")
+
+
 class RemitosSQLite:
     def __init__(self, ruta: str | Path) -> None:
         base = BaseColeccionesSQLite(ruta)
