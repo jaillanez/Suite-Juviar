@@ -13,7 +13,8 @@ from typing import Annotated
 
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from modulos.fila.cupo import SinCupo
 from modulos.fila.patente import PatenteInvalida
 
@@ -24,6 +25,7 @@ from .modelos import (
     AltaPublica,
     CambioClave,
     ClavePorEnlace,
+    CodigoCartelera,
     Confirmacion,
     IngresoGuardia,
     PedidoTurno,
@@ -32,6 +34,7 @@ from .repositorio import RepositorioFila, RepositorioPublico
 from .web import (
     MANIFEST,
     SERVICE_WORKER,
+    cartelera,
     clave_por_enlace,
     guardia,
     pagina,
@@ -321,6 +324,54 @@ def clave_con_enlace(datos: ClavePorEnlace, request: Request, repositorio: Guard
     if resultado is None:
         raise HTTPException(410, ENLACE_QUE_NO_SIRVE)
     return resultado
+
+
+# --- Cartelera del personal (infra/056): enlace personal de cada aviso ------------------------
+
+limite_cartelera = LimitePorOrigen(60, 15 * 60)
+ENLACE_CARTELERA_NO_SIRVE = "Este enlace ya no sirve: el aviso no está vigente o te mandaron uno más nuevo."
+CABECERAS_PRIVADAS = {"Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "X-Robots-Tag": "noindex"}
+
+
+@app.get("/cartelera", response_class=HTMLResponse)
+def pagina_cartelera() -> HTMLResponse:
+    """El aviso completo con su adjunto y «Ya lo leí». El código no se mira acá: lo lee la página."""
+    return HTMLResponse(cartelera(), headers=CABECERAS_PRIVADAS)
+
+
+def _cartelera_permitida(request: Request) -> None:
+    if not limite_cartelera.permitir(request.client.host if request.client else "desconocida"):
+        raise HTTPException(429, "Demasiados intentos desde este equipo. Esperá 15 minutos y probá de nuevo.")
+
+
+@app.post("/api/cartelera/aviso")
+def aviso_cartelera(datos: CodigoCartelera, request: Request, repositorio: PublicoRepoDep):
+    _cartelera_permitida(request)
+    aviso = repositorio.cartelera_ver(datos.token)
+    if aviso is None:
+        raise HTTPException(410, ENLACE_CARTELERA_NO_SIRVE)
+    return JSONResponse(jsonable_encoder(aviso), headers=CABECERAS_PRIVADAS)
+
+
+@app.post("/api/cartelera/adjunto")
+def adjunto_cartelera(datos: CodigoCartelera, request: Request, repositorio: PublicoRepoDep):
+    _cartelera_permitida(request)
+    adjunto = repositorio.cartelera_adjunto(datos.token)
+    if adjunto is None:
+        raise HTTPException(410, ENLACE_CARTELERA_NO_SIRVE)
+    # Sólo PDF o imágenes (lo valida la base al publicar); nunca se interpreta como otra cosa.
+    return Response(bytes(adjunto["contenido"]), media_type=adjunto["tipo"], headers={
+        **CABECERAS_PRIVADAS, "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline",
+        "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox"})
+
+
+@app.post("/api/cartelera/leido")
+def leido_cartelera(datos: CodigoCartelera, request: Request, repositorio: PublicoRepoDep):
+    _cartelera_permitida(request)
+    leido_en = repositorio.cartelera_confirmar(datos.token)
+    if leido_en is None:
+        raise HTTPException(410, ENLACE_CARTELERA_NO_SIRVE)
+    return {"leido_en": leido_en}
 
 
 @app.post("/api/guardia/cambiar-clave", status_code=204)

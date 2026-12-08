@@ -42,6 +42,8 @@ PERMISOS_POR_PERFIL: dict[str, frozenset[str]] = {
         "turnos.banco.gestionar", "turnos.permisos.gestionar",
         # Lo que el personal manda por WhatsApp (certificados, EPP) y recorridos del micro.
         "rrhh.bandeja.gestionar", "rrhh.micro.gestionar",
+        # Cartelera del personal: publica avisos y ve quién los leyó.
+        "rrhh.cartelera.publicar", "rrhh.cartelera.ver",
         # Sube el Excel de personal de Nexus de cada empresa y ve los exámenes periódicos que vencen.
         "personal.padron.importar", "salud.examenes.leer", "salud.examenes.registrar",
         # Carga los precios de los artículos de EPP (también Compras).

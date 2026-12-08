@@ -202,7 +202,7 @@ def test_registrar_crea_solo_las_que_faltan():
     manejar, creadas = graph_de_plantillas({"turnos_asignados": "APPROVED", "llegada_micro": "PENDING"})
     lineas = []
     assert registrar_plantillas.registrar(cliente(manejar), salida=lineas.append) == 0
-    assert sorted(c["name"] for c in creadas) == ["camion_llamado", "cosecha_organica_cerrada",
+    assert sorted(c["name"] for c in creadas) == ["aviso_cartelera", "camion_llamado", "cosecha_organica_cerrada",
                                                   "enlace_clave_gestion", "enlace_clave_guardia",
                                                   "invitacion_contacto", "mantenimiento_semanal",
                                                   "mosto_virgen_demorado", "oferta_postergada",

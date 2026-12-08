@@ -13,7 +13,7 @@ from psycopg.types.json import Jsonb
 from .archivos import Archivo
 from .contactos import ContactoRechazado, ContactoVinculado, Invitacion
 from .dialogo import MINUTOS_SESION, Cuenta, Estado, IdentificacionBloqueada
-from .meta import MensajeEntrante
+from .meta import EstadoEnvio, MensajeEntrante
 from .turnos import Borrador, NumeroOrden, OfertaRechazada, OfertaVigente, TurnoParaNumero, TurnoVigente
 
 
@@ -44,6 +44,13 @@ class RepositorioWebhook:
                 ),
             ).fetchone()
         return bool(fila[0])
+
+    def registrar_entrega(self, estado: EstadoEnvio) -> bool:
+        """Meta avisó que el mensaje llegó al celular (infra/056; sólo cuenta en la cartelera)."""
+        with psycopg.connect(self._dsn) as conexion:
+            fila = conexion.execute("SELECT consulta.registrar_entrega_whatsapp(%s, %s)",
+                                    (estado.wamid, estado.momento)).fetchone()
+        return bool(fila and fila[0])
 
 
 @dataclass(frozen=True)
@@ -490,6 +497,12 @@ class RepositorioBot:
 
     def marcar_aviso_personal(self, id_: int, wamid: str | None, error: str | None, nota: str | None = None) -> None:
         self._marcar("marcar_aviso_personal", id_, wamid, error, nota)
+
+    def confirmar_lectura_cartelera(self, telefono: str, aviso: int | None) -> dict | None:
+        """«Leído» de un aviso de la cartelera (infra/056). None: no tenía nada para confirmar."""
+        with self._conexion() as conexion:
+            return conexion.execute("SELECT * FROM fila.confirmar_lectura_cartelera(%s, %s)",
+                                    (telefono, aviso)).fetchone()
 
     def tomar_avisos(self, lote: int = 10) -> list[dict]:
         with self._conexion() as conexion:

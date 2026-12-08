@@ -89,6 +89,12 @@ class ClavePorEnlace(BaseModel):
     nueva: str = Field(min_length=6, max_length=200)
 
 
+class CodigoCartelera(BaseModel):
+    """Página /cartelera: el código del enlace personal de un aviso (infra/056)."""
+
+    token: str = Field(min_length=40, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
+
+
 class CambioClave(BaseModel):
     actual: str = Field(min_length=1, max_length=200)
     nueva: str = Field(min_length=6, max_length=200)

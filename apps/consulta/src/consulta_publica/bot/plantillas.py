@@ -16,6 +16,8 @@ Otras llevan botones de respuesta rápida (``respuestas``, infra/051): «Confirm
 texto de cada botón queda fijo en Meta; al mandarla, el worker le pone a cada botón un dato propio
 (``cf:<confirmación>:si`` / ``:no``) que vuelve en el webhook cuando la persona lo toca.
 
+Una lleva los dos (``aviso_cartelera``, infra/056): primero el botón «Leído» y después el enlace.
+
 Otras llevan un PDF arriba (``documento``): el archivo se manda en cada envío. Para registrarlas
 Meta pide un PDF de ejemplo ya subido (``header_handle``), así que ``registrar_plantillas`` no las
 crea solas: se cargan a mano en el Administrador de WhatsApp con el mismo nombre y texto.
@@ -74,14 +76,15 @@ class Plantilla:
                                 "example": {"header_handle": [ejemplo_documento]}})
         componentes.append(
             {"type": "BODY", "text": self.cuerpo, "example": {"body_text": [list(self.ejemplos)]}})
+        # Con los dos tipos de botón, Meta pide primero las respuestas rápidas y después el enlace.
+        botones: list[dict] = [{"type": "QUICK_REPLY", "text": texto} for texto in self.respuestas]
         if self.boton:
-            componentes.append({"type": "BUTTONS", "buttons": [{
+            botones.append({
                 "type": "URL", "text": self.boton.texto, "url": self.boton.url,
                 "example": [self.boton.url.replace("{{1}}", self.boton.ejemplo)],
-            }]})
-        elif self.respuestas:
-            componentes.append({"type": "BUTTONS", "buttons": [
-                {"type": "QUICK_REPLY", "text": texto} for texto in self.respuestas]})
+            })
+        if botones:
+            componentes.append({"type": "BUTTONS", "buttons": botones})
         return {
             "name": self.nombre,
             "language": self.idioma,
@@ -241,12 +244,29 @@ ORDEN_TRABAJO_NUEVA = Plantilla(
                  "cuando alguien pide una orden de trabajo y el aviso está puesto por WhatsApp."),
 )
 
+# Cartelera del personal (infra/056). Todavía NO está enviada a Meta: hasta que se apruebe, el aviso
+# sale como texto con el enlace y el botón «Leído» (llega si la persona escribió en las últimas 24 h).
+# Lleva los dos botones: «Leído» (respuesta rápida, vuelve con el número del mensaje) y «Ver aviso»
+# (el enlace personal, que muestra el aviso completo con su adjunto).
+LEIDO = "Leído"
+
+AVISO_CARTELERA = Plantilla(
+    nombre="aviso_cartelera",
+    cuerpo=("Aviso de {{1}}: {{2}}. Tocá «Ver aviso» para leerlo completo y «Leído» para confirmar "
+            "que lo leíste."),
+    ejemplos=("Recursos Humanos", "Cambio de horario del comedor desde el lunes"),
+    descripcion=("A cada persona del personal con celular en «Personal en el bot», cuando RRHH publica un "
+                 "aviso en la cartelera de Gestión. Uno por persona (no hay grupos)."),
+    boton=BotonUrl("Ver aviso", "https://bot.juviar-enav.com.ar/cartelera?t={{1}}", _EJEMPLO_CODIGO),
+    respuestas=(LEIDO,),
+)
+
 CATALOGO: dict[str, Plantilla] = {
     p.nombre: p for p in (TURNOS_ASIGNADOS, OFERTA_POSTERGADA, MOSTO_VIRGEN_DEMORADO, LLEGADA_MICRO,
                           MANTENIMIENTO_SEMANAL, ENLACE_CLAVE_GESTION, ENLACE_CLAVE_GUARDIA,
                           INVITACION_CONTACTO, CAMION_LLAMADO, COMPROBANTE_DESCARGA,
                           TURNO_REPROGRAMADO_LLUVIA, COSECHA_ORGANICA_CERRADA, TURNO_SUSPENDIDO_LLUVIA,
-                          REPROGRAMACION_ANULADA, ORDEN_TRABAJO_NUEVA)
+                          REPROGRAMACION_ANULADA, ORDEN_TRABAJO_NUEVA, AVISO_CARTELERA)
 }
 
 
