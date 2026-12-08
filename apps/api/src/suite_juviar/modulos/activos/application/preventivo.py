@@ -227,8 +227,10 @@ class GestionarPreventivo:
                   pasos_hechos: Iterable[str] = (), horas: float | None = None,
                   repuestos: Iterable[RepuestoCambiado] = (),
                   pasos_resultado: Iterable[PasoResultado] = (),
-                  fotos: Iterable[tuple[bytes, str]] = (), origen_fotos: str = "gestion") -> MantenimientoHecho:
-        """`fotos`: (contenido, paso) — el paso vacío es una foto de todo el trabajo."""
+                  fotos: Iterable[tuple[bytes, str]] = (), origen_fotos: str = "gestion",
+                  cargado_en: datetime | None = None) -> MantenimientoHecho:
+        """`fotos`: (contenido, paso) — el paso vacío es una foto de todo el trabajo.
+        `cargado_en`: la hora real en que se cargó en el celular (sin señal, enviado después)."""
         fotos = list(fotos)
         if origen_fotos not in ORIGENES_FOTO:
             raise ValueError("Origen de foto desconocido.")
@@ -267,6 +269,7 @@ class GestionarPreventivo:
                     raise ValueError("Un trabajo fuera del plan no tiene pasos para tildar.")
             if horas is not None and not activo.usa_horometro:
                 raise ValueError("Este equipo no tiene horómetro ni contador de uso. Marcalo en «Editar datos».")
+            recibido = self._reloj()
             pasos_validos = set(self._tarea(tarea_id).pasos) if tarea_id else set()
             guardar: list[tuple[FotoTrabajo, bytes]] = []
             for contenido, paso in fotos:
@@ -277,8 +280,9 @@ class GestionarPreventivo:
                                             self._reloj()), contenido))
             hecho = MantenimientoHecho(str(uuid4()), activo.codigo, tarea_id or None, nombre, fecha,
                                        hecho_por.strip(), minutos, observaciones.strip(), pasos, horas,
-                                       tuple(repuestos), actor, self._reloj(), resultados,
-                                       tuple(f for f, _ in guardar))  # valida el máximo de fotos
+                                       tuple(repuestos), actor, min(cargado_en, recibido) if cargado_en else recibido,
+                                       resultados, tuple(f for f, _ in guardar),  # valida el máximo de fotos
+                                       recibido_en=recibido)
             for foto, contenido in guardar:
                 self.repo.fotos[foto.id] = contenido
             self.repo.hechos[hecho.id] = hecho
@@ -412,14 +416,32 @@ class GestionarPreventivo:
         tareas, hechos, lecturas = self._contexto()
         plan = self._plan(activo, hechos.get(activo.codigo, []), tareas, lecturas.get(activo.codigo, []),
                           self.hoy(), self.parametros())
+        return {**self._vista_plan(activo, plan), "hechos": self.hechos(codigo=activo.codigo)}
+
+    def para_celular(self) -> list[dict[str, Any]]:
+        """Ficha y plan de cada equipo en uso, para que el celular lea su QR en la finca sin señal."""
+        tareas, hechos, lecturas = self._contexto()
+        hoy, parametros = self.hoy(), self.parametros()
+        salida = []
+        for activo in list(self.activos.repo.activos.values()):
+            if activo.estado is EstadoActivo.DE_BAJA:
+                continue
+            plan = self._plan(activo, hechos.get(activo.codigo, []), tareas, lecturas.get(activo.codigo, []),
+                              hoy, parametros)
+            ficha = self.activos.ficha(activo.codigo)
+            ficha.pop("lecturas_horometro", None)
+            ficha["historial"] = ficha["historial"][:8]
+            salida.append({"equipo": ficha, "plan": {**self._vista_plan(activo, plan), "hechos": []}})
+        return salida
+
+    def _vista_plan(self, activo: Activo, plan: list[dict[str, Any]]) -> dict[str, Any]:
         return {"codigo": activo.codigo, "dado_de_baja": activo.estado is EstadoActivo.DE_BAJA,
                 "usa_horometro": activo.usa_horometro, "horas_actuales": activo.horas_actuales,
                 "medidor": activo.medidor, "unidad": activo.unidad, "nombre_medidor": activo.nombre_medidor,
                 "descripcion": activo.descripcion,
                 "plan": sorted(plan, key=lambda f: (not f["aplica"], _ORDEN_ESTADO.get(
                     EstadoVencimiento(f["estado"]) if f["estado"] else EstadoVencimiento.AL_DIA, 9),
-                    f["proximo"] or date.max)),
-                "hechos": self.hechos(codigo=activo.codigo)}
+                    f["proximo"] or date.max))}
 
     def vencimientos(self, bodega: str | None = None, sector_id: str | None = None, tipo_id: str | None = None,
                      estado: str | None = None, hoy: date | None = None) -> list[dict[str, Any]]:

@@ -1086,6 +1086,20 @@ th button {
 .cel-error { background: #fdecee; color: #8a1424; border: 2px solid #f0b8c0; }
 .cel-aviso { background: #fff6d8; color: #5d4700; border: 2px solid #eed58a; }
 .cel-exito { background: #e3f3ea; color: #145c3c; border: 2px solid #a9d8bd; }
+/* Trabajar sin señal: aviso de lo guardado en el celular */
+.cel-cola { display: grid; gap: 10px; padding: 12px 14px; border-radius: 12px; background: #eef3f0; border: 2px solid #cfdad4; font-size: 17px; }
+.cel-cola p { margin: 0; }
+.cel-sin-senal { font-weight: 700; color: #5d4700; }
+.cel-sin-senal span { color: #c98a00; margin-right: 4px; }
+.cel-cola-alerta { font-weight: 700; color: #8a1424; }
+.cel-cola-ok { color: #145c3c; font-weight: 650; }
+.cel-cola-nota { margin: 0; font-size: 15px; color: var(--muted); }
+.cel-cola-lista { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.cel-cola-lista li { display: grid; gap: 4px; padding: 12px; border-radius: 12px; background: #fff; border: 2px solid #f0b8c0; }
+.cel-cola-lista span { font-size: 15px; color: var(--muted); }
+.cel-cola-lista .cel-cola-motivo { color: #8a1424; }
+.cel-cola-acciones { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
+.cel-cola-acciones .cel-boton { min-height: 48px; font-size: 17px; }
 .cel-boton { width: 100%; min-height: 60px; font-size: 20px; font-weight: 700; border-radius: 14px; border: 0; background: var(--verde); color: #fff; padding: 12px 16px; }
 .cel-boton:disabled { background: #c9d3ce; color: #55615b; }
 .cel-boton.cel-secundario { background: #fff; color: var(--verde); border: 2px solid var(--verde); }

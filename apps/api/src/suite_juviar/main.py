@@ -39,6 +39,7 @@ from suite_juviar.plataforma.identidad.application.subida_pin import ServicioSub
 from suite_juviar.plataforma.identidad.infrastructure.recuperacion_sqlite import RecuperacionSQLite
 from suite_juviar.plataforma.identidad.infrastructure.subida_sqlite import SubidaPinSQLite
 from suite_juviar.plataforma.identidad.infrastructure.usuarios_sqlite import UsuariosSQLite
+from suite_juviar.plataforma.sin_senal.api import router as sin_senal_router
 from suite_juviar.plataforma.terceros.api.contactos import configurar as configurar_contactos
 from suite_juviar.plataforma.terceros.api.contactos import router as contactos_router
 from suite_juviar.plataforma.terceros.api.conversaciones_bot import (
@@ -97,6 +98,8 @@ configurar_subida(ServicioSubidaPin(
 app.include_router(subida_router, prefix="/api/v1")
 app.include_router(usuarios_router, prefix="/api/v1")
 app.include_router(recepcion_router, prefix="/api/v1")
+# Formularios de celular cargados sin señal: parámetros (días que se guardan, tope de fotos).
+app.include_router(sin_senal_router, prefix="/api/v1")
 # En el servidor de Gestión, SJ_DATABASE_URL usa el rol terceros_gestor (sólo contactos de
 # productores) por una red exclusiva con la base de la suite (infra/gestion/compose.yaml).
 dsn_contactos = dsn_psycopg(obligatorio=False)

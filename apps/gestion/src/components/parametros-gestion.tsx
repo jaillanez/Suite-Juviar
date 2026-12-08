@@ -186,7 +186,39 @@ function ParametrosRrhh() {
   </section>;
 }
 
-const PESTANAS = [["correo", "Correo de RRHH"], ["rrhh", "Legajo y capacitaciones"], ["nexus", "Excel de Nexus"], ["examenes", "Exámenes periódicos"], ["precios-epp", "Precios de EPP"], ["remitos", "Remitos"], ["preventivo", "Mantenimiento preventivo"], ["costos", "Costos de equipos"], ["centros", "Centros de costos"], ["ordenes", "Órdenes de trabajo"], ["panol", "Pañol"], ["mosto", "Mosto"], ["arca", "Controles ARCA"], ["micro", "Micro del personal"], ["turnos", "Turnos y permisos"], ["fila", "Fila de uva"], ["impresora", "Impresora de etiquetas"]] as const;
+type ParametrosSinSenal = { dias_pendientes: number; kb_maximo_foto: number; por_defecto: { dias_pendientes: number; kb_maximo_foto: number }; actualizado_por: string | null; actualizado_en: string | null };
+
+/** Formularios del celular en finca y planta: cuánto se guarda lo cargado sin señal y el tope de cada foto. */
+function CelularSinSenal() {
+  const [datos, setDatos] = useState<ParametrosSinSenal | null>(null);
+  const [error, setError] = useState(""); const [exito, setExito] = useState(""); const [ocupado, setOcupado] = useState(false);
+  useEffect(() => { api<ParametrosSinSenal>("sin-senal/parametros/detalle").then(setDatos).catch(x => setError(x instanceof Error ? x.message : String(x))); }, []);
+  async function guardar(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault(); const f = new FormData(e.currentTarget); setError(""); setExito(""); setOcupado(true);
+    try {
+      setDatos(await api<ParametrosSinSenal>("sin-senal/parametros", { method: "PUT", body: JSON.stringify({ dias_pendientes: Number(f.get("dias")), kb_maximo_foto: Number(f.get("kb")) }) }));
+      setExito("Parámetros guardados.");
+    } catch (x) { setError(x instanceof Error ? x.message : String(x)); }
+    setOcupado(false);
+  }
+  if (error && !datos) return <ErrorVisible mensaje={error} />;
+  if (!datos) return <p className="ayuda">Cargando…</p>;
+  return <section className="tarjeta">
+    <h2>Celular sin señal</h2>
+    <p className="ayuda">El checklist de mantenimiento, la lectura del contador, el pedido de orden de trabajo, la entrega de EPP y la asistencia a capacitación (firma y QR) se pueden cargar sin señal: quedan guardados en el celular y se envían solos cuando vuelve. La factura por celular no, porque necesita ARCA en línea.</p>
+    {error && <ErrorVisible mensaje={error} />}
+    {exito && <p className="aviso-exito">{exito}</p>}
+    <form className="form-grid" onSubmit={guardar}>
+      <label>Días que se guarda lo pendiente<input name="dias" type="number" min={1} max={60} required defaultValue={datos.dias_pendientes} /></label>
+      <label>Tamaño máximo de cada foto (KB)<input name="kb" type="number" min={100} max={3000} step={50} required defaultValue={datos.kb_maximo_foto} /></label>
+      <button className="primario" disabled={ocupado}>{ocupado ? "Guardando…" : "Guardar"}</button>
+    </form>
+    <p className="ayuda">Pasados esos días, lo que no se pudo enviar deja de mandarse solo y queda en el celular para revisar (el servidor tampoco lo acepta). Por defecto: {datos.por_defecto.dias_pendientes} días y {datos.por_defecto.kb_maximo_foto} KB por foto; las fotos se achican en el celular antes de guardarlas.</p>
+    {datos.actualizado_en && <p className="ayuda">Modificado por {datos.actualizado_por} el {fecha(datos.actualizado_en)}</p>}
+  </section>;
+}
+
+const PESTANAS = [["correo", "Correo de RRHH"], ["rrhh", "Legajo y capacitaciones"], ["nexus", "Excel de Nexus"], ["examenes", "Exámenes periódicos"], ["precios-epp", "Precios de EPP"], ["remitos", "Remitos"], ["preventivo", "Mantenimiento preventivo"], ["costos", "Costos de equipos"], ["centros", "Centros de costos"], ["ordenes", "Órdenes de trabajo"], ["panol", "Pañol"], ["mosto", "Mosto"], ["arca", "Controles ARCA"], ["micro", "Micro del personal"], ["turnos", "Turnos y permisos"], ["fila", "Fila de uva"], ["celular", "Celular sin señal"], ["impresora", "Impresora de etiquetas"]] as const;
 type Pestana = (typeof PESTANAS)[number][0];
 
 export function ParametrosGestion() {
@@ -209,6 +241,7 @@ export function ParametrosGestion() {
     {pestana === "micro" && <MicroPersonal />}
     {pestana === "turnos" && <ParametrosTurnos />}
     {pestana === "fila" && <ParametrosFilaUva />}
+    {pestana === "celular" && <CelularSinSenal />}
     {pestana === "impresora" && <ImpresoraEtiquetas />}
   </>;
 }

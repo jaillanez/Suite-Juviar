@@ -66,6 +66,8 @@ class OrdenTrabajo:
     trabajo_realizado: str = ""
     hecho_id: str = ""  # el trabajo hecho en planta que suma a los gastos del equipo
     aviso: str = ""  # cómo salió el aviso al jefe
+    # Al final: pedida sin señal desde el celular, `pedida_en` es la hora real del pedido y esta la de llegada.
+    recibida_en: datetime | None = None
 
     __getstate__ = estado_guardado
     __setstate__ = leer_estado_guardado

@@ -328,10 +328,17 @@ class GestionarActivos:
             self._no_de_baja(activo)
             if not activo.usa_horometro:
                 raise ValueError("Este equipo no tiene horómetro ni contador de uso. Marcalo en «Editar datos».")
-            activo = replace(activo, horas_actuales=horas)  # valida el rango
-            self.repo.activos[activo.codigo] = activo
-            self.repo.registrar_lectura(LecturaHorometro(activo.codigo, horas, momento or _ahora(), actor, origen,
-                                                         activo.medidor))
+            recibida = _ahora()
+            momento = min(momento, recibida) if momento else None
+            # Una lectura atrasada (cargada sin señal y enviada después) queda en el historial, pero no
+            # pisa lo que marca el equipo si ya hay una más nueva.
+            mas_nueva = momento is not None and any(x.fecha > momento for x in self.lecturas_de(activo.codigo))
+            nuevo = replace(activo, horas_actuales=horas)  # valida el rango
+            if not mas_nueva:
+                activo = nuevo
+                self.repo.activos[activo.codigo] = activo
+            self.repo.registrar_lectura(LecturaHorometro(activo.codigo, horas, momento or recibida, actor, origen,
+                                                         activo.medidor, recibida_en=recibida))
             return activo
 
     def lecturas_de(self, codigo: str) -> list[LecturaHorometro]:

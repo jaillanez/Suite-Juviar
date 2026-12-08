@@ -5,17 +5,25 @@ import { FormEvent, PointerEvent, ReactNode, useCallback, useEffect, useRef, use
 import { Empresa, Perfil, perfiles } from "@/lib/acceso";
 import { normalizarCodigo } from "@/lib/codigos";
 import { api } from "@/lib/api";
+import { borrarDatos, guardarDato, leerConRespaldo, parametrosCampo, registrarPantallaSinSenal, sinConexion, type ParametrosCampo } from "@/lib/campo-navegador";
 import { hoyLocal } from "@/lib/fechas";
 import { esPdf, fotoDeTrabajo, importeEscrito, prepararFoto, prepararPdf } from "@/lib/foto-factura";
 import { LectorQrFactura } from "./lector-qr-factura";
 import { puedePedirPanol } from "./panol-gestion";
 import { cuando, ESTADOS_PREVENTIVO, horas as numeroUso, MEDIDORES, RESULTADOS, type FilaPlan, type PasoHecho, type PlanEquipo } from "./preventivo-gestion";
+import { AvisoCola, ColaCampo, GUARDADO_EN_CELULAR, useCola } from "./sin-senal";
 
 // Pantallas para el celular: una tarea por pantalla, botones grandes y palabras simples.
 // Las usa gente que no maneja tecnología, así que cada paso dice qué hacer y qué pasó.
 
 type Yo = { nombre: string; email: string; perfil: Perfil; empresas: Empresa[]; empresa_sesion: Empresa; debe_cambiar_clave: boolean };
-type Usuario = { nombre: string; perfil: Perfil; real: boolean };
+type Usuario = { nombre: string; email: string; perfil: Perfil; real: boolean };
+// Quién entró por última vez en este celular: para abrir sin señal y mandar lo guardado con su sesión.
+const USUARIO_GUARDADO = "campo-usuario";
+const claveUsuario = (u: Usuario) => u.real ? u.email : `prueba:${u.perfil}`;
+function usuarioGuardado(): Usuario | null {
+  try { const u = JSON.parse(localStorage.getItem(USUARIO_GUARDADO) ?? "null") as Usuario | null; return u?.perfil ? u : null; } catch { return null; }
+}
 type Tarea = "equipo" | "epp" | "capacitacion" | "factura";
 
 const TAREAS: Record<Tarea, { titulo: string; detalle: string; perfiles: Perfil[] }> = {
@@ -32,37 +40,74 @@ export default function Celular({ tareaInicial }: { tareaInicial?: Tarea } = {})
   const [real, setReal] = useState(true);
   const [usuario, setUsuario] = useState<Usuario | null>(null);
   const [tarea, setTarea] = useState<Tarea | null>(tareaInicial ?? null);
+  const [parametros, setParametros] = useState<ParametrosCampo | null>(null);
 
-  function aplicar(yo: Yo) { setUsuario({ nombre: yo.nombre, perfil: yo.perfil, real: true }); setEstado(yo.debe_cambiar_clave ? "clave" : "listo"); }
+  function entrarCon(u: Usuario) { setUsuario(u); localStorage.setItem(USUARIO_GUARDADO, JSON.stringify(u)); }
+  function aplicar(yo: Yo) { entrarCon({ nombre: yo.nombre, email: yo.email, perfil: yo.perfil, real: true }); setEstado(yo.debe_cambiar_clave ? "clave" : "listo"); }
+  /** Sin señal: si ya entró alguien en este celular, se abre con esa persona y lo cargado se guarda. */
+  function sinSenal(): boolean {
+    const g = usuarioGuardado(); if (!g) return false;
+    if (g.real) sessionStorage.setItem("gestion-modo", "real");
+    else if (!sessionStorage.getItem("gestion-sesion")) sessionStorage.setItem("gestion-sesion", JSON.stringify({ perfil: g.perfil, empresa: "ENAV" }));
+    setReal(g.real); setUsuario(g); setEstado("listo"); return true;
+  }
   useEffect(() => {
+    if (location.pathname.startsWith("/celular")) registrarPantallaSinSenal("/celular/");
+    void parametrosCampo().then(setParametros);
     api<{ identidad_real: boolean }>("ingreso/estado").then(async ({ identidad_real }) => {
-      if (!identidad_real) { setReal(false); sessionStorage.removeItem("gestion-modo"); const g = sessionStorage.getItem("gestion-sesion"); if (g) { setUsuario({ nombre: "", perfil: JSON.parse(g).perfil, real: false }); setEstado("listo"); } else setEstado("ingreso"); return; }
+      if (!identidad_real) { setReal(false); sessionStorage.removeItem("gestion-modo"); const g = sessionStorage.getItem("gestion-sesion"); if (g) { entrarCon({ nombre: "", email: "", perfil: JSON.parse(g).perfil, real: false }); setEstado("listo"); } else setEstado("ingreso"); return; }
       sessionStorage.setItem("gestion-modo", "real");
-      try { aplicar(await api<Yo>("ingreso/yo")); } catch { setEstado("ingreso"); }
-    }).catch(() => setEstado("ingreso"));
+      try { aplicar(await api<Yo>("ingreso/yo")); } catch (x) { if (!(sinConexion(x) && sinSenal())) setEstado("ingreso"); }
+    }).catch(x => { if (!(sinConexion(x) && sinSenal())) setEstado("ingreso"); });
   }, []);
   async function salir() {
     if (usuario?.real) await api("ingreso/salir", { method: "POST" }).catch(() => null);
+    // Lo leído (nombres, equipos) se borra; lo cargado sin enviar queda y se manda cuando vuelva a entrar.
+    localStorage.removeItem(USUARIO_GUARDADO); void borrarDatos();
     sessionStorage.removeItem("gestion-sesion"); setUsuario(null); setTarea(null); setEstado("ingreso");
   }
 
   if (estado === "cargando") return <main className="cel" aria-busy="true"><p className="cel-cargando">Cargando…</p></main>;
-  if (estado === "ingreso") return real ? <Ingreso entrar={aplicar} /> : <IngresoPrueba entrar={p => { sessionStorage.setItem("gestion-sesion", JSON.stringify({ perfil: p, empresa: "ENAV" })); setUsuario({ nombre: "", perfil: p, real: false }); setEstado("listo"); }} />;
+  if (estado === "ingreso") return real ? <Ingreso entrar={aplicar} /> : <IngresoPrueba entrar={p => { sessionStorage.setItem("gestion-sesion", JSON.stringify({ perfil: p, empresa: "ENAV" })); entrarCon({ nombre: "", email: "", perfil: p, real: false }); setEstado("listo"); }} />;
   if (estado === "clave") return <ClaveNueva listo={aplicar} />;
   if (!usuario) return null;
   const mias = (Object.keys(TAREAS) as Tarea[]).filter(t => TAREAS[t].perfiles.includes(usuario.perfil));
   const volver = () => setTarea(null);
-  if (tarea === "equipo") return <LeerEquipo volver={volver} nombre={usuario.nombre} perfil={usuario.perfil} />;
-  if (tarea === "epp") return <EntregarEpp volver={volver} />;
-  if (tarea === "capacitacion") return <FirmarCapacitacion volver={volver} />;
-  if (tarea === "factura" && mias.includes("factura")) return <ControlarFactura volver={volver} />;
-  return <main className="cel">
+  let pantalla: ReactNode;
+  if (tarea === "equipo") pantalla = <LeerEquipo volver={volver} nombre={usuario.nombre} perfil={usuario.perfil} />;
+  else if (tarea === "epp") pantalla = <EntregarEpp volver={volver} />;
+  else if (tarea === "capacitacion") pantalla = <FirmarCapacitacion volver={volver} />;
+  else if (tarea === "factura" && mias.includes("factura")) pantalla = <ControlarFactura volver={volver} />;
+  else pantalla = <main className="cel">
     <header className="cel-barra"><span className="cel-marca">Suite Juviar</span><button className="cel-salir" onClick={() => void salir()}>Salir</button></header>
+    <AvisoCola />
     <h1 className="cel-titulo">Hola{usuario.nombre ? `, ${usuario.nombre.split(" ")[0]}` : ""}</h1>
     {mias.length ? <><p className="cel-texto">¿Qué vas a hacer?</p>
       <div className="cel-tareas">{mias.map(t => <button key={t} className="cel-tarea" onClick={() => setTarea(t)}><Icono tarea={t} /><span><strong>{TAREAS[t].titulo}</strong><small>{TAREAS[t].detalle}</small></span></button>)}</div></>
       : <p className="cel-aviso">Tu usuario no tiene tareas para el celular. Si creés que es un error, avisale a Sistemas.</p>}
+    {mias.includes("equipo") && <EquiposSinSenal />}
   </main>;
+  return <ColaCampo usuario={claveUsuario(usuario)} parametros={parametros} entrar={() => setEstado("ingreso")}>{pantalla}</ColaCampo>;
+}
+
+type EquipoGuardado = { equipo: Equipo; plan: PlanEquipo };
+
+/** Con señal, el celular se guarda la ficha y el plan de todos los equipos: así se puede leer el
+ * QR de un equipo en la finca aunque no haya señal. Se actualiza cada vez que se abre con señal. */
+function EquiposSinSenal() {
+  const [texto, setTexto] = useState("");
+  useEffect(() => {
+    let vigente = true;
+    api<EquipoGuardado[]>("activos/celular/sin-senal").then(async lista => {
+      for (const { equipo, plan } of lista) {
+        await guardarDato(`activos/equipos/${encodeURIComponent(equipo.codigo)}`, equipo);
+        await guardarDato(`activos/equipos/${encodeURIComponent(equipo.codigo)}/preventivo`, plan);
+      }
+      if (vigente) setTexto(`${lista.length} ${lista.length === 1 ? "equipo guardado" : "equipos guardados"} en el celular para trabajar sin señal.`);
+    }).catch(() => { if (vigente) setTexto(""); });
+    return () => { vigente = false; };
+  }, []);
+  return texto ? <p className="cel-cola-nota">{texto}</p> : null;
 }
 
 function Icono({ tarea }: { tarea: Tarea }) {
@@ -132,6 +177,7 @@ function Pantalla({ titulo, paso, volver, textoVolver = "‹ Volver", children }
   useEffect(() => { window.scrollTo(0, 0); }, [titulo, paso]);
   return <main className="cel">
     <header className="cel-barra"><button className="cel-volver" onClick={volver}>{textoVolver}</button>{paso && <span className="cel-paso">{paso}</span>}</header>
+    <AvisoCola />
     <h1 className="cel-titulo">{titulo}</h1>
     {children}
   </main>;
@@ -210,22 +256,23 @@ function LeerEquipo({ volver, nombre, perfil }: { volver: () => void; nombre: st
   const [manual, setManual] = useState(false); const [intento, setIntento] = useState(0);
   // Mantenimiento preventivo del equipo: lo que toca hacer, el checklist y la lectura del contador.
   const [plan, setPlan] = useState<PlanEquipo | null>(null); const [trabajo, setTrabajo] = useState<FilaPlan | "otro" | "lectura" | "ot" | "vale" | null>(null);
-  const [listo, setListo] = useState("");
+  const [listo, setListo] = useState(""); const [guardado, setGuardado] = useState(false);
   const leerPlan = useCallback(async (codigo: string) => {
-    try { setPlan(await api<PlanEquipo>(`activos/equipos/${encodeURIComponent(codigo)}/preventivo`)); } catch { setPlan(null); }
+    try { setPlan((await leerConRespaldo<PlanEquipo>(`activos/equipos/${encodeURIComponent(codigo)}/preventivo`)).valor); } catch { setPlan(null); }
   }, []);
   const abrir = useCallback(async (codigo: string) => {
     setError(""); setBuscando(true);
-    try { const e = await api<Equipo>(`activos/equipos/${encodeURIComponent(normalizarCodigo(codigo))}`); setEquipo(e); await leerPlan(e.codigo); }
-    catch (x) { setError(mensaje(x, "No encontramos ese equipo.")); setIntento(n => n + 1); }
+    try { const r = await leerConRespaldo<Equipo>(`activos/equipos/${encodeURIComponent(normalizarCodigo(codigo))}`); setEquipo(r.valor); setGuardado(r.guardado); await leerPlan(r.valor.codigo); }
+    catch (x) { setError(sinConexion(x) ? "No hay señal y este equipo no está guardado en el celular. Abrí la app una vez con señal para que se guarden los equipos." : mensaje(x, "No encontramos ese equipo.")); setIntento(n => n + 1); }
     finally { setBuscando(false); }
   }, [leerPlan]);
-  if (equipo && listo) return <Listo titulo={listo} otra={() => { setListo(""); void leerPlan(equipo.codigo); }} textoOtra="Volver al equipo" inicio={volver} />;
+  if (equipo && listo) return <Listo titulo={listo} detalle={listo === GUARDADO_EN_CELULAR ? "No hace falta que hagas nada más: cuando vuelva la señal se manda solo." : undefined} otra={() => { setListo(""); void leerPlan(equipo.codigo); }} textoOtra="Volver al equipo" inicio={volver} />;
   if (equipo && trabajo === "vale") return <PedirValeCelular codigo={equipo.codigo} bodega={equipo.bodega} volver={() => setTrabajo(null)} guardado={t => { setTrabajo(null); setListo(t); }} />;
   if (equipo && trabajo === "ot") return <PedirOrdenCelular codigo={equipo.codigo} volver={() => setTrabajo(null)} guardado={t => { setTrabajo(null); setListo(t); }} />;
   if (equipo && plan && trabajo === "lectura") return <CargarLectura plan={plan} volver={() => setTrabajo(null)} guardado={t => { setTrabajo(null); setListo(t); }} />;
   if (equipo && plan && trabajo) return <Checklist plan={plan} fila={typeof trabajo === "string" ? null : trabajo} nombre={nombre} volver={() => setTrabajo(null)} guardado={t => { setTrabajo(null); setListo(t); }} />;
   if (equipo) return <Pantalla titulo={equipo.descripcion} volver={() => { setEquipo(null); setPlan(null); setIntento(n => n + 1); }}>
+    {guardado && <p className="cel-aviso">Sin señal: estos son los datos guardados en el celular, pueden no estar al día.</p>}
     <div className="cel-ficha">
       <p className="cel-codigo">{equipo.codigo}</p>
       <p className={`cel-estado cel-estado-${equipo.estado.toLowerCase()}`}>{ESTADO_EQUIPO[equipo.estado]}</p>
@@ -291,11 +338,12 @@ const FOTOS_MAXIMAS = 12;
 
 function SacarFotos({ paso, fotos, cambiar, ocupado, setOcupado, setError }: { paso: string; fotos: FotoCargada[]; cambiar: (f: FotoCargada[]) => void; ocupado: boolean; setOcupado: (v: boolean) => void; setError: (e: string) => void }) {
   const propias = fotos.filter(f => f.paso === paso);
+  const tope = useCola()?.parametros.kb_maximo_foto;
   async function agregar(archivo: File | undefined) {
     if (!archivo) return;
     if (fotos.length >= FOTOS_MAXIMAS) { setError(`Se pueden guardar hasta ${FOTOS_MAXIMAS} fotos por trabajo.`); return; }
     setOcupado(true); setError("");
-    try { const lista = await fotoDeTrabajo(archivo); cambiar([...fotos, { paso, ...lista }]); }
+    try { const lista = await fotoDeTrabajo(archivo, tope); cambiar([...fotos, { paso, ...lista }]); }
     catch (x) { setError(mensaje(x, "No se pudo preparar la foto. Sacala de nuevo.")); }
     finally { setOcupado(false); }
   }
@@ -311,7 +359,7 @@ function Checklist({ plan, fila, nombre, volver, guardado }: { plan: PlanEquipo;
   const [pasos, setPasos] = useState<Record<string, PasoHecho>>({}); const [fotos, setFotos] = useState<FotoCargada[]>([]);
   const [repuestos, setRepuestos] = useState<RepuestoCelular[]>([]); const [error, setError] = useState("");
   const [enviando, setEnviando] = useState(false); const [preparando, setPreparando] = useState(false);
-  const medidor = medidorDe(plan);
+  const medidor = medidorDe(plan); const cola = useCola();
   const pideLectura = plan.usa_horometro && fila?.frecuencia === (plan.medidor ?? "horas");
   const lista = fila?.pasos ?? [];
   const marcar = (paso: string, cambio: Partial<PasoHecho>) => setPasos(a => ({ ...a, [paso]: { ...(a[paso] ?? { paso, resultado: "ok", nota: "" }), ...cambio } }));
@@ -328,15 +376,18 @@ function Checklist({ plan, fila, nombre, volver, guardado }: { plan: PlanEquipo;
     const costoMal = repuestos.find(r => r.descripcion.trim() && r.costo.trim() && !(importeEscrito(r.costo) >= 0));
     if (costoMal) { setError(`Revisá el costo de «${costoMal.descripcion}».`); return; }
     setEnviando(true);
+    const cuerpo = {
+      codigo: plan.codigo, tarea_id: fila?.tarea_id ?? null, otro: fila ? "" : texto("otro"), fecha: hoyLocal(), hecho_por: texto("hecho_por"),
+      minutos: minutos ? Number(minutos) : null, observaciones: texto("observaciones"), pasos_resultado: lista.map(p => pasos[p]),
+      horas: lectura ? Number(lectura.replace(",", ".")) : null, origen: "celular",
+      repuestos: repuestos.filter(r => r.descripcion.trim()).map(r => ({ descripcion: r.descripcion.trim(), cantidad: Number(r.cantidad.replace(",", ".")) || 1, costo: r.costo.trim() ? importeEscrito(r.costo) : null })),
+      fotos: fotos.map(x => ({ contenido_base64: x.foto_base64, paso: x.paso })),
+    };
+    const que = fila ? fila.tarea : texto("otro");
     try {
-      await api("activos/preventivo/hechos", { method: "POST", body: JSON.stringify({
-        codigo: plan.codigo, tarea_id: fila?.tarea_id ?? null, otro: fila ? "" : texto("otro"), fecha: hoyLocal(), hecho_por: texto("hecho_por"),
-        minutos: minutos ? Number(minutos) : null, observaciones: texto("observaciones"), pasos_resultado: lista.map(p => pasos[p]),
-        horas: lectura ? Number(lectura.replace(",", ".")) : null, origen: "celular",
-        repuestos: repuestos.filter(r => r.descripcion.trim()).map(r => ({ descripcion: r.descripcion.trim(), cantidad: Number(r.cantidad.replace(",", ".")) || 1, costo: r.costo.trim() ? importeEscrito(r.costo) : null })),
-        fotos: fotos.map(x => ({ contenido_base64: x.foto_base64, paso: x.paso })),
-      }) });
-      guardado(fila ? `Quedó registrado «${fila.tarea}»` : "Quedó registrado el trabajo");
+      const r = cola ? await cola.cargar("activos/preventivo/hechos", cuerpo, `${que} · ${plan.codigo}`)
+        : (await api("activos/preventivo/hechos", { method: "POST", body: JSON.stringify(cuerpo) }), { guardado: false });
+      guardado(r.guardado ? GUARDADO_EN_CELULAR : fila ? `Quedó registrado «${fila.tarea}»` : "Quedó registrado el trabajo");
     } catch (x) { setError(mensaje(x, "No se pudo guardar. Probá de nuevo.")); setEnviando(false); }
   }
   const comunes = { fotos, cambiar: setFotos, ocupado: preparando, setOcupado: setPreparando, setError };
@@ -381,13 +432,15 @@ function Checklist({ plan, fila, nombre, volver, guardado }: { plan: PlanEquipo;
 
 function CargarLectura({ plan, volver, guardado }: { plan: PlanEquipo; volver: () => void; guardado: (texto: string) => void }) {
   const [error, setError] = useState(""); const [enviando, setEnviando] = useState(false);
-  const medidor = medidorDe(plan);
+  const medidor = medidorDe(plan); const cola = useCola();
   async function enviar(e: FormEvent<HTMLFormElement>) {
     e.preventDefault(); setError(""); setEnviando(true);
     const valor = Number(String(new FormData(e.currentTarget).get("lectura") || "").replace(",", "."));
+    const ruta = `activos/equipos/${encodeURIComponent(plan.codigo)}/horometro`; const cuerpo = { horas: valor, origen: "celular" };
     try {
-      await api(`activos/equipos/${encodeURIComponent(plan.codigo)}/horometro`, { method: "POST", body: JSON.stringify({ horas: valor, origen: "celular" }) });
-      guardado(`Quedó anotado: ${numeroUso(valor)} ${medidor.unidad}`);
+      const r = cola ? await cola.cargar(ruta, cuerpo, `Lectura del ${medidor.nombre} (${numeroUso(valor)} ${medidor.unidad}) · ${plan.codigo}`)
+        : (await api(ruta, { method: "POST", body: JSON.stringify(cuerpo) }), { guardado: false });
+      guardado(r.guardado ? GUARDADO_EN_CELULAR : `Quedó anotado: ${numeroUso(valor)} ${medidor.unidad}`);
     } catch (x) { setError(mensaje(x, "No se pudo guardar. Probá de nuevo.")); setEnviando(false); }
   }
   return <Pantalla titulo={`Lectura del ${medidor.nombre}`} paso={plan.codigo} volver={volver}>
@@ -402,13 +455,15 @@ function CargarLectura({ plan, volver, guardado }: { plan: PlanEquipo; volver: (
 
 /** Orden de trabajo interna (OT) pedida desde el celular: la aprueba el jefe de Mantenimiento. */
 function PedirOrdenCelular({ codigo, volver, guardado }: { codigo: string; volver: () => void; guardado: (texto: string) => void }) {
-  const [error, setError] = useState(""); const [enviando, setEnviando] = useState(false);
+  const [error, setError] = useState(""); const [enviando, setEnviando] = useState(false); const cola = useCola();
   async function enviar(e: FormEvent<HTMLFormElement>) {
     e.preventDefault(); setError(""); setEnviando(true);
     const pedido = String(new FormData(e.currentTarget).get("pedido") || "");
+    const cuerpo = { codigo, pedido, origen: "celular" };
     try {
-      const ot = await api<{ ot: string }>("activos/ordenes-trabajo", { method: "POST", body: JSON.stringify({ codigo, pedido, origen: "celular" }) });
-      guardado(`Se pidió la ${ot.ot}. Le avisamos al jefe de Mantenimiento.`);
+      const r = cola ? await cola.cargar<{ ot: string }>("activos/ordenes-trabajo", cuerpo, `Pedido de orden de trabajo · ${codigo}`)
+        : { guardado: false as const, respuesta: await api<{ ot: string }>("activos/ordenes-trabajo", { method: "POST", body: JSON.stringify(cuerpo) }) };
+      guardado(r.guardado ? GUARDADO_EN_CELULAR : `Se pidió la ${r.respuesta.ot}. Le avisamos al jefe de Mantenimiento.`);
     } catch (x) { setError(mensaje(x, "No se pudo pedir. Probá de nuevo.")); setEnviando(false); }
   }
   return <Pantalla titulo="Pedir una orden de trabajo" paso={codigo} volver={volver}>
@@ -498,8 +553,9 @@ function EntregarEpp({ volver }: { volver: () => void }) {
   const [motivo, setMotivo] = useState<(typeof MOTIVOS_EPP)[number] | null>(null);
   const [elegidos, setElegidos] = useState<Record<string, { item: string; cantidad: number }>>({});
   const [firmando, setFirmando] = useState(false); const [enviando, setEnviando] = useState(false);
-  const [error, setError] = useState(""); const [hecho, setHecho] = useState<number | null>(null);
-  const reiniciar = () => { setPersona(null); setFicha(null); setMotivo(null); setElegidos({}); setFirmando(false); setHecho(null); setError(""); };
+  const [error, setError] = useState(""); const [hecho, setHecho] = useState<number | null>(null); const [enCelular, setEnCelular] = useState(false);
+  const cola = useCola();
+  const reiniciar = () => { setPersona(null); setFicha(null); setMotivo(null); setElegidos({}); setFirmando(false); setHecho(null); setError(""); setEnCelular(false); };
   const rutaPersonas = useCallback((q: string) => `rrhh-epp/legajos?q=${encodeURIComponent(q)}`, []);
   async function elegirPersona(p: Persona) {
     setPersona(p); setError("");
@@ -517,18 +573,26 @@ function EntregarEpp({ volver }: { volver: () => void }) {
   async function registrar(firma: string) {
     if (!ficha || !motivo) return;
     setEnviando(true); setError("");
+    // El identificador de la entrega es el del envío: si se reintenta, el depósito no la registra dos veces.
+    const cuerpo = (id: string, momento: string) => ({
+      id_cliente: `celular-${id}`, legajo: ficha.cabecera.legajo, metodo_firma: "TRAZO_TABLET", evidencia_firma: firma,
+      entregada_en: momento, circuito: motivo.circuito, motivo: motivo.motivo,
+      items: Object.entries(elegidos).map(([codigo, v]) => ({ codigo, item_codigo: v.item, cantidad: v.cantidad })),
+    });
+    const cantidad = Object.values(elegidos).reduce((t, v) => t + v.cantidad, 0);
     try {
-      const r = await api<{ items: number }>("rrhh-epp/entregas", { method: "POST", body: JSON.stringify({
-        id_cliente: `celular-${crypto.randomUUID()}`, legajo: ficha.cabecera.legajo, metodo_firma: "TRAZO_TABLET", evidencia_firma: firma,
-        entregada_en: new Date().toISOString(), circuito: motivo.circuito, motivo: motivo.motivo,
-        items: Object.entries(elegidos).map(([codigo, v]) => ({ codigo, item_codigo: v.item, cantidad: v.cantidad })),
-      }) });
-      setHecho(r.items);
+      if (cola) {
+        const r = await cola.cargar<{ items: number }>("rrhh-epp/entregas", cuerpo, `Entrega de EPP a ${ficha.cabecera.nombre_completo}`);
+        setEnCelular(r.guardado); setHecho(r.guardado ? cantidad : r.respuesta.items);
+      } else {
+        const r = await api<{ items: number }>("rrhh-epp/entregas", { method: "POST", body: JSON.stringify(cuerpo(crypto.randomUUID(), new Date().toISOString())) });
+        setHecho(r.items);
+      }
     } catch (x) { setError(mensaje(x, "No se pudo guardar la entrega. Revisá la conexión y probá de nuevo.")); }
     finally { setEnviando(false); }
   }
 
-  if (hecho !== null && persona) return <Listo titulo="Entrega guardada" detalle={`${persona.nombre_completo} firmó que recibió ${hecho} ${hecho === 1 ? "elemento" : "elementos"}.`} otra={reiniciar} textoOtra="Entregar a otra persona" inicio={volver} />;
+  if (hecho !== null && persona) return <Listo titulo={enCelular ? GUARDADO_EN_CELULAR : "Entrega guardada"} detalle={`${persona.nombre_completo} firmó que recibió ${hecho} ${hecho === 1 ? "elemento" : "elementos"}.`} otra={reiniciar} textoOtra="Entregar a otra persona" inicio={volver} />;
   if (!persona) return <Pantalla titulo="¿A quién le entregás?" paso="Paso 1 de 4" volver={volver}><BuscarPersona ruta={rutaPersonas} elegir={p => void elegirPersona(p)} /></Pantalla>;
   const atras = () => { if (firmando) setFirmando(false); else if (motivo) setMotivo(null); else reiniciar(); };
   if (!ficha) return <Pantalla titulo={persona.nombre_completo} volver={atras}>{error ? <p className="cel-error" role="alert">{error}</p> : <p className="cel-cargando">Buscando lo que le corresponde…</p>}</Pantalla>;
@@ -566,24 +630,36 @@ function FirmarCapacitacion({ volver }: { volver: () => void }) {
   const [personas, setPersonas] = useState<Convocado[]>([]); const [firmaron, setFirmaron] = useState<Set<string>>(new Set());
   const [firmante, setFirmante] = useState<Convocado | null>(null); const [otra, setOtra] = useState(false);
   const [enviando, setEnviando] = useState(false); const [error, setError] = useState(""); const [aviso, setAviso] = useState("");
+  const cola = useCola();
+  // Las firmas guardadas en el celular (sin enviar todavía) ya cuentan como firmadas en la lista.
+  const firmasGuardadas = new Set((cola?.envios ?? []).filter(e => dictado && e.ruta === `capacitaciones/dictados/${dictado.id}/asistencias`)
+    .map(e => (e.cuerpo as { legajo?: string }).legajo ?? ""));
   useEffect(() => {
-    api<Array<{ nombre: string; dictados: Array<Omit<Dictado, "tema">> }>>("capacitaciones/temas").then(temas => {
+    leerConRespaldo<Array<{ nombre: string; dictados: Array<Omit<Dictado, "tema">> }>>("capacitaciones/temas").then(async ({ valor: temas, guardado }) => {
       const hoy = new Date(); hoy.setHours(0, 0, 0, 0); const desde = new Date(hoy); desde.setDate(desde.getDate() - 7);
       const todos = temas.flatMap(t => t.dictados.map(d => ({ ...d, tema: t.nombre })));
-      setDictados(todos.filter(d => new Date(`${d.fecha}T12:00:00`) >= desde).sort((a, b) => a.fecha.localeCompare(b.fecha)));
-    }).catch(x => setError(mensaje(x, "No pudimos leer las capacitaciones.")));
+      const lista = todos.filter(d => new Date(`${d.fecha}T12:00:00`) >= desde).sort((a, b) => a.fecha.localeCompare(b.fecha));
+      setDictados(lista);
+      // Con señal se guardan también las listas de cada capacitación, para tomar firmas sin señal.
+      if (!guardado) for (const d of lista) await Promise.all([leerConRespaldo(`capacitaciones/dictados/${d.id}/convocados`), leerConRespaldo(`capacitaciones/dictados/${d.id}/asistencias`)]).catch(() => null);
+    }).catch(x => setError(sinConexion(x) ? "No hay señal y las capacitaciones no están guardadas en el celular. Abrí esta pantalla una vez con señal." : mensaje(x, "No pudimos leer las capacitaciones.")));
   }, []);
   async function cargar(d: Dictado) {
-    const [c, a] = await Promise.all([api<Convocado[]>(`capacitaciones/dictados/${d.id}/convocados`), api<Asistencia[]>(`capacitaciones/dictados/${d.id}/asistencias`)]);
-    setPersonas(c); setFirmaron(new Set(a.filter(x => !x.anulada && x.presente && x.estado_firma !== "PENDIENTE_FIRMA_PAPEL").map(x => x.participante.legajo)));
+    const [c, a] = await Promise.all([leerConRespaldo<Convocado[]>(`capacitaciones/dictados/${d.id}/convocados`), leerConRespaldo<Asistencia[]>(`capacitaciones/dictados/${d.id}/asistencias`)]);
+    setPersonas(c.valor); setFirmaron(new Set(a.valor.filter(x => !x.anulada && x.presente && x.estado_firma !== "PENDIENTE_FIRMA_PAPEL").map(x => x.participante.legajo)));
   }
-  async function abrir(d: Dictado) { setDictado(d); setError(""); try { await cargar(d); } catch (x) { setError(mensaje(x, "No pudimos leer la lista de la capacitación.")); } }
+  async function abrir(d: Dictado) { setDictado(d); setError(""); try { await cargar(d); } catch (x) { setError(sinConexion(x) ? "No hay señal y la lista de esta capacitación no está guardada en el celular." : mensaje(x, "No pudimos leer la lista de la capacitación.")); } }
   async function firmar(firma: string) {
     if (!dictado || !firmante) return;
     setEnviando(true); setError("");
+    const ruta = `capacitaciones/dictados/${dictado.id}/asistencias`;
+    const cuerpo = { legajo: firmante.legajo, nombre_completo: firmante.nombre_completo, presente: true, metodo_firma: "TRAZO_TABLET", evidencia_firma: firma };
     try {
-      await api(`capacitaciones/dictados/${dictado.id}/asistencias`, { method: "POST", body: JSON.stringify({ legajo: firmante.legajo, nombre_completo: firmante.nombre_completo, presente: true, metodo_firma: "TRAZO_TABLET", evidencia_firma: firma }) });
-      setAviso(`${firmante.nombre_completo} ya firmó.`); setFirmante(null); setOtra(false); await cargar(dictado);
+      const r = cola ? await cola.cargar(ruta, cuerpo, `Firma de ${firmante.nombre_completo} · ${dictado.tema}`)
+        : (await api(ruta, { method: "POST", body: JSON.stringify(cuerpo) }), { guardado: false });
+      setAviso(r.guardado ? `Firma de ${firmante.nombre_completo} guardada en el celular. Se envía cuando haya señal.` : `${firmante.nombre_completo} ya firmó.`);
+      setFirmante(null); setOtra(false);
+      if (!r.guardado) await cargar(dictado).catch(() => undefined);
     } catch (x) { setError(mensaje(x, "No se pudo guardar la firma. Probá de nuevo.")); }
     finally { setEnviando(false); }
   }
@@ -599,12 +675,13 @@ function FirmarCapacitacion({ volver }: { volver: () => void }) {
     {error && <p className="cel-error" role="alert">{error}</p>}
     <Firma quien={firmante.nombre_completo} enviando={enviando} confirmar={f => void firmar(f)} />
   </Pantalla>;
-  const pendientes = personas.filter(p => !firmaron.has(p.legajo));
+  const yaFirmo = (legajo: string) => firmaron.has(legajo) || firmasGuardadas.has(legajo);
+  const pendientes = personas.filter(p => !yaFirmo(p.legajo));
   return <Pantalla titulo={dictado.tema} paso="Paso 2 de 3" volver={() => { setDictado(null); setAviso(""); setOtra(false); }}>
     <p className="cel-texto">Tocá el nombre de quien va a firmar. {personas.length ? `Firmaron ${personas.length - pendientes.length} de ${personas.length}.` : ""}</p>
     {aviso && <p className="cel-exito" role="status">✓ {aviso}</p>}
     {error && <p className="cel-error" role="alert">{error}</p>}
-    {personas.length ? <div className="cel-lista">{personas.map(p => { const ya = firmaron.has(p.legajo); return <button key={p.legajo} className={`cel-opcion${ya ? " firmo" : ""}`} disabled={ya} onClick={() => { setAviso(""); setFirmante(p); }}><span className="cel-check" aria-hidden="true">{ya ? "✓" : ""}</span><span><strong>{p.nombre_completo || `Legajo ${p.legajo}`}</strong><small>{ya ? "Ya firmó" : `Legajo ${p.legajo}`}</small></span></button>; })}</div>
+    {personas.length ? <div className="cel-lista">{personas.map(p => { const ya = yaFirmo(p.legajo); return <button key={p.legajo} className={`cel-opcion${ya ? " firmo" : ""}`} disabled={ya} onClick={() => { setAviso(""); setFirmante(p); }}><span className="cel-check" aria-hidden="true">{ya ? "✓" : ""}</span><span><strong>{p.nombre_completo || `Legajo ${p.legajo}`}</strong><small>{ya ? firmaron.has(p.legajo) ? "Ya firmó" : "Firmó · guardada en el celular" : `Legajo ${p.legajo}`}</small></span></button>; })}</div>
       : <p className="cel-texto">Esta capacitación no tiene una lista de convocados.</p>}
     {otra ? <form className="cel-form" onSubmit={e => { e.preventDefault(); const f = new FormData(e.currentTarget); setAviso(""); setFirmante({ legajo: String(f.get("legajo")).trim(), nombre_completo: String(f.get("nombre")).trim() }); }}>
       <h2 className="cel-subtitulo">Otra persona</h2>
