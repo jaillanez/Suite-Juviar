@@ -1,17 +1,18 @@
 export type Empresa = "ENAV" | "JUVIAR";
 export type Perfil = "SUPERADMIN" | "RRHH" | "MEDICO" | "HYS" | "COMPRAS" | "SUPERVISOR" | "MANTENIMIENTO" | "ENCARGADO_MANTENIMIENTO" | "PANOL" | "BODEGA" | "CAMPO" | "BASCULA" | "DEPOSITO" | "LABORATORIO" | "PRODUCCION" | "COMERCIAL" | "ADMINISTRACION";
-export type Seccion = "inicio" | "produccion" | "fila" | "bot" | "epp" | "analitica" | "seleccion" | "capacitaciones" | "legajo" | "salud" | "turnos" | "contactos" | "configuracion" | "usuarios" | "parametros" | "cosecha" | "personal" | "activos" | "mosto" | "controles" | "whatsapp-rrhh";
+export type Seccion = "inicio" | "produccion" | "fila" | "bot" | "epp" | "analitica" | "seleccion" | "capacitaciones" | "legajo" | "salud" | "turnos" | "contactos" | "configuracion" | "usuarios" | "parametros" | "cosecha" | "personal" | "activos" | "mosto" | "controles" | "whatsapp-rrhh" | "examenes";
 
 export const todasLasSecciones: Seccion[] = [
   "inicio", "epp", "analitica", "seleccion", "capacitaciones", "legajo",
-  "salud", "turnos", "whatsapp-rrhh", "activos", "controles", "produccion", "fila", "cosecha", "mosto", "bot", "contactos", "personal", "configuracion", "usuarios", "parametros",
+  "salud", "examenes", "turnos", "whatsapp-rrhh", "activos", "controles", "produccion", "fila", "cosecha", "mosto", "bot", "contactos", "personal", "configuracion", "usuarios", "parametros",
 ];
 
 export const perfiles: Record<Perfil, { nombre: string; secciones: Seccion[] }> = {
   SUPERADMIN: { nombre: "Superadministrador", secciones: todasLasSecciones },
   RRHH: { nombre: "RRHH general", secciones: ["inicio", "epp", "seleccion", "capacitaciones", "legajo", "turnos", "whatsapp-rrhh", "configuracion"] },
   MEDICO: { nombre: "Servicio médico", secciones: ["inicio", "salud", "configuracion"] },
-  HYS: { nombre: "Higiene y Seguridad", secciones: ["inicio", "epp", "analitica", "capacitaciones", "configuracion"] },
+  // «Exámenes periódicos»: sólo lectura de los vencimientos (nombre del examen y fechas, sin datos médicos).
+  HYS: { nombre: "Higiene y Seguridad", secciones: ["inicio", "epp", "analitica", "capacitaciones", "examenes", "configuracion"] },
   // En «Equipos y activos» ve las órdenes de taller (OTT) para cargarles la orden de compra y, del pañol, el stock y lo que hay que reponer.
   COMPRAS: { nombre: "Compras", secciones: ["inicio", "epp", "analitica", "mosto", "activos", "controles", "configuracion"] },
   SUPERVISOR: { nombre: "Supervisión", secciones: ["inicio", "capacitaciones", "turnos", "configuracion"] },
@@ -36,12 +37,12 @@ export const nombres: Record<Seccion, string> = {
   capacitaciones: "Capacitaciones", legajo: "Legajos", salud: "Salud", turnos: "Turnos y permisos",
   produccion: "Recepción", fila: "Fila de camiones", bot: "Conversaciones del bot",
   contactos: "Contactos", configuracion: "Empresa y perfil", usuarios: "Usuarios", parametros: "Parámetros", cosecha: "Turnos de cosecha", personal: "Personal en el bot", activos: "Equipos y activos", mosto: "Mosto", controles: "Controles ARCA",
-  "whatsapp-rrhh": "WhatsApp del personal",
+  "whatsapp-rrhh": "WhatsApp del personal", examenes: "Exámenes periódicos",
 };
 
 export const gruposMenu: { nombre: string; secciones: Seccion[] }[] = [
   { nombre: "General", secciones: ["inicio"] },
-  { nombre: "RRHH", secciones: ["epp", "analitica", "seleccion", "capacitaciones", "legajo", "salud", "turnos", "whatsapp-rrhh"] },
+  { nombre: "RRHH", secciones: ["epp", "analitica", "seleccion", "capacitaciones", "legajo", "salud", "examenes", "turnos", "whatsapp-rrhh"] },
   { nombre: "Mantenimiento", secciones: ["activos"] },
   { nombre: "Administración", secciones: ["controles"] },
   { nombre: "Producción", secciones: ["produccion", "fila", "cosecha", "mosto"] },

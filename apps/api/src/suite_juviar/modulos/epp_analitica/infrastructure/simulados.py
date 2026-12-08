@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from datetime import date
 from decimal import Decimal
 
@@ -17,10 +18,13 @@ class FuenteEntregasSimulada:
 
 
 class FuenteEntregasDesdePuerto:
-    """Proyección de sólo lectura sobre el repositorio de RRHH/EPP inyectado."""
+    """Proyección de sólo lectura sobre el repositorio de RRHH/EPP inyectado.
 
-    def __init__(self, repositorio):
+    `extras` devuelve, por legajo, los datos del padrón de Nexus (de ahí sale el centro de costos)."""
+
+    def __init__(self, repositorio, extras: Callable[[], Mapping[str, Mapping[str, object]]] | None = None):
         self._repositorio = repositorio
+        self._extras = extras
 
     @property
     def simulada(self) -> bool:
@@ -31,6 +35,7 @@ class FuenteEntregasDesdePuerto:
         )
 
     def listar(self, desde: date, hasta: date) -> list[MovimientoEPP]:
+        extras = self._extras() if self._extras is not None else {}
         return [
             MovimientoEPP(
                 entrega.id,
@@ -43,6 +48,10 @@ class FuenteEntregasDesdePuerto:
                 linea.cantidad,
                 linea.reclamo_calidad,
                 entrega.motivo,
+                entrega.legajo.empresa,
+                entrega.legajo.nombre_completo,
+                entrega.legajo.sector,
+                str((extras.get(entrega.legajo.legajo) or {}).get("centro_costos") or "").strip(),
             )
             for entrega in self._repositorio.listar_periodo(desde, hasta)
             for linea in entrega.lineas
