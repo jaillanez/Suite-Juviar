@@ -44,6 +44,8 @@ PERMISOS_POR_PERFIL: dict[str, frozenset[str]] = {
         "rrhh.bandeja.gestionar", "rrhh.micro.gestionar",
         # Sube el Excel de personal de Nexus de cada empresa y ve los exámenes periódicos que vencen.
         "personal.padron.importar", "salud.examenes.leer", "salud.examenes.registrar",
+        # Carga los precios de los artículos de EPP (también Compras).
+        "rrhh_epp.precios.gestionar",
     }),
     "MEDICO": frozenset({
         "suite.acceder", "salud.diagnostico.leer", "salud.certificado.gestionar",
@@ -56,7 +58,7 @@ PERMISOS_POR_PERFIL: dict[str, frozenset[str]] = {
     }),
     # Compras también tipea la Orden de Compra (cargada en Oracle) de cada OTT de Mantenimiento.
     "COMPRAS": frozenset({"suite.acceder", "epp.catalogo.leer", "epp.stock.leer", "epp.stock.editar", "epp.aviso.gestionar", "epp.analitica.leer",
-                         "mosto.leer", "mosto.compras.gestionar", "controles_fiscales.operar", "activos.ott.oc"}),
+                         "rrhh_epp.precios.gestionar", "mosto.leer", "mosto.compras.gestionar", "controles_fiscales.operar", "activos.ott.oc"}),
     # El supervisor pide y aprueba cambios de turno; pasar el tope del mes es excepción de RRHH.
     "SUPERVISOR": frozenset({"suite.acceder", "capacitacion.leer", "turnos.cronograma.leer", "turnos.cronograma.editar",
                              "turnos.cambios.pedir", "turnos.cambios.aprobar"}),

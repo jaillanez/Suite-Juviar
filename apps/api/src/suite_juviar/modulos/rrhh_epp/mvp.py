@@ -7,7 +7,8 @@ Nexus. Se cambia la variable de entorno y listo:
     FUENTE_LEGAJOS=nexus   -> lee la Vista dbo.vw_legajos_activos
 
 Con FUENTE_LEGAJOS=yaml y un padrón (el Excel de Nexus que sube RRHH por empresa), cada
-empresa ya cargada usa esos datos y la otra sigue con el YAML simulado.
+empresa ya cargada usa esos datos y la otra sigue con el YAML simulado. En producción no hay
+simulados: la empresa sin Excel queda sin personal hasta que se suba.
 """
 
 from __future__ import annotations
@@ -144,7 +145,8 @@ def construir(
             "autenticación real no integrada",
             "firma empresarial simulada",
         ]
-        if fuente_legajos != "nexus":
+        # El padrón del Excel de Nexus cuenta como fuente real (sin simulados en producción).
+        if fuente_legajos != "nexus" and padron is None:
             bloqueos.append("fuente de legajos distinta de Nexus")
         if catalogo.tiene_items_simulados:
             bloqueos.append("catálogo con ítems SIM-*")
@@ -165,7 +167,8 @@ def construir(
     if fuente_legajos == "yaml":
         simulados = LegajosYAML(RAIZ / "data" / "nexus_simulado.yaml")
         # El Excel de Nexus de cada empresa reemplaza a sus simulados.
-        legajos = simulados if padron is None else LegajosConPadron(padron, simulados, catalogo)
+        legajos = simulados if padron is None else LegajosConPadron(
+            padron, simulados, catalogo, sin_simulados=entorno == "produccion")
     elif fuente_legajos == "nexus":
         cadena = os.getenv("SJ_NEXUS_DSN") or os.getenv("NEXUS_CONEXION")
         if not cadena:

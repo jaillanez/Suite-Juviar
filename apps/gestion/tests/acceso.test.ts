@@ -15,7 +15,8 @@ test("sólo el perfil médico recibe la sección Salud", () => {
 });
 
 test("el menú se construye con secciones permitidas", () => {
-  assert.deepEqual(perfiles.COMPRAS.secciones, ["inicio", "epp", "analitica", "mosto", "controles", "configuracion"]);
+  // Compras entra a «Equipos y activos» sólo para cargar la orden de compra de las OTT.
+  assert.deepEqual(perfiles.COMPRAS.secciones, ["inicio", "epp", "analitica", "mosto", "activos", "controles", "configuracion"]);
   assert.equal(puedeEntrar("SUPERVISOR", "turnos"), true);
 });
 
@@ -47,6 +48,25 @@ test("el menú separa RRHH, Producción, Bot y Configuración", () => {
 test("Mantenimiento sólo ve equipos y activos", () => {
   assert.deepEqual(perfiles.MANTENIMIENTO.secciones, ["inicio", "activos", "configuracion"]);
   assert.equal(puedeEntrar("RRHH", "activos"), false);
+  assert.equal(puedeEntrar("COMPRAS", "activos"), true);
+});
+
+test("Higiene y Seguridad ve los exámenes periódicos sin entrar a Salud", () => {
+  assert.equal(puedeEntrar("HYS", "examenes"), true);
+  assert.equal(puedeEntrar("HYS", "salud"), false);
+  for (const perfil of ["COMPRAS", "MANTENIMIENTO", "BODEGA", "DEPOSITO", "SUPERVISOR"] as const) {
+    assert.equal(puedeEntrar(perfil, "examenes"), false);
+  }
+  const rrhh = gruposMenu.find((grupo) => grupo.nombre === "RRHH");
+  assert.equal(rrhh?.secciones.includes("examenes"), true);
+});
+
+test("cada sección está en el menú y todas las de un perfil existen", () => {
+  const enMenu = new Set(gruposMenu.flatMap((grupo) => grupo.secciones));
+  for (const seccion of todasLasSecciones) assert.equal(enMenu.has(seccion), true, seccion);
+  for (const { secciones } of Object.values(perfiles)) {
+    for (const seccion of secciones) assert.equal(todasLasSecciones.includes(seccion), true, seccion);
+  }
 });
 
 test("la bandeja de WhatsApp del personal es de RRHH, no del servicio médico ni de otros", () => {
