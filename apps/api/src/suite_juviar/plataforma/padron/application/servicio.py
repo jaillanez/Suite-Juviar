@@ -81,6 +81,10 @@ class GestionarPadron:
     def empresas_cargadas(self) -> set[str]:
         return {empresa for empresa, personas in self._todo().items() if personas}
 
+    def empresas_sin_excel(self) -> list[str]:
+        cargadas = self.empresas_cargadas()
+        return [e for e in EMPRESAS if e not in cargadas]
+
     def personas(self, empresa: str) -> list[dict[str, object]]:
         return list(self._todo().get(normalizar_empresa(empresa), {}).values())
 

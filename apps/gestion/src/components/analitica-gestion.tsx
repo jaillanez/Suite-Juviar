@@ -4,9 +4,10 @@ import { FormEvent, useEffect, useMemo, useState } from "react";
 import { api, descargarArchivo } from "@/lib/api";
 import { rangoMesActual } from "@/lib/fechas";
 import { ErrorVisible, Pestanas, Tabla, Vacio, Ventana } from "./compartidos";
+import { CostosEpp, pesos } from "./precios-epp";
 
-type Metrica = Record<string, unknown> & { item_codigo: string; sector: string; puesto: string; consumo: number; reclamos: Record<string, number>; reclamos_total: number; reclamos_proporcion: number; muestra_entregas: number; muestra_duracion: number; duracion_promedio_dias: number | null; estado_duracion: string };
-type Tablero = { metricas: Metrica[]; fecha_corte: string; desde: string; hasta: string; costo: null; costo_leyenda: string; exportacion: { habilitada: boolean; motivo?: string }; datos_simulados: boolean };
+type Metrica = Record<string, unknown> & { costo: number; unidades_sin_precio: number; item_codigo: string; sector: string; puesto: string; consumo: number; reclamos: Record<string, number>; reclamos_total: number; reclamos_proporcion: number; muestra_entregas: number; muestra_duracion: number; duracion_promedio_dias: number | null; estado_duracion: string };
+type Tablero = { metricas: Metrica[]; fecha_corte: string; desde: string; hasta: string; costo: number; unidades_sin_precio: number; articulos_sin_precio: string[]; costo_leyenda: string; exportacion: { habilitada: boolean; motivo?: string }; datos_simulados: boolean };
 type Opcion = { codigo: string; nombre: string };
 type Elemento = { codigo: string; producto: string; items: Array<{ codigo_interno: string; modelo: string; talle: string }> };
 type Fila = Metrica & { elemento: string; sector_nombre: string; puesto_nombre: string };
@@ -24,7 +25,7 @@ export function AnaliticaGestion() {
   const [datos, setDatos] = useState<Tablero | null>(null); const [error, setError] = useState("");
   const [sectores, setSectores] = useState<Opcion[]>([]); const [puestos, setPuestos] = useState<Opcion[]>([]); const [catalogo, setCatalogo] = useState<Elemento[]>([]);
   const [detalle, setDetalle] = useState<Fila | null>(null);
-  const [vista, setVista] = useState<"detalle" | "ranking" | "comparar">("detalle");
+  const [vista, setVista] = useState<"detalle" | "ranking" | "comparar" | "costos">("detalle");
   const [comparacion, setComparacion] = useState<Comparacion | null>(null); const [errorComparar, setErrorComparar] = useState("");
 
   const consulta = () => { const q = new URLSearchParams({ desde, hasta }); if (sector) q.set("sector", sector); if (puesto) q.set("puesto", puesto); if (tipo) q.set("elemento", tipo); return q; };
@@ -71,18 +72,18 @@ export function AnaliticaGestion() {
         <button className="primario">Ver</button>
         <button type="button" onClick={exportar} disabled={!datos?.exportacion.habilitada}>Exportar a Excel</button>
       </form>
-      {datos && !datos.exportacion.habilitada && <p className="ayuda">La exportación a Excel se habilita con entregas y precios reales: los datos simulados no se exportan como evidencia.</p>}
+      {datos && !datos.exportacion.habilitada && <p className="ayuda">La exportación a Excel se habilita con entregas reales: los datos simulados no se exportan como evidencia.</p>}
     </section>
 
     {datos && <>
       <div className="metricas">
         <article><span>Entregados</span><strong>{entregados.toLocaleString("es-AR")}</strong><small>Del {fecha(datos.desde)} al {fecha(datos.hasta)}</small></article>
         <article><span>Reclamos</span><strong>{reclamos.toLocaleString("es-AR")}</strong><small>{muestra ? `${porcentaje(reclamos / muestra)} de las entregas` : "Sin entregas"}</small></article>
-        <article><span>Costo</span><strong>—</strong><small>{datos.costo_leyenda}</small></article>
+        <article><span>Costo</span><strong>{pesos(datos.costo)}</strong><small>{datos.costo_leyenda}</small></article>
       </div>
     </>}
 
-    <Pestanas opciones={[["detalle", "Detalle por elemento"], ["ranking", "Lo más entregado"], ["comparar", "Comparar dos modelos"]] as const} activa={vista} cambiar={setVista} />
+    <Pestanas opciones={[["detalle", "Detalle por elemento"], ["ranking", "Lo más entregado"], ["comparar", "Comparar dos modelos"], ["costos", "Costos"]] as const} activa={vista} cambiar={setVista} />
     {datos && vista === "ranking" && <section className="tarjeta"><h2>Lo más entregado</h2>{masEntregados.length ? <ol className="ranking-simple">{masEntregados.map(([el, n]) => <li key={el}><span>{el}</span><strong>{n.toLocaleString("es-AR")}</strong></li>)}</ol> : <Vacio>Sin entregas para estos filtros.</Vacio>}</section>}
     {datos && vista === "detalle" && <section className="tarjeta">
         <h2>Detalle por elemento, sector y puesto</h2>
@@ -94,9 +95,11 @@ export function AnaliticaGestion() {
           { clave: "consumo", titulo: "Entregados" },
           { clave: "duracion_promedio_dias", titulo: "Duración promedio", valor: duracion },
           { clave: "reclamos_total", titulo: "Reclamos", valor: (f) => f.reclamos_total ? `${f.reclamos_total} (${porcentaje(f.reclamos_proporcion)})` : "Ninguno" },
+          { clave: "costo", titulo: "Costo", valor: (f) => f.unidades_sin_precio ? `${pesos(f.costo)} · ${f.unidades_sin_precio} sin precio` : pesos(f.costo) },
         ]} /> : <Vacio>Sin entregas para estos filtros.</Vacio>}
       </section>}
 
+    {vista === "costos" && <CostosEpp />}
     {vista === "comparar" && <section className="tarjeta">
       <h2>Comparar dos modelos del mismo elemento</h2>
       <p className="ayuda">Por ejemplo, dos marcas de calzado de seguridad: cuánto duró cada una y cuántos reclamos tuvo en el período elegido.</p>
@@ -122,6 +125,7 @@ export function AnaliticaGestion() {
         <div><dt>Entregados</dt><dd>{detalle.consumo}</dd></div>
         <div><dt>Duración promedio</dt><dd>{duracion(detalle)}</dd></div>
         <div><dt>Reclamos</dt><dd>{detalle.reclamos_total} de {detalle.muestra_entregas} entregas ({porcentaje(detalle.reclamos_proporcion)})</dd></div>
+        <div><dt>Costo</dt><dd>{pesos(detalle.costo)}{detalle.unidades_sin_precio ? ` (sin contar ${detalle.unidades_sin_precio} unidades sin precio)` : ""}</dd></div>
       </dl>
       {detalle.reclamos_total > 0 && <><h3>Motivos de los reclamos</h3><ul>{Object.entries(detalle.reclamos).filter(([, n]) => n > 0).map(([motivo, n]) => <li key={motivo}>{MOTIVOS[motivo] ?? motivo}: {n}</li>)}</ul></>}
     </Ventana>}

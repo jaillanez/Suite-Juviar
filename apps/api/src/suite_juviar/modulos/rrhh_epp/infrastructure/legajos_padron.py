@@ -3,6 +3,9 @@
 Para cada empresa que ya tiene su Excel cargado se usan esos datos; para la que todavía no,
 sigue el personal simulado del YAML. Cuando las dos empresas están cargadas, la fuente deja de
 ser simulada.
+
+En producción (`sin_simulados=True`) nunca se usa el personal simulado: la empresa sin Excel queda
+sin personal hasta que RRHH lo suba, y Gestión avisa «Falta subir el Excel de Nexus de …».
 """
 
 from __future__ import annotations
@@ -43,15 +46,33 @@ def _codigo(texto: str) -> str:
     return re.sub(r"[^A-Z0-9]+", "-", _clave(texto).upper()).strip("-")
 
 
+class SinRespaldo:
+    """Producción: no hay personal simulado detrás del padrón."""
+
+    def obtener(self, legajo: str) -> Legajo | None:
+        return None
+
+    def listar_activos(self) -> list[Legajo]:
+        return []
+
+
 class LegajosConPadron:
-    def __init__(self, padron: Padron, respaldo: FuenteRespaldo, sectores: Sectores | None = None) -> None:
+    def __init__(self, padron: Padron, respaldo: FuenteRespaldo, sectores: Sectores | None = None,
+                 sin_simulados: bool = False) -> None:
         self._padron = padron
-        self._respaldo = respaldo
+        self._sin_simulados = sin_simulados
+        self._respaldo = SinRespaldo() if sin_simulados else respaldo
         self._sectores = sectores
 
     @property
     def fuente(self) -> str:
+        if self._sin_simulados:
+            return "NEXUS"
         return "NEXUS" if set(EMPRESAS) <= self._padron.empresas_cargadas() else "SIMULADA"
+
+    def empresas_sin_excel(self) -> list[str]:
+        cargadas = self._padron.empresas_cargadas()
+        return [e for e in EMPRESAS if e not in cargadas]
 
     def _codigo_sector(self, persona: dict[str, object]) -> str:
         """El código de la matriz de EPP: el del Excel si vino; si no, el sector de la matriz con

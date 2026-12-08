@@ -133,3 +133,24 @@ def test_api_permisos_y_auditoria():
     acciones = {c.accion for c in salud.repositorio.listar_auditoria()}
     assert {"CAMBIO_TABLA_EXAMENES_PERIODICOS", "CONSULTA_EXAMENES_PERIODICOS",
             "REGISTRO_EXAMEN_PERIODICO"} <= acciones
+
+
+def test_higiene_y_seguridad_solo_lee_examen_y_fechas():
+    salud = GestionarSalud(CatalogoDiagnosticoSimulado(), SaludMemoria(),
+                           AdjuntosSaludCifradosMemoria(b"0" * 32), FuenteLaboralSimulada(), personas())
+    examenes = servicio(salud)
+    examenes.cambiar_parametros(30, REGLAS, "admin-1")
+    cliente = TestClient(crear_app(salud, examenes=examenes))
+    hys = {"X-Perfil-Simulado": "HYS", "X-Actor-Simulado": "hys-1"}
+    cliente.post("/examenes/realizados", headers=MEDICO,
+                 json={"legajo": "1", "examen": "Audiometría", "fecha": "2026-11-30", "observacion": "texto"})
+    vencimientos = cliente.get("/examenes", params={"empresa": "ENAV", "sector": "Bodega"}, headers=hys)
+    assert vencimientos.status_code == 200
+    fila = vencimientos.json()["filas"][0]
+    assert {"examen", "ultimo", "vence_el", "estado"} <= set(fila)
+    assert cliente.get("/examenes/personas/1", headers=hys).json()["realizados"] == [
+        {"id": fila_id, "examen": "Audiometría", "fecha": "2026-11-30"}
+        for fila_id in [examenes.realizados_de("1")[0]["id"]]]
+    assert cliente.post("/examenes/realizados", headers=hys,
+                        json={"legajo": "1", "examen": "Audiometría", "fecha": "2026-11-30"}).status_code == 403
+    assert cliente.get("/catalogo", headers=hys).status_code == 403
