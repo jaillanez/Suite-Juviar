@@ -1,4 +1,8 @@
-"""Constancia PDF individual de prueba con marca visible de invalidez legal."""
+"""Constancia PDF individual de la entrega de EPP.
+
+En prueba lleva la marca visible de invalidez legal; en producción (``simulado=False``) sale
+con la firma del trabajador en pantalla o el recuadro para firmarla en papel.
+"""
 
 from __future__ import annotations
 
@@ -29,8 +33,11 @@ from suite_juviar.plataforma.presentacion import ocultar_marcas_prueba
 from ..domain.modelos_mvp import DocumentoConstancia, Entrega, SolicitudConstancia
 
 
-class GeneradorConstanciaPDFSimulada:
+class GeneradorConstanciaPDF:
     """Genera un original imprimible; no aplica firma digital de la empresa."""
+
+    def __init__(self, simulado: bool = True) -> None:
+        self._simulado = simulado
 
     def generar(self, solicitud: SolicitudConstancia) -> DocumentoConstancia:
         entrega = solicitud.entrega_actual
@@ -55,7 +62,7 @@ class GeneradorConstanciaPDFSimulada:
             "titulo_epp", parent=centro, fontSize=13, leading=15, spaceAfter=4 * mm
         )
         alerta = ParagraphStyle("alerta_epp", parent=centro, textColor=colors.white)
-        aviso: list[object] = [] if ocultar_marcas_prueba() else [
+        aviso: list[object] = [] if ocultar_marcas_prueba() or not self._simulado else [
             Table(
                 [
                     [
@@ -179,8 +186,9 @@ class GeneradorConstanciaPDFSimulada:
                                 f"<b>Método:</b> {entrega.firma_trabajador.metodo}<br/>"
                                 f"<b>Circuito:</b> {entrega.circuito} - {entrega.motivo}<br/>"
                                 f"<b>Sello:</b> {entrega.firma_trabajador.sello_tiempo.isoformat()}<br/>"
-                                f"<b>Registró:</b> {entrega.usuario_deposito}<br/>"
-                                "<b>Firma digital empresa:</b> PENDIENTE - motor real no disponible",
+                                f"<b>Registró:</b> {entrega.usuario_deposito}"
+                                + ("<br/><b>Firma digital empresa:</b> PENDIENTE - motor real no disponible"
+                                   if self._simulado else ""),
                                 normal,
                             ),
                         ]
@@ -197,7 +205,11 @@ class GeneradorConstanciaPDFSimulada:
                 Spacer(1, 3 * mm),
                 Paragraph(
                     "El archivo conserva este original, pero no está firmado digitalmente por la empresa. "
-                    "Se imprime y firma en papel hasta habilitar plataforma/firma.",
+                    "Se imprime y firma en papel hasta habilitar plataforma/firma."
+                    if self._simulado else
+                    "El archivo conserva este original con la conformidad del trabajador "
+                    + ("firmada a mano en la constancia impresa."
+                       if entrega.firma_trabajador.metodo == "PAPEL" else "firmada en la pantalla."),
                     centro,
                 ),
             ]
@@ -210,7 +222,7 @@ class GeneradorConstanciaPDFSimulada:
             sha256=hashlib.sha256(contenido).hexdigest(),
             generado_en=datetime.now(UTC),
             firmado=False,
-            simulado=True,
+            simulado=self._simulado,
             version=solicitud.version,
             anula_a=solicitud.anula_a,
             entregas_incluidas=tuple(
@@ -218,9 +230,14 @@ class GeneradorConstanciaPDFSimulada:
             ),
         )
 
-    @staticmethod
-    def _firma(entrega: Entrega) -> object:
+    def _firma(self, entrega: Entrega) -> object:
         evidencia = entrega.firma_trabajador.evidencia
+        if entrega.firma_trabajador.metodo == "PAPEL":
+            return Paragraph(
+                "Firma del trabajador:<br/><br/><br/>______________________________<br/>"
+                f"{entrega.legajo.nombre_completo} - DNI {entrega.legajo.dni}",
+                getSampleStyleSheet()["BodyText"],
+            )
         if evidencia.startswith("data:image") and "," in evidencia:
             try:
                 contenido = base64.b64decode(evidencia.split(",", 1)[1], validate=True)
@@ -231,12 +248,12 @@ class GeneradorConstanciaPDFSimulada:
                 return imagen
             except (binascii.Error, OSError, UnidentifiedImageError, ValueError):
                 return Paragraph(
-                    "Firma del trabajador: sin imagen legible" if ocultar_marcas_prueba()
+                    "Firma del trabajador: sin imagen legible" if ocultar_marcas_prueba() or not self._simulado
                     else "Firma del trabajador: evidencia simulada inválida",
                     getSampleStyleSheet()["BodyText"],
                 )
         return Paragraph(
-            "Firma del trabajador: registrada" if ocultar_marcas_prueba()
+            "Firma del trabajador: registrada" if ocultar_marcas_prueba() or not self._simulado
             else "Firma del trabajador: evidencia simulada conservada",
             getSampleStyleSheet()["BodyText"],
         )

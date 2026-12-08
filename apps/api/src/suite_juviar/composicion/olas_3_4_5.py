@@ -69,6 +69,7 @@ from suite_juviar.modulos.salud.application.lector_certificados import (
     usaria_ia_externa,
 )
 from suite_juviar.modulos.salud.application.servicios import GestionarSalud
+from suite_juviar.modulos.salud.infrastructure.padron import FuenteLaboralDesdePadron
 from suite_juviar.modulos.salud.infrastructure.simulados import (
     FuenteLaboralSimulada,
 )
@@ -118,6 +119,7 @@ def construir_padron(ruta: str | None = None) -> GestionarPadron:
 
 def construir_routers(rrhh, padron: GestionarPadron | None = None):
     entorno = (os.getenv("SJ_ENTORNO") or os.getenv("ENTORNO") or "desarrollo").lower()
+    produccion = entorno == "produccion"
     clave_adjuntos = os.getenv("SJ_LEGAJO_CLAVE_PRUEBA", "0" * 32).encode()
     ruta_modulos = ruta_sqlite_modulos()
     padron = padron or construir_padron(ruta_modulos)
@@ -125,7 +127,8 @@ def construir_routers(rrhh, padron: GestionarPadron | None = None):
     precios_epp = GestionarPrecios(PreciosSQLite(ruta_modulos), rrhh.catalogo)
     analitica = AnalizarEPP(
         # El centro de costos de cada persona sale del padrón de Nexus.
-        FuenteEntregasDesdePuerto(rrhh.entregas, extras=padron.por_legajo),
+        # En producción no cuenta las entregas SIM-* que hayan quedado de las pruebas.
+        FuenteEntregasDesdePuerto(rrhh.entregas, extras=padron.por_legajo, excluir_simulados=produccion),
         precios_epp,
         int(os.getenv("SJ_EPP_MUESTRA_MINIMA") or "5"),
     )
@@ -142,7 +145,9 @@ def construir_routers(rrhh, padron: GestionarPadron | None = None):
     configurar_personal_bot(legajo.buscar, legajo.legajos.obtener)
     salud = GestionarSalud(
         CatalogoDiagnosticoSQLite(ruta_modulos), SaludSQLite(ruta_modulos),
-        AdjuntosSaludCifradosSQLite(clave_adjuntos, ruta_modulos), FuenteLaboralSimulada(),
+        AdjuntosSaludCifradosSQLite(clave_adjuntos, ruta_modulos),
+        # Art. 208: en producción la antigüedad sale del padrón de Nexus, nunca de datos simulados.
+        FuenteLaboralDesdePadron(padron.por_legajo) if produccion else FuenteLaboralSimulada(),
         fuente_legajos,
     )
     examenes = GestionarExamenes(

@@ -110,3 +110,16 @@ def test_fuente_desde_rrhh_trae_empresa_persona_y_centro_del_padron():
     fuente = FuenteEntregasDesdePuerto(repo, extras=lambda: {"10": {"centro_costos": "CC-7"}})
     m = fuente.listar(date(2026, 1, 1), date(2026, 12, 31))[0]
     assert (m.empresa, m.persona, m.sector_nombre, m.centro_costos) == ("ENAV", "Apellido, Nombre", "Bodega", "CC-7")
+
+
+def test_en_produccion_las_lineas_sim_que_quedaron_de_las_pruebas_no_cuentan():
+    legajo = N(legajo="10", sector_codigo="BOD", puesto_codigo="OPE", empresa="ENAV",
+               nombre_completo="Apellido, Nombre", sector="Bodega")
+    entrega = N(id="E1", fecha_entrega=date(2026, 2, 1), legajo=legajo, motivo="DESGASTE",
+                lineas=[N(codigo="68", item_codigo="SIM-68-01", cantidad=1, reclamo_calidad=None),
+                        N(codigo="68", item_codigo="B-1", cantidad=2, reclamo_calidad=None)])
+    repo = N(listar_periodo=lambda desde, hasta: [entrega])
+    assert FuenteEntregasDesdePuerto(repo).simulada is True
+    fuente = FuenteEntregasDesdePuerto(repo, excluir_simulados=True)
+    assert fuente.simulada is False
+    assert [m.item_codigo for m in fuente.listar(date(2026, 1, 1), date(2026, 12, 31))] == ["B-1"]

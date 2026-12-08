@@ -458,8 +458,10 @@ def crear_router(contenedor: Contenedor | None = None) -> APIRouter:
 
     @app.post("/datos-prueba/limpiar", dependencies=[Depends(exigir_permiso("epp.catalogo.editar"))])
     def limpiar_datos_prueba(entrada: LimpiezaPruebaEntrada, sesion: SesionActual):
-        if c.entorno != "prueba":
-            raise HTTPException(409, "La limpieza sólo está habilitada en entorno de prueba.")
+        # En producción sirve para borrar lo que quedó de las pruebas antes del cambio: sólo toca
+        # entregas con firma simulada (que en producción no se pueden registrar) y stock SIM-*.
+        if c.entorno not in {"prueba", "produccion"}:
+            raise HTTPException(409, "La limpieza sólo está habilitada en prueba y producción.")
         if entrada.confirmacion != "LIMPIAR DATOS SIMULADOS":
             raise HTTPException(400, "La frase de confirmación no coincide.")
         resultado = c.entregas.limpiar_datos_prueba()
@@ -536,9 +538,20 @@ def crear_router(contenedor: Contenedor | None = None) -> APIRouter:
     def validar_matriz(sesion: SesionActual):
         return c.catalogo.validar_matriz(sesion.actor)
 
+    def stock_visible(item_codigo: str) -> bool:
+        # En producción nunca se muestra el stock de ejemplo (SIM-*) que haya quedado guardado.
+        return c.entorno != "produccion" or not str(item_codigo).startswith("SIM-")
+
+    def asegurar_stock(item_codigo: str) -> None:
+        """Un ítem del catálogo sin fila de stock (p. ej. recién cargado por HyS) se abre en cero."""
+        if c.stock.obtener(item_codigo) is None and stock_visible(item_codigo):
+            item = c.catalogo.obtener_item(item_codigo)
+            if item is not None and item.activo:
+                c.stock.alta(item_codigo)
+
     @app.get("/stock", dependencies=[Depends(exigir_permiso("epp.stock.leer"))])
     def stock() -> list[dict[str, object]]:
-        return [
+        filas = [
             {
                 "item_codigo": item.item_codigo,
                 "disponible": item.disponible,
@@ -546,7 +559,17 @@ def crear_router(contenedor: Contenedor | None = None) -> APIRouter:
                 "estado": item.estado,
             }
             for item in c.stock.listar()
+            if stock_visible(item.item_codigo)
         ]
+        # Los ítems activos del catálogo que todavía no tienen stock aparecen en cero para cargarlos.
+        con_fila = {fila["item_codigo"] for fila in filas}
+        filas.extend(
+            {"item_codigo": item.codigo_interno, "disponible": 0, "minimo": 0, "estado": "SIN_CARGAR"}
+            for item in c.catalogo.listar_items()
+            if item.activo and item.codigo_interno not in con_fila and stock_visible(item.codigo_interno)
+            and c.entorno == "produccion"
+        )
+        return filas
 
     @app.put("/stock/{item_codigo}", dependencies=[Depends(exigir_permiso("epp.stock.editar"))])
     def configurar_stock(
@@ -554,6 +577,7 @@ def crear_router(contenedor: Contenedor | None = None) -> APIRouter:
         entrada: StockEntrada,
         sesion: SesionActual,
     ) -> dict[str, object]:
+        asegurar_stock(item_codigo)
         item = c.stock.configurar(item_codigo, entrada.disponible, entrada.minimo)
         c.bitacora.registrar(
             evento="STOCK_EPP_CONFIGURADO",
@@ -581,6 +605,7 @@ def crear_router(contenedor: Contenedor | None = None) -> APIRouter:
                 "estado_envio": "PENDIENTE_TRANSPORTE",
             }
             for aviso in c.stock.alertas_pendientes()
+            if stock_visible(str(aviso.get("item_codigo")))
         ]
 
     @app.get("/stock/{item_codigo}/movimientos", dependencies=[Depends(exigir_permiso("epp.stock.leer"))])
@@ -589,6 +614,7 @@ def crear_router(contenedor: Contenedor | None = None) -> APIRouter:
 
     @app.post("/stock/{item_codigo}/movimientos", dependencies=[Depends(exigir_permiso("epp.stock.editar"))])
     def mover_stock(item_codigo: str, entrada: MovimientoEntrada, sesion: SesionActual):
+        asegurar_stock(item_codigo)
         return c.stock.registrar_movimiento(item_codigo, entrada.cantidad, entrada.tipo, entrada.motivo, sesion.actor)
 
     @app.get("/avisos-compras", dependencies=[Depends(exigir_permiso("epp.aviso.gestionar"))])

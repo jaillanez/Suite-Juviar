@@ -43,7 +43,11 @@ class CatalogoYAML:
         ruta_vida_util: str | Path | None = None,
         ruta_items: str | Path | None = None,
         ruta_cambios_matriz: str | Path | None = None,
+        sin_simulados: bool = False,
     ) -> None:
+        # Producción: los ítems SIM-* del YAML de ejemplo nunca se cargan; el catálogo de ítems
+        # arranca con lo que cargó Higiene y Seguridad desde Gestión (vacío la primera vez).
+        self._sin_simulados = sin_simulados
         # Los cambios hechos desde Gestión se guardan aparte del YAML base y se reaplican al
         # arrancar: así no se pierden al reiniciar ni al instalar una versión nueva.
         self._ruta_cambios = Path(ruta_cambios_matriz) if ruta_cambios_matriz else None
@@ -65,6 +69,8 @@ class CatalogoYAML:
         self._dueno_items = "SIN_DEFINIR"
         self._historial_matriz: list[dict[str, object]] = []
         self._validacion_matriz: dict[str, str] | None = None
+        self._items_editados = False
+        self._elementos_editados: set[str] = set()
         self._cargar_vida_util()
         self._cargar_catalogo()
         self._cargar_items()
@@ -80,6 +86,7 @@ class CatalogoYAML:
             # Archivo dañado: se aparta para revisarlo y se sigue con la matriz base.
             self._ruta_cambios.replace(self._ruta_cambios.with_suffix(".danado"))
             return
+        self._cargar_catalogo_guardado(datos)
         editados = set()
         for puesto, requisitos in (datos.get("puestos") or {}).items():
             validos = []
@@ -106,6 +113,40 @@ class CatalogoYAML:
             self._estado_matriz = "PROPUESTA_SIN_VALIDAR"
             self._validacion_matriz = None
 
+    def _cargar_catalogo_guardado(self, datos: dict) -> None:
+        """Elementos e ítems editados o importados desde Gestión (sobreviven al reinicio)."""
+        campos_elemento = set(ElementoEPP.__dataclass_fields__)
+        for fila in datos.get("elementos") or []:
+            try:
+                elemento = ElementoEPP(**{k: v for k, v in fila.items() if k in campos_elemento})
+            except (AttributeError, TypeError):
+                continue  # fila dañada: se ignora y queda la del YAML base
+            if elemento.codigo:
+                self._elementos[elemento.codigo] = elemento
+                self._elementos_editados.add(elemento.codigo)
+        if datos.get("items") is None:
+            return
+        campos_item = set(ItemCatalogo.__dataclass_fields__)
+        items: dict[str, ItemCatalogo] = {}
+        for fila in datos.get("items") or []:
+            if not isinstance(fila, dict) or fila.get("elemento_codigo") not in self._elementos:
+                continue
+            try:
+                item = ItemCatalogo(**{k: v for k, v in fila.items() if k in campos_item})
+            except TypeError:
+                continue
+            if not (self._sin_simulados and self._es_simulado(item)):
+                items[item.codigo_interno] = item
+        self._items = items
+        self._items_editados = True
+        self._estado_items = str(datos.get("estado_items") or self._estado_items)
+        if self._sin_simulados and self._estado_items == "SIMULADO":
+            self._estado_items = "SIN_CATALOGO" if not items else "CARGADO_GESTION"
+
+    @staticmethod
+    def _es_simulado(item: ItemCatalogo) -> bool:
+        return item.codigo_interno.startswith("SIM-") or item.estado == "SIMULADO"
+
     def _huella(self) -> str:
         import hashlib
 
@@ -122,6 +163,10 @@ class CatalogoYAML:
             "historial": self._historial_matriz,
             "estado": self._estado_matriz,
             "validacion": self._validacion_matriz,
+            "elementos": [asdict(self._elementos[c]) for c in sorted(self._elementos_editados)
+                          if c in self._elementos],
+            "items": [asdict(i) for i in self.listar_items()] if self._items_editados else None,
+            "estado_items": self._estado_items,
         }
         self._ruta_cambios.parent.mkdir(parents=True, exist_ok=True)
         temporal = self._ruta_cambios.with_suffix(".tmp")
@@ -155,10 +200,7 @@ class CatalogoYAML:
 
     @property
     def tiene_items_simulados(self) -> bool:
-        return any(
-            item.codigo_interno.startswith("SIM-") or item.estado == "SIMULADO"
-            for item in self._items.values()
-        )
+        return any(self._es_simulado(item) for item in self._items.values())
 
     def _cargar_vida_util(self) -> None:
         if not self._ruta_vida_util or not self._ruta_vida_util.exists():
@@ -208,6 +250,8 @@ class CatalogoYAML:
         if not self._ruta_items or not self._ruta_items.exists():
             return
         datos = yaml.safe_load(self._ruta_items.read_text(encoding="utf-8")) or {}
+        if self._sin_simulados and str(datos.get("estado") or "") == "SIMULADO":
+            return
         self._estado_items = str(datos.get("estado") or "DESCONOCIDO")
         self._dueno_items = str(datos.get("dueno_dato") or "SIN_DEFINIR")
         for fila in datos.get("items") or []:
@@ -230,6 +274,8 @@ class CatalogoYAML:
                 color=str(fila.get("color") or "SIN_DATO"),
                 estado=str(fila.get("estado") or self._estado_items),
             )
+            if self._sin_simulados and self._es_simulado(self._items[codigo]):
+                del self._items[codigo]
         simulados = {
             item.codigo_interno.startswith("SIM-") or item.estado == "SIMULADO"
             for item in self._items.values()
@@ -298,6 +344,8 @@ class CatalogoYAML:
 
     def guardar_elemento(self, elemento: ElementoEPP) -> ElementoEPP:
         self._elementos[elemento.codigo] = elemento
+        self._elementos_editados.add(elemento.codigo)
+        self._guardar_cambios_matriz()
         return elemento
 
     def baja_elemento(self, codigo: str) -> ElementoEPP:
@@ -306,8 +354,11 @@ class CatalogoYAML:
             raise ErrorDeCatalogo(f"No existe el elemento {codigo}.")
         actualizado = replace(elemento, activo=False)
         self._elementos[codigo] = actualizado
+        self._elementos_editados.add(codigo)
         for item in self.items_de(codigo):
             self._items[item.codigo_interno] = replace(item, activo=False)
+            self._items_editados = True
+        self._guardar_cambios_matriz()
         return actualizado
 
     def obtener_item(self, codigo_interno: str) -> ItemCatalogo | None:
@@ -330,6 +381,8 @@ class CatalogoYAML:
         if item.elemento_codigo not in self._elementos:
             raise ErrorDeCatalogo(f"El elemento {item.elemento_codigo} no existe.")
         self._items[item.codigo_interno] = item
+        self._items_editados = True
+        self._guardar_cambios_matriz()
         return item
 
     def baja_item(self, codigo: str) -> ItemCatalogo:
@@ -338,6 +391,8 @@ class CatalogoYAML:
             raise ErrorDeCatalogo(f"No existe el ítem {codigo}.")
         actualizado = replace(item, activo=False)
         self._items[codigo] = actualizado
+        self._items_editados = True
+        self._guardar_cambios_matriz()
         return actualizado
 
     def reemplazar_items(self, items: list[ItemCatalogo]) -> None:
@@ -347,6 +402,8 @@ class CatalogoYAML:
                 entrantes[codigo] = replace(existente, activo=False)
         self._items = entrantes
         self._estado_items = "IMPORTADO_HYS"
+        self._items_editados = True
+        self._guardar_cambios_matriz()
 
     def matriz_puesto(self, puesto: str) -> list[RequisitoEPP]:
         return list(self._puestos.get(puesto, []))

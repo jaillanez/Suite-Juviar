@@ -144,7 +144,8 @@ def test_produccion_con_fuente_simulada_no_arranca(monkeypatch, tmp_path):
             ruta_base=str(tmp_path / "produccion-simulada.sqlite3"),
         )
     assert "distinta de Nexus" in str(rechazo.value)
-    assert "ítems SIM-*" in str(rechazo.value)
+    # En producción los ítems SIM-* de ejemplo ni se cargan: no son motivo de rechazo.
+    assert "ítems SIM-*" not in str(rechazo.value)
 
 
 def test_produccion_con_nexus_sin_cadena_de_conexion_no_arranca(monkeypatch, tmp_path):

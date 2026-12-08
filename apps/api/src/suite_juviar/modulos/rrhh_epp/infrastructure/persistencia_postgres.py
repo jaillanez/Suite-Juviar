@@ -226,9 +226,11 @@ class ConstanciasPostgreSQL:
 
 
 class StockPostgreSQL:
-    def __init__(self, base: BasePostgreSQL, ruta_inicial: str | Path) -> None:
+    def __init__(self, base: BasePostgreSQL, ruta_inicial: str | Path | None) -> None:
         self._base = base
-        datos = yaml.safe_load(Path(ruta_inicial).read_text(encoding="utf-8")) or {}
+        # Producción: sin stock inicial simulado; Depósito carga lo real desde Gestión.
+        datos = (yaml.safe_load(Path(ruta_inicial).read_text(encoding="utf-8")) or {}) if ruta_inicial else {
+            "estado": "CARGADO_DEPOSITO", "dueno_dato": "Depósito"}
         self._estado = str(datos.get("estado") or "DESCONOCIDO")
         self._dueno_dato = str(datos.get("dueno_dato") or "SIN_DEFINIR")
         filas = [
@@ -347,6 +349,16 @@ class StockPostgreSQL:
                                      consumo_30_dias = EXCLUDED.consumo_30_dias""",
                     (item_codigo, disponible, minimo, consumo),
                 )
+
+    def alta(self, item_codigo: str) -> None:
+        """Abre la fila de stock (en cero) de un ítem del catálogo que todavía no la tiene."""
+        with self._base.conectar() as cn, cn.cursor() as cur:
+            cur.execute(
+                """INSERT INTO rrhh_epp.stock_item
+                   (item_codigo, disponible, minimo, estado, dueno_dato)
+                   VALUES (%s,0,0,'SIN_CARGAR',%s) ON CONFLICT (item_codigo) DO NOTHING""",
+                (item_codigo, self._dueno_dato),
+            )
 
     def configurar(self, item_codigo: str, disponible: int, minimo: int) -> StockItem:
         if (

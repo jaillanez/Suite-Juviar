@@ -32,6 +32,7 @@ class FuenteRespaldo(Protocol):
 
 
 class Sectores(Protocol):
+    @property
     def sectores_conocidos(self) -> list[str]: ...
 
     def nombre_sector(self, sector_codigo: str) -> str: ...
@@ -83,7 +84,7 @@ class LegajosConPadron:
         nombre = str(persona.get("sector") or "")
         if self._sectores is not None:
             buscado = _clave(nombre)
-            for codigo in self._sectores.sectores_conocidos():
+            for codigo in self._sectores.sectores_conocidos:
                 if _clave(self._sectores.nombre_sector(codigo)) == buscado or _clave(codigo) == buscado:
                     return codigo
         return _codigo(nombre)
