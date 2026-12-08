@@ -131,15 +131,16 @@ class ClienteMeta:
                 "type": "body",
                 "parameters": [{"type": "text", "text": valor} for valor in parametros],
             })
-        if boton_url:
-            componentes.append({
-                "type": "button", "sub_type": "url", "index": "0",
-                "parameters": [{"type": "text", "text": boton_url}],
-            })
         for indice, dato in enumerate(respuestas or []):
             componentes.append({
                 "type": "button", "sub_type": "quick_reply", "index": str(indice),
                 "parameters": [{"type": "payload", "payload": dato}],
+            })
+        if boton_url:
+            # El botón del enlace va después de las respuestas rápidas (aviso_cartelera tiene las dos).
+            componentes.append({
+                "type": "button", "sub_type": "url", "index": str(len(respuestas or [])),
+                "parameters": [{"type": "text", "text": boton_url}],
             })
         if componentes:
             plantilla["components"] = componentes

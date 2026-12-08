@@ -35,9 +35,11 @@ from .dialogo import (
 from .estadisticas import formatear_kg, resumir
 from .graficos import generar as generar_grafico
 from .plantillas import (
+    AVISO_CARTELERA,
     COMPROBANTE_DESCARGA,
     CONFIRMO,
     INVITACION_CONTACTO,
+    LEIDO,
     LLEGADA_MICRO,
     MANTENIMIENTO_SEMANAL,
     NO_PUEDO,
@@ -226,6 +228,9 @@ def respuesta_personal(bot, salida, pendiente, persona) -> tuple[str, bool, list
     confirmacion = responder_confirmacion(bot, pendiente)
     if confirmacion is not None:
         return confirmacion, True, []
+    lectura = atender_lectura(bot, pendiente, persona)
+    if lectura is not None:
+        return lectura, True, []
     if getattr(persona, "mantenimiento", False) and hasattr(bot, "registrar_trabajo"):
         # Personal de Mantenimiento: el trabajo hecho por WhatsApp (infra/047).
         contestacion = trabajo.atender(bot, salida, pendiente,
@@ -241,6 +246,53 @@ def respuesta_personal(bot, salida, pendiente, persona) -> tuple[str, bool, list
     if destino == "audio":
         return AUDIO_SOLO_TEXTO, False, []
     return saludo_personal(persona), False, []
+
+
+# --- «Leído» de un aviso de la cartelera (infra/056) ---------------------------------------
+
+_DATO_LECTURA = re.compile(r"lc:(\d{1,18})")
+_LEIDO = {"leido", "lei", "ya lo lei", "lo lei", "visto", "leido gracias"}
+LECTURA_CONFIRMADA = "Gracias, quedó registrado que leíste el aviso «{titulo}»."
+LECTURA_YA_ESTABA = "Ya estaba registrado que leíste el aviso «{titulo}». Gracias."
+LECTURA_VENCIDA = "El aviso «{titulo}» ya no está vigente."
+SIN_AVISOS_PENDIENTES = "No tenés avisos de la cartelera pendientes de confirmar."
+
+
+def respuesta_lectura(texto: str | None) -> tuple[bool, int | None] | None:
+    """(es un «1» suelto, número del mensaje) si el texto confirma la lectura de un aviso. El botón
+    de la plantilla trae el número del mensaje; escrito a mano (o el botón del texto que sale
+    cuando Meta todavía no aprobó la plantilla) confirma el último aviso sin leer."""
+    crudo = (texto or "").strip()
+    dato = _DATO_LECTURA.fullmatch(crudo)
+    if dato:
+        return False, int(dato.group(1))
+    if crudo == "1":
+        return True, None
+    limpio = " ".join(re.sub(r"[^\w ]+", " ", crudo.removeprefix("op:").casefold()).split())
+    limpio = limpio.replace("í", "i")
+    return (False, None) if limpio in _LEIDO else None
+
+
+def atender_lectura(bot, pendiente, persona) -> str | None:
+    """Texto para contestar si el mensaje confirma la lectura de un aviso; None si no era eso. Un
+    «1» suelto sólo cuenta si hay un aviso sin leer y no hay una pregunta de Mantenimiento abierta."""
+    if not hasattr(bot, "confirmar_lectura_cartelera") or _con_archivo(pendiente):
+        return None
+    respuesta = respuesta_lectura(pendiente.texto)
+    if respuesta is None:
+        return None
+    suelto, aviso = respuesta
+    if suelto and getattr(persona, "mantenimiento", False) and hasattr(bot, "pregunta_mantenimiento") \
+            and bot.pregunta_mantenimiento(pendiente.telefono):
+        return None
+    try:
+        resultado = bot.confirmar_lectura_cartelera(pendiente.telefono, aviso)
+    except psycopg.errors.UndefinedFunction:  # base sin infra/056: sigue el camino de siempre
+        return None
+    if resultado is None:
+        return None if suelto else SIN_AVISOS_PENDIENTES
+    plantilla = {"leido": LECTURA_CONFIRMADA, "ya_leido": LECTURA_YA_ESTABA}.get(resultado["estado"], LECTURA_VENCIDA)
+    return plantilla.format(titulo=resultado["titulo"])
 
 
 def registrar_mantenimiento(bot, salida, pendiente) -> str:
@@ -806,9 +858,13 @@ def enviar_avisos_personal(bot, salida) -> int:
             return aviso.get("plantilla") or MANTENIMIENTO_SEMANAL.nombre, aviso.get("parametros")
         if aviso["tipo"] in {"clave", "ot"}:  # enlace de la clave (infra/048) y OT nueva (infra/054)
             return aviso.get("plantilla"), aviso.get("parametros")
+        if aviso["tipo"] == "cartelera":  # aviso de la cartelera (infra/056)
+            return aviso.get("plantilla") or AVISO_CARTELERA.nombre, aviso.get("parametros")
         return None, None
 
     def enviar(aviso: dict) -> tuple[str, str | None]:
+        if aviso["tipo"] == "cartelera":
+            return enviar_cartelera(salida, aviso)
         opciones = [str(o) for o in aviso.get("opciones") or [] if str(o).strip()]
         if opciones:
             return enviar_con_opciones(salida, aviso["telefono"], aviso["texto"], opciones[:10])[1], None
@@ -818,9 +874,31 @@ def enviar_avisos_personal(bot, salida) -> int:
                         ocultar=_codigos_del_aviso)
 
 
+def enviar_cartelera(salida, aviso: dict) -> tuple[str, str | None]:
+    """(wamid, nota). Por Meta, la plantilla aviso_cartelera con el botón «Leído» (con el número de
+    este mensaje) y el enlace personal. Si Meta no la acepta, sale el texto (con el enlace) y el
+    botón «Leído»; en el simulador y por Chattigo, el texto solo (se contesta «Leído» o «1»)."""
+    texto = aviso["texto"]
+    armada = armar(AVISO_CARTELERA.nombre, aviso.get("parametros")) if hasattr(salida, "enviar_plantilla") else None
+    if armada is None:
+        if hasattr(salida, "enviar_opciones"):
+            return enviar_con_opciones(salida, aviso["telefono"], texto, [LEIDO])[1], None
+        return salida.enviar_texto(aviso["telefono"], texto), None
+    plantilla, valores = armada
+    try:
+        return salida.enviar_plantilla(aviso["telefono"], plantilla.nombre, plantilla.idioma, valores[:-1],
+                                       boton_url=valores[-1], respuestas=[f"lc:{aviso['id']}"]), None
+    except ErrorChattigo as exc:
+        codigo = getattr(exc, "codigo", None)
+        log.warning("plantilla %s no salió (%s): sale como texto con el botón «Leído»", plantilla.nombre, codigo)
+        _, wamid = enviar_con_opciones(salida, aviso["telefono"], texto, [LEIDO])
+        return wamid, f"plantilla {plantilla.nombre} rechazada ({codigo}); salió como texto"
+
+
 def _codigos_del_aviso(aviso: dict) -> list[str]:
-    """Lo que no puede ir a los registros ni a la cola: el código del enlace para elegir la clave."""
-    if aviso.get("tipo") != "clave":
+    """Lo que no puede ir a los registros ni a la cola: el código del enlace para elegir la clave
+    y el del enlace personal de la cartelera."""
+    if aviso.get("tipo") not in {"clave", "cartelera"}:
         return []
     parametros = aviso.get("parametros") or []
     return [str(parametros[-1])] if parametros and len(str(parametros[-1])) >= 20 else []

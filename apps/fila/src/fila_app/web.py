@@ -389,6 +389,67 @@ $('#formClave').addEventListener('submit',async e=>{e.preventDefault();$('#error
                         '<meta name="robots" content="noindex">', 1)
 
 
+def cartelera() -> str:
+    """Página del enlace personal de un aviso de la cartelera (infra/056). El código va en ?t= (botón
+    «Ver aviso» de WhatsApp o el mail) o después de «#»; la página lo lee, lo saca de la barra de
+    direcciones y lo manda por POST. Muestra el aviso completo con su adjunto y el botón para
+    confirmar la lectura. No dice por qué un enlace no sirve."""
+    cuerpo = """<main><p class="muted" id="remitente">Cartelera del personal</p><h1 id="titulo">Aviso</h1>
+<p id="cargando" class="muted">Cargando el aviso…</p>
+<div id="sinEnlace" class="panel oculto" role="alert"><p class="error-dialogo" id="motivoEnlace">Este enlace no sirve.</p>
+<p>Puede ser que el aviso ya no esté vigente o que te hayan mandado uno más nuevo. Si tenés dudas, consultá a RRHH.</p></div>
+<article id="aviso" class="panel oculto"><p class="muted" id="vigencia"></p><p id="texto" style="white-space:pre-wrap"></p>
+<div id="adjunto" class="oculto"><img id="imagen" class="oculto" alt="Imagen del aviso" style="width:100%;border-radius:12px">
+<button type="button" id="abrirPdf" class="secondary oculto">Abrir el PDF</button></div>
+<p id="error" role="alert" class="error-dialogo"></p>
+<button type="button" id="confirmar" class="oculto">Ya lo leí</button>
+<p id="leido" role="status" class="oculto"><span class="tag">Leído</span> <span id="leidoEn"></span></p></article></main>"""
+    script = r"""
+const $=s=>document.querySelector(s);
+function codigo(){const h=location.hash.replace(/^#/,'');const q=new URLSearchParams(location.search).get('t')||'';
+ let t=h||q;try{t=decodeURIComponent(t).trim()}catch(_){t=''}return /^[A-Za-z0-9_-]{40,100}$/.test(t)?t:''}
+const token=codigo();
+if(location.hash||location.search)history.replaceState(null,'',location.pathname);
+const pedir=(ruta)=>fetch(ruta,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token})});
+const dia=v=>new Date(v+'T12:00:00').toLocaleDateString('es-AR');
+function sinEnlace(texto){$('#cargando').classList.add('oculto');$('#aviso').classList.add('oculto');
+ if(texto)$('#motivoEnlace').textContent=texto;$('#sinEnlace').classList.remove('oculto')}
+function leido(cuando){$('#confirmar').classList.add('oculto');$('#leidoEn').textContent=cuando?
+ 'Quedó registrado el '+new Date(cuando).toLocaleString('es-AR',{dateStyle:'short',timeStyle:'short'})+'.':'';
+ $('#leido').classList.remove('oculto')}
+let archivo=null;
+async function adjunto(){const r=await pedir('/api/cartelera/adjunto');if(!r.ok)throw new Error('adjunto');
+ archivo=await r.blob();return URL.createObjectURL(archivo)}
+async function cargar(){
+ if(!token){sinEnlace('El enlace no está completo. Abrilo de nuevo desde el WhatsApp o el mail.');return}
+ try{const r=await pedir('/api/cartelera/aviso');const d=await r.json().catch(()=>({}));
+  if(r.status===410||r.status===422){sinEnlace(motivo(d,'Este enlace no sirve.'));return}
+  if(!r.ok){sinEnlace(motivo(d,'No pudimos mostrar el aviso. Probá de nuevo en un rato.'));return}
+  document.title=d.titulo;$('#titulo').textContent=d.titulo;$('#remitente').textContent='Aviso de '+d.remitente;
+  $('#vigencia').textContent='Vigente del '+dia(d.vigente_desde)+' al '+dia(d.vigente_hasta);
+  $('#texto').textContent=d.texto;$('#cargando').classList.add('oculto');$('#aviso').classList.remove('oculto');
+  if(d.leido_en)leido(d.pide_confirmacion?d.leido_en:null);else if(d.pide_confirmacion)$('#confirmar').classList.remove('oculto');
+  if(d.adjunto_tipo){$('#adjunto').classList.remove('oculto');
+   if(d.adjunto_tipo.startsWith('image/')){try{$('#imagen').src=await adjunto();$('#imagen').classList.remove('oculto')}
+    catch(_){$('#error').textContent='No pudimos mostrar la imagen. Probá de nuevo en un rato.'}}
+   else{const b=$('#abrirPdf');b.textContent='Abrir el PDF'+(d.adjunto_nombre?' ('+d.adjunto_nombre+')':'');b.classList.remove('oculto');
+    b.addEventListener('click',async()=>{$('#error').textContent='';try{const u=await adjunto();window.open(u,'_blank')||(location.href=u)}
+     catch(_){$('#error').textContent='No pudimos abrir el PDF. Probá de nuevo en un rato.'}})}}}
+ catch(_){sinEnlace('No hay conexión. Revisá internet y probá de nuevo.')}}
+$('#confirmar').addEventListener('click',async()=>{$('#error').textContent='';$('#confirmar').disabled=true;
+ try{const r=await pedir('/api/cartelera/leido');const d=await r.json().catch(()=>({}));
+  if(r.status===410){sinEnlace(motivo(d,'Este enlace no sirve.'));return}
+  if(!r.ok){$('#error').textContent=motivo(d,'No pudimos registrar la lectura. Probá de nuevo.');return}
+  leido(d.leido_en)}catch(_){$('#error').textContent='No hay conexión. Revisá internet y probá de nuevo.'}
+ finally{$('#confirmar').disabled=false}});
+cargar();
+"""
+    html = pagina("Aviso para el personal", cuerpo, script)
+    # Sin «manifest» de la consola: esta página no es de la tablet de la guardia.
+    html = html.replace('<link rel="manifest" href="/fila-manifest.json">', "")
+    return html.replace('<meta charset="utf-8">', '<meta charset="utf-8"><meta name="referrer" content="no-referrer">', 1)
+
+
 MANIFEST = '{"name":"Fila Juviar","short_name":"Fila","start_url":"/guardia/chimbas","display":"standalone","background_color":"#f4f0e7","theme_color":"#12633d","icons":[]}'
 # La página del enlace para elegir la clave no se guarda en el teléfono: su dirección lleva el código.
-SERVICE_WORKER = """const C='fila-v4';self.addEventListener('install',e=>e.waitUntil(caches.open(C).then(c=>c.addAll(['/guardia/chimbas','/guardia/lavalle','/guardia/media-agua','/fila-manifest.json','/fila-qr.js']))));self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(xs=>Promise.all(xs.filter(x=>x!==C).map(x=>caches.delete(x))))));self.addEventListener('fetch',e=>{if(new URL(e.request.url).pathname.startsWith('/guardia/clave'))return;if(e.request.method==='GET')e.respondWith(fetch(e.request).then(r=>{let x=r.clone();caches.open(C).then(c=>c.put(e.request,x));return r}).catch(()=>caches.match(e.request)))})"""
+SERVICE_WORKER = """const C='fila-v4';self.addEventListener('install',e=>e.waitUntil(caches.open(C).then(c=>c.addAll(['/guardia/chimbas','/guardia/lavalle','/guardia/media-agua','/fila-manifest.json','/fila-qr.js']))));self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(xs=>Promise.all(xs.filter(x=>x!==C).map(x=>caches.delete(x))))));self.addEventListener('fetch',e=>{if(new URL(e.request.url).pathname.startsWith('/cartelera'))return;if(new URL(e.request.url).pathname.startsWith('/guardia/clave'))return;if(e.request.method==='GET')e.respondWith(fetch(e.request).then(r=>{let x=r.clone();caches.open(C).then(c=>c.put(e.request,x));return r}).catch(()=>caches.match(e.request)))})"""

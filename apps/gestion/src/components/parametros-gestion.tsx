@@ -15,6 +15,7 @@ import { ParametrosFilaUva } from "./fila-uva";
 import { ParametrosPadron } from "./padron-gestion";
 import { ParametrosExamenes } from "./examenes-gestion";
 import { ParametrosPreciosEpp } from "./precios-epp";
+import { ParametrosCartelera } from "./cartelera-gestion";
 
 type Resultado = { leida_en: string; adjuntos: number; incorporados: number; repetidos: number; error: string | null; incompleta?: boolean };
 type Correo = { empresa: string; casilla: string; clave_cargada: boolean; actualizado_por: string | null; actualizado_en: string | null; ultima_lectura: string | null; ultimo_resultado: Resultado | null };
@@ -218,7 +219,7 @@ function CelularSinSenal() {
   </section>;
 }
 
-const PESTANAS = [["correo", "Correo de RRHH"], ["rrhh", "Legajo y capacitaciones"], ["nexus", "Excel de Nexus"], ["examenes", "Exámenes periódicos"], ["precios-epp", "Precios de EPP"], ["remitos", "Remitos"], ["preventivo", "Mantenimiento preventivo"], ["costos", "Costos de equipos"], ["centros", "Centros de costos"], ["ordenes", "Órdenes de trabajo"], ["panol", "Pañol"], ["mosto", "Mosto"], ["arca", "Controles ARCA"], ["micro", "Micro del personal"], ["turnos", "Turnos y permisos"], ["fila", "Fila de uva"], ["celular", "Celular sin señal"], ["impresora", "Impresora de etiquetas"]] as const;
+const PESTANAS = [["correo", "Correo de RRHH"], ["rrhh", "Legajo y capacitaciones"], ["nexus", "Excel de Nexus"], ["examenes", "Exámenes periódicos"], ["precios-epp", "Precios de EPP"], ["remitos", "Remitos"], ["preventivo", "Mantenimiento preventivo"], ["costos", "Costos de equipos"], ["centros", "Centros de costos"], ["ordenes", "Órdenes de trabajo"], ["panol", "Pañol"], ["mosto", "Mosto"], ["arca", "Controles ARCA"], ["micro", "Micro del personal"], ["cartelera", "Cartelera"], ["turnos", "Turnos y permisos"], ["fila", "Fila de uva"], ["celular", "Celular sin señal"], ["impresora", "Impresora de etiquetas"]] as const;
 type Pestana = (typeof PESTANAS)[number][0];
 
 export function ParametrosGestion() {
@@ -239,6 +240,7 @@ export function ParametrosGestion() {
     {pestana === "mosto" && <ParametrosMosto />}
     {pestana === "arca" && <ParametrosControlesArca />}
     {pestana === "micro" && <MicroPersonal />}
+    {pestana === "cartelera" && <ParametrosCartelera />}
     {pestana === "turnos" && <ParametrosTurnos />}
     {pestana === "fila" && <ParametrosFilaUva />}
     {pestana === "celular" && <CelularSinSenal />}

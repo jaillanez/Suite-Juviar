@@ -920,3 +920,23 @@ class RepositorioPublico:
         with self.conexion() as cn:
             fila = cn.execute("SELECT * FROM fila.leer_ticket(%s)", (ticket,)).fetchone()
         return dict(fila) if fila else None
+
+    # --- Cartelera del personal (infra/056): el enlace personal del aviso -------------------
+    # Del código sólo viaja a la base el SHA-256. None: el enlace no sirve (no existe, se
+    # reemplazó por un reenvío, el aviso venció o se dio de baja); no se dice cuál.
+
+    def cartelera_ver(self, token: str) -> dict[str, Any] | None:
+        with self.conexion() as cn:
+            fila = cn.execute("SELECT * FROM fila.cartelera_ver(%s)", (hash_token(token),)).fetchone()
+        return dict(fila) if fila else None
+
+    def cartelera_adjunto(self, token: str) -> dict[str, Any] | None:
+        with self.conexion() as cn:
+            fila = cn.execute("SELECT * FROM fila.cartelera_adjunto(%s)", (hash_token(token),)).fetchone()
+        return dict(fila) if fila and fila["contenido"] is not None else None
+
+    def cartelera_confirmar(self, token: str) -> datetime | None:
+        with self.conexion() as cn:
+            fila = cn.execute("SELECT fila.cartelera_confirmar_enlace(%s) AS leido_en",
+                              (hash_token(token),)).fetchone()
+        return fila["leido_en"] if fila else None

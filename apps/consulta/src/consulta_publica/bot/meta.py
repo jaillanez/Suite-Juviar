@@ -40,6 +40,9 @@ def _texto(mensaje: dict) -> str | None:
         dato = boton.get("payload")
         if isinstance(dato, str) and re.fullmatch(r"cf:\d{1,18}:(si|no)", dato):
             return dato
+        # «Leído» de un aviso de la cartelera (infra/056): ``lc:<número del mensaje>``.
+        if isinstance(dato, str) and re.fullmatch(r"lc:\d{1,18}", dato):
+            return dato
         return boton.get("text")
     if tipo == "interactive":
         interactivo = mensaje.get("interactive") or {}
@@ -114,4 +117,37 @@ def extraer_mensajes(payload: object, numero_id: str | None = None) -> list[Mens
                         ),
                     )
                 )
+    return salida
+
+
+@dataclass(frozen=True)
+class EstadoEnvio:
+    """Meta avisa qué pasó con un mensaje que mandó el bot: se usa sólo para «entregado»."""
+
+    wamid: str
+    momento: datetime | None
+
+
+def extraer_entregas(payload: object, numero_id: str | None = None) -> list[EstadoEnvio]:
+    """Los avisos de Meta de que un mensaje llegó al celular («delivered» o «read»)."""
+    if not isinstance(payload, dict):
+        return []
+    salida: list[EstadoEnvio] = []
+    for entrada in payload.get("entry") or []:
+        for cambio in (entrada or {}).get("changes") or []:
+            valor = (cambio or {}).get("value") or {}
+            if numero_id is not None and str(
+                    (valor.get("metadata") or {}).get("phone_number_id") or "") != numero_id:
+                continue
+            for estado in valor.get("statuses") or []:
+                if not isinstance(estado, dict) or estado.get("status") not in {"delivered", "read"}:
+                    continue
+                wamid = str(estado.get("id") or "")
+                if not _MEDIA.fullmatch(wamid):
+                    continue
+                marca = estado.get("timestamp")
+                salida.append(EstadoEnvio(
+                    wamid=wamid,
+                    momento=datetime.fromtimestamp(int(marca), UTC) if str(marca or "").isdigit() else None,
+                ))
     return salida

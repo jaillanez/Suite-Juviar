@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 from functools import lru_cache
 from typing import Protocol
@@ -13,8 +14,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from starlette.concurrency import run_in_threadpool
 
-from .meta import MensajeEntrante, extraer_mensajes
+from .meta import EstadoEnvio, MensajeEntrante, extraer_entregas, extraer_mensajes
 
+_registro = logging.getLogger("bot.webhook")
 LONGITUD_MINIMA_SECRETO = 48
 TAMANO_MAXIMO = 256 * 1024
 
@@ -35,6 +37,10 @@ def _secreto() -> str:
 
 class Cola(Protocol):
     def encolar(self, mensaje: MensajeEntrante) -> bool: ...
+
+
+class ColaConEntregas(Cola, Protocol):
+    def registrar_entrega(self, estado: EstadoEnvio) -> bool: ...
 
 
 def obtener_cola() -> Cola:
@@ -70,6 +76,15 @@ async def _encolar(cuerpo: bytes, cola: Cola, numero_id: str | None = None) -> d
     nuevos = 0
     for mensaje in mensajes:
         nuevos += int(await run_in_threadpool(cola.encolar, mensaje))
+    # «Entregado» de los avisos de la cartelera (infra/056). Si falla no se pierde ningún mensaje:
+    # Meta no reintenta y el dato sólo queda sin anotar.
+    if hasattr(cola, "registrar_entrega"):
+        for estado in extraer_entregas(payload, numero_id)[:100]:
+            try:
+                await run_in_threadpool(cola.registrar_entrega, estado)
+            except Exception:  # noqa: BLE001 - base sin la migración o caída momentánea
+                _registro.warning("no se pudo anotar la entrega de un mensaje", exc_info=True)
+                break
     return {"recibidos": len(mensajes), "nuevos": nuevos}
 
 

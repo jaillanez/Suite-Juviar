@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { abrirArchivo, api } from "@/lib/api";
 import { hoyLocal, inicioMesLocal } from "@/lib/fechas";
+import { CarteleraGestion } from "./cartelera-gestion";
 import { ErrorVisible, FormularioVentana as Formulario, Pestanas, Tabla, Vacio, Ventana } from "./compartidos";
 
 type Lectura = { dias_detectados?: number; fecha_desde?: string; fecha_hasta?: string; fecha_reintegro?: string; profesional?: string; mensaje?: string; motor?: string };
@@ -236,9 +237,10 @@ export function PendientesSalud({ catalogo, cargado }: { catalogo: Diagnostico[]
 
 /** Lo que llega por WhatsApp para RRHH y los recorridos del micro del personal. */
 export function RrhhWhatsappGestion() {
-  const [vista, setVista] = useState<"bandeja" | "recorridos" | "personal">("bandeja");
+  const [vista, setVista] = useState<"bandeja" | "cartelera" | "recorridos" | "personal">("bandeja");
   return <>
-    <Pestanas opciones={[["bandeja", "Bandeja"], ["recorridos", "Recorridos del micro"], ["personal", "Personal y su recorrido"]] as const} activa={vista} cambiar={setVista} />
+    <Pestanas opciones={[["bandeja", "Bandeja"], ["cartelera", "Cartelera"], ["recorridos", "Recorridos del micro"], ["personal", "Personal y su recorrido"]] as const} activa={vista} cambiar={setVista} />
+    {vista === "cartelera" && <CarteleraGestion />}
     {vista === "bandeja" && <Bandeja />}
     {vista === "recorridos" && <Recorridos />}
     {vista === "personal" && <PersonalRecorridos />}

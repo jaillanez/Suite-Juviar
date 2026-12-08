@@ -12,6 +12,13 @@ from suite_juviar.modulos.capacitacion.api.app import crear_router_asistencia_qr
 from suite_juviar.modulos.capacitacion.infrastructure.configuracion_yaml import (
     ConfiguracionCapacitacionYAML,
 )
+from suite_juviar.modulos.cartelera.api.app import crear_router as crear_cartelera
+from suite_juviar.modulos.cartelera.application.servicios import GestionarCartelera
+from suite_juviar.modulos.cartelera.infrastructure.dmz import PuertaDMZ as PuertaCarteleraDMZ
+from suite_juviar.modulos.cartelera.infrastructure.dmz import (
+    PuertaSinConfigurar as PuertaCarteleraSinConfigurar,
+)
+from suite_juviar.modulos.cartelera.infrastructure.sqlite import CarteleraSQLite
 from suite_juviar.modulos.controles_arca.api.app import crear_router as crear_controles_arca
 from suite_juviar.modulos.controles_arca.application.servicios import GestionarControles
 from suite_juviar.modulos.controles_arca.infrastructure import padrones as padrones_arca
@@ -89,6 +96,7 @@ from suite_juviar.modulos.turnos.infrastructure.sqlite import (
     ExportadorArchivoLocal,
     FuenteFichadasSQLite,
 )
+from suite_juviar.plataforma.empresas import normalizar_empresa
 from suite_juviar.plataforma.identidad.api.dependencias import configurar_envio_correo
 from suite_juviar.plataforma.padron.api.app import crear_router as crear_padron
 from suite_juviar.plataforma.padron.application.servicio import GestionarPadron
@@ -204,11 +212,34 @@ def construir_routers(rrhh, padron: GestionarPadron | None = None):
             else None),
         "mosto": crear_mosto(mosto, entorno),
         "controles-arca": crear_controles_arca(controles, entorno),
+        "cartelera": crear_cartelera(
+            construir_cartelera(ruta_modulos, dsn_fila, legajo, aviso_desde_rrhh), entorno,
+            sincronizar_cada=60 if dsn_fila and os.getenv("SJ_SINCRONIZAR_CARTELERA", "1").strip()
+            not in {"0", "false", "no"} else None),
         "rrhh-whatsapp": crear_rrhh_whatsapp(
             construir_bandeja_rrhh(entorno, ruta_modulos, clave_adjuntos, dsn_fila, legajo, salud), entorno,
             sincronizar_cada=60 if dsn_fila and os.getenv("SJ_SINCRONIZAR_RRHH_WHATSAPP", "1").strip()
             not in {"0", "false", "no"} else None),
     }
+
+
+def construir_cartelera(ruta_modulos: str, dsn_fila: str, legajo: GestionarLegajo,
+                        enviar_correo) -> GestionarCartelera:
+    """Cartelera del personal (infra/056): el personal sale del padrón de Nexus (vía Legajo), el
+    celular de «Personal en el bot» (DMZ) y el mail del legajo (o el del Excel de Nexus)."""
+
+    def personal():
+        for p in legajo.legajos.buscar():
+            yield {"legajo": p.legajo, "empresa": normalizar_empresa(str(p.empresa).upper()),
+                   "nombre": p.nombre_completo, "sector": p.sector, "puesto": p.puesto,
+                   # El mail cargado por RRHH en el legajo y, si no hay, el del Excel de Nexus.
+                   "correo": legajo.correos.get(p.legajo) or p.correo_nexus or None}
+
+    return GestionarCartelera(
+        CarteleraSQLite(ruta_modulos),
+        PuertaCarteleraDMZ(dsn_fila) if dsn_fila else PuertaCarteleraSinConfigurar(),
+        personal, enviar_correo,
+    )
 
 
 class SaludParaBandeja:
