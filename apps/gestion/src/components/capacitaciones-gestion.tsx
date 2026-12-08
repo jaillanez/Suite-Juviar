@@ -18,11 +18,16 @@ const FIRMAS: Record<string, string> = { PENDIENTE_FIRMA_PAPEL: "En planilla imp
 type QrDictado = { tema: string; fecha: string; horario: string | null; estado: "abierta" | "todavia_no" | "cerrada"; abre: string; cierra: string; solo_convocados: boolean; url: string; svg: string; registrados_qr: number; segundos_restantes: number };
 const ESTADOS_QR = { abierta: "Abierta: ya se pueden registrar", todavia_no: "Todavía no abrió", cerrada: "Cerrada" };
 const horaDe = (iso?: string | null) => { if (!iso) return ""; const d = new Date(iso); return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" }); };
+const diaDe = (iso?: string | null) => { if (!iso) return ""; const d = new Date(iso); return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("es-AR"); };
 function comoSeRegistro(a: Asistencia) {
   const forma = FIRMAS[String(a.estado_firma)] ?? String(a.estado_firma ?? "");
-  if (a.estado_firma !== "QR_CELULAR") return forma;
-  const celular = horaDe(a.hora_dispositivo as string | null); const servidor = horaDe(a.registrada_en as string | null);
-  return `${forma}${celular ? ` · hora del celular ${celular}` : ""}${servidor && servidor !== celular ? ` (recibida ${servidor})` : ""}`;
+  if (!a.hora_dispositivo) return forma;
+  const enCelular = a.hora_dispositivo as string; const enServidor = a.registrada_en as string | null;
+  // Cargada sin señal y enviada otro día: se muestran las dos fechas.
+  const otroDia = enServidor && diaDe(enCelular) !== diaDe(enServidor);
+  const celular = otroDia ? `${diaDe(enCelular)} ${horaDe(enCelular)}` : horaDe(enCelular);
+  const servidor = otroDia ? `${diaDe(enServidor)} ${horaDe(enServidor)}` : horaDe(enServidor);
+  return `${forma}${celular ? ` · hora del celular ${celular}` : ""}${servidor && servidor !== celular ? ` (recibida ${servidor}${otroDia ? ", sin señal" : ""})` : ""}`;
 }
 type FilaPlanilla = { legajo: string; nombre_completo: string; presente: boolean | null };
 type Planilla = { id: string; dictado_id: string; tema: string; fecha_dictado: string | null; nombre_archivo: string; cargada_en: string; cargada_por: string; estado: "PENDIENTE" | "APROBADA" | "DESCARTADA"; motor: string; mensaje: string; filas: FilaPlanilla[]; revisada_por: string | null; revisada_en: string | null; motivo_descarte: string | null; resultado: { presentes: number; ausentes: number; firmas_confirmadas: number; sin_cambios: string[] } | null; contenido_base64?: string };

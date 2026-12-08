@@ -22,6 +22,7 @@ from suite_juviar.plataforma.identidad.api.dependencias import (
     exigir_permiso,
     usuarios_de_la_suite,
 )
+from suite_juviar.plataforma.sin_senal.api import EnvioCelular
 
 from ..application.costos import CostosDeEquipos
 from ..application.ordenes import OrdenesDeTrabajo
@@ -548,9 +549,10 @@ def crear_router(
         return hacer(lambda: ordenes.listar(estado, desde, hasta, codigo))
 
     @app.post("/ordenes-trabajo", status_code=201, dependencies=operar)
-    def pedir_orden(entrada: OrdenTrabajoEntrada, sesion: SesionActual):
-        return hacer(lambda: ordenes.vista(ordenes.pedir(entrada.codigo, entrada.pedido, sesion.actor,
-                                                         entrada.origen)))
+    def pedir_orden(entrada: OrdenTrabajoEntrada, sesion: SesionActual, envio: EnvioCelular):
+        # Desde el celular sin señal: un reintento no pide dos OT y queda la hora real del pedido.
+        return envio.registrar(lambda: hacer(lambda: ordenes.vista(ordenes.pedir(
+            entrada.codigo, entrada.pedido, sesion.actor, entrada.origen, momento=envio.momento))))
 
     @app.get("/ordenes-trabajo/{orden_id}", dependencies=operar)
     def ver_orden(orden_id: str):
@@ -722,8 +724,9 @@ def crear_router(
             codigo, sesion.actor, **entrada.model_dump(include=entrada.model_fields_set | {"descripcion"}))))
 
     @app.post("/equipos/{codigo}/horometro", dependencies=operar)
-    def cargar_horas(codigo: str, entrada: HorasEntrada, sesion: SesionActual):
-        return hacer(lambda: servicio.vista(servicio.cargar_horas(codigo, entrada.horas, sesion.actor, entrada.origen)))
+    def cargar_horas(codigo: str, entrada: HorasEntrada, sesion: SesionActual, envio: EnvioCelular):
+        return envio.registrar(lambda: hacer(lambda: servicio.vista(servicio.cargar_horas(
+            codigo, entrada.horas, sesion.actor, entrada.origen, envio.momento))))
 
     @app.post("/equipos/{codigo}/traslado", dependencies=operar)
     def trasladar(codigo: str, entrada: TrasladoEntrada, sesion: SesionActual):
@@ -818,15 +821,16 @@ def crear_router(
         return preventivo.personal_mantenimiento()
 
     @app.post("/preventivo/hechos", status_code=201, dependencies=operar)
-    def registrar_hecho(entrada: HechoEntrada, sesion: SesionActual):
-        return hacer(lambda: asdict(preventivo.registrar(
+    def registrar_hecho(entrada: HechoEntrada, sesion: SesionActual, envio: EnvioCelular):
+        return envio.registrar(lambda: hacer(lambda: asdict(preventivo.registrar(
             entrada.codigo, entrada.tarea_id, entrada.fecha or preventivo.hoy(), entrada.hecho_por, sesion.actor,
             otro=entrada.otro, minutos=entrada.minutos, observaciones=entrada.observaciones,
             pasos_hechos=entrada.pasos_hechos, horas=entrada.horas,
             repuestos=[r.dominio() for r in entrada.repuestos],
             pasos_resultado=[PasoResultado(p.paso.strip(), p.resultado, p.nota.strip())
                              for p in entrada.pasos_resultado],
-            fotos=[(f.contenido(), f.paso) for f in entrada.fotos], origen_fotos=entrada.origen)))
+            fotos=[(f.contenido(), f.paso) for f in entrada.fotos], origen_fotos=entrada.origen,
+            cargado_en=envio.momento))))
 
     @app.get("/preventivo/hechos/{hecho_id}/fotos/{foto_id}", dependencies=operar)
     def foto_hecho(hecho_id: str, foto_id: str):
@@ -841,6 +845,11 @@ def crear_router(
     @app.delete("/preventivo/hechos/{hecho_id}", status_code=204, dependencies=planificar)
     def eliminar_hecho(hecho_id: str):
         hacer(lambda: preventivo.eliminar_hecho(hecho_id))
+
+    @app.get("/celular/sin-senal", dependencies=operar)
+    def equipos_sin_senal():
+        """Lo que el celular se guarda para leer el QR de un equipo en la finca, sin señal."""
+        return hacer(preventivo.para_celular)
 
     @app.get("/equipos/{codigo}/preventivo", dependencies=operar)
     def plan_equipo(codigo: str):

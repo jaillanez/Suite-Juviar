@@ -103,7 +103,9 @@ class OrdenesDeTrabajo:
             raise LookupError("No existe esa orden de trabajo.")
         return orden
 
-    def pedir(self, codigo: str, pedido: str, actor: str, origen: str = "gestion") -> OrdenTrabajo:
+    def pedir(self, codigo: str, pedido: str, actor: str, origen: str = "gestion",
+              momento: datetime | None = None) -> OrdenTrabajo:
+        """`momento`: la hora real en que se pidió en el celular (cargada sin señal y enviada después)."""
         pedido = pedido.strip()
         if len(pedido) > PEDIDO_MAXIMO:
             raise ValueError(f"El pedido puede tener hasta {PEDIDO_MAXIMO} letras.")
@@ -111,8 +113,9 @@ class OrdenesDeTrabajo:
             activo = self.activos.obtener(codigo)
             if activo.estado is EstadoActivo.DE_BAJA:
                 raise ValueError("El equipo está dado de baja.")
-            orden = OrdenTrabajo(str(uuid4()), self._siguiente(), activo.codigo, pedido, actor, self._reloj(),
-                                 origen)
+            recibida = self._reloj()
+            orden = OrdenTrabajo(str(uuid4()), self._siguiente(), activo.codigo, pedido, actor,
+                                 min(momento, recibida) if momento else recibida, origen, recibida_en=recibida)
             self.repo.ordenes[orden.id] = orden
         aviso = self._avisar(orden, activo.descripcion)
         orden = replace(orden, aviso=aviso)

@@ -15,7 +15,8 @@ export function ingresoReal(): boolean {
 let ingresoSubida = false;
 export function usarIngresoSubida(): void { ingresoSubida = true; }
 
-function cabecerasSesion(): Record<string, string> {
+/** Cabeceras de la sesión (las de prueba, o la de /subir); con ingreso real va la cookie sola. */
+export function cabecerasSesion(): Record<string, string> {
   if (ingresoSubida) return { "X-Ingreso-Subida": "1" };
   if (ingresoReal()) return {};
   const guardada = typeof window === "undefined" ? null : sessionStorage.getItem("gestion-sesion");
@@ -41,8 +42,11 @@ async function pedir(url: string, init: RequestInit): Promise<Response> {
   }
 }
 
+/** Base de la API: «/api/v1» en el servidor, «/backend» con `next dev`. */
+export const baseApi = () => process.env.NEXT_PUBLIC_API_URL ?? "/backend";
+
 export async function api<T>(ruta: string, opciones?: RequestInit): Promise<T> {
-  const base = process.env.NEXT_PUBLIC_API_URL ?? "/backend";
+  const base = baseApi();
   const respuesta = await pedir(`${base}/${ruta.replace(/^\//, "")}`, {
     cache: "no-store",
     ...opciones,

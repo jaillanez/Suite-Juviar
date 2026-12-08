@@ -195,6 +195,8 @@ class MantenimientoHecho:
     # Al final para que los registros ya guardados sigan cargando (sin resultado por paso).
     pasos_resultado: tuple[PasoResultado, ...] = ()
     fotos: tuple[FotoTrabajo, ...] = ()  # al final: los guardados antes no tienen fotos
+    # Al final: cargado sin señal en el celular, `cargado_en` es la hora real de carga y esta la de llegada.
+    recibido_en: datetime | None = None
 
     __getstate__ = estado_guardado
     __setstate__ = leer_estado_guardado
