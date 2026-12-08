@@ -2,7 +2,7 @@
 
 Circuito: pedida → aprobada → en curso → cerrada; una pedida (o aprobada) se puede rechazar con motivo.
 Al cerrarla se cargan las horas y los repuestos, igual que un trabajo hecho en planta: eso queda en el
-historial de gastos del equipo. El pañol con stock no entra acá.
+historial de gastos del equipo. Lo que sale del pañol va por vale (ver panol.py).
 """
 
 from __future__ import annotations

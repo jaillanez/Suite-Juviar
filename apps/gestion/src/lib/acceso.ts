@@ -1,5 +1,5 @@
 export type Empresa = "ENAV" | "JUVIAR";
-export type Perfil = "SUPERADMIN" | "RRHH" | "MEDICO" | "HYS" | "COMPRAS" | "SUPERVISOR" | "MANTENIMIENTO" | "ENCARGADO_MANTENIMIENTO" | "BODEGA" | "CAMPO" | "BASCULA" | "DEPOSITO" | "LABORATORIO" | "PRODUCCION" | "COMERCIAL" | "ADMINISTRACION";
+export type Perfil = "SUPERADMIN" | "RRHH" | "MEDICO" | "HYS" | "COMPRAS" | "SUPERVISOR" | "MANTENIMIENTO" | "ENCARGADO_MANTENIMIENTO" | "PANOL" | "BODEGA" | "CAMPO" | "BASCULA" | "DEPOSITO" | "LABORATORIO" | "PRODUCCION" | "COMERCIAL" | "ADMINISTRACION";
 export type Seccion = "inicio" | "produccion" | "fila" | "bot" | "epp" | "analitica" | "seleccion" | "capacitaciones" | "legajo" | "salud" | "turnos" | "contactos" | "configuracion" | "usuarios" | "parametros" | "cosecha" | "personal" | "activos" | "mosto" | "controles" | "whatsapp-rrhh" | "examenes";
 
 export const todasLasSecciones: Seccion[] = [
@@ -13,12 +13,14 @@ export const perfiles: Record<Perfil, { nombre: string; secciones: Seccion[] }> 
   MEDICO: { nombre: "Servicio médico", secciones: ["inicio", "salud", "configuracion"] },
   // «Exámenes periódicos»: sólo lectura de los vencimientos (nombre del examen y fechas, sin datos médicos).
   HYS: { nombre: "Higiene y Seguridad", secciones: ["inicio", "epp", "analitica", "capacitaciones", "examenes", "configuracion"] },
-  // En «Equipos y activos» sólo ve las órdenes de taller (OTT) para cargarles la orden de compra.
+  // En «Equipos y activos» ve las órdenes de taller (OTT) para cargarles la orden de compra y, del pañol, el stock y lo que hay que reponer.
   COMPRAS: { nombre: "Compras", secciones: ["inicio", "epp", "analitica", "mosto", "activos", "controles", "configuracion"] },
   SUPERVISOR: { nombre: "Supervisión", secciones: ["inicio", "capacitaciones", "turnos", "configuracion"] },
   MANTENIMIENTO: { nombre: "Mantenimiento", secciones: ["inicio", "activos", "configuracion"] },
   // Además firma (autoriza) los remitos de salida de equipos y herramientas.
   ENCARGADO_MANTENIMIENTO: { nombre: "Encargado de Mantenimiento", secciones: ["inicio", "activos", "configuracion"] },
+  // En «Equipos y activos» sólo ve el pañol: ingresos, ajustes, entregas de vales y catálogo.
+  PANOL: { nombre: "Pañolero", secciones: ["inicio", "activos", "configuracion"] },
   BODEGA: { nombre: "Administración de bodega", secciones: ["inicio", "produccion", "fila", "cosecha", "bot", "contactos", "configuracion"] },
   CAMPO: { nombre: "Recepción de campo", secciones: ["inicio", "produccion", "configuracion"] },
   BASCULA: { nombre: "Operación de báscula", secciones: ["inicio", "produccion", "fila", "mosto", "configuracion"] },

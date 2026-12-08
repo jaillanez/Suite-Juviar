@@ -260,7 +260,7 @@ class LecturaHorometro:
 
 @dataclass(frozen=True, slots=True)
 class RepuestoCambiado:
-    """Sólo registro de lo que se cambió (no hay stock de repuestos)."""
+    """Sólo registro de lo que se cambió, sin stock (lo que sale del pañol va por vale de consumo)."""
 
     descripcion: str
     cantidad: float = 1

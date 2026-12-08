@@ -6,6 +6,7 @@ import { normalizarCodigo } from "@/lib/codigos";
 import { hoyLocal, rangoMesActual } from "@/lib/fechas";
 import { Confirmacion, ErrorVisible, FormularioVentana as Formulario, Pestanas, Tabla, Vacio, Ventana } from "./compartidos";
 import { dia, EditorRepuestos, repuestosParaEnviar, type Repuesto, type RepuestoEditable } from "./preventivo-gestion";
+import { EditorPanol, leerInsumos, PedirVale, puedePedirPanol, renglonesParaEnviar, VentanaVale, type Insumo, type RenglonEditable, type Vale } from "./panol-gestion";
 
 // --- Permisos (espejo de los perfiles del servidor) ---------------------------
 /** Tipean la Orden de Compra de una OTT: Compras y Mantenimiento. */
@@ -227,6 +228,7 @@ export type OrdenTrabajo = Record<string, unknown> & {
   iniciada_por: string; iniciada_en: string | null; rechazo_motivo: string; rechazada_por: string; rechazada_en: string | null;
   cerrada_por: string; cerrada_en: string | null; fecha_trabajo: string | null; trabajo_realizado: string; aviso: string;
   minutos: number | null; hecho_por: string; repuestos: Repuesto[]; costo_repuestos: number;
+  vales: Vale[]; costo_panol: number;
 };
 const ESTADOS_OT: Array<[EstadoOT | "abiertas" | "", string]> = [["abiertas", "Abiertas (pedidas, aprobadas y en curso)"], ["pedida", "Pedidas"], ["aprobada", "Aprobadas"], ["en_curso", "En curso"], ["cerrada", "Cerradas"], ["rechazada", "Rechazadas"], ["", "Todas"]];
 
@@ -251,12 +253,14 @@ export function PedirOrden({ codigo: codigoFijo, cerrar, guardado }: { codigo?: 
 }
 
 function VentanaOrden({ orden: inicial, perfil, cerrar, cambio }: { orden: OrdenTrabajo; perfil: string; cerrar: () => void; cambio: () => void }) {
-  const [orden, setOrden] = useState(inicial); const [accion, setAccion] = useState<"aprobar" | "rechazar" | "cerrar" | null>(null);
+  const [orden, setOrden] = useState(inicial); const [accion, setAccion] = useState<"aprobar" | "rechazar" | "cerrar" | "vale" | null>(null);
+  const [insumos, setInsumos] = useState<Insumo[]>([]); const [delPanol, setDelPanol] = useState<RenglonEditable[]>([]); const [vale, setVale] = useState<Vale | null>(null);
   const [error, setError] = useState(""); const [repuestos, setRepuestos] = useState<RepuestoEditable[]>([]);
   const [personal, setPersonal] = useState<string[]>([]); const [quien, setQuien] = useState("");
   const jefe = puedeAprobarOT(perfil);
   useEffect(() => { api<string[]>("activos/preventivo/personal").then(setPersonal).catch(() => setPersonal([])); }, []);
   const ruta = `activos/ordenes-trabajo/${orden.id}`;
+  async function recargar() { setOrden(await api<OrdenTrabajo>(ruta)); cambio(); }
   async function hacer(sufijo: string, cuerpo: unknown = {}) {
     const nueva = await api<OrdenTrabajo>(`${ruta}/${sufijo}`, { method: "POST", body: JSON.stringify(cuerpo) });
     setOrden(nueva); setAccion(null); cambio();
@@ -269,7 +273,8 @@ function VentanaOrden({ orden: inicial, perfil, cerrar, cambio }: { orden: Orden
       {jefe && orden.estado === "pedida" && <button className="primario" onClick={() => setAccion("aprobar")}>Aprobar</button>}
       {jefe && (orden.estado === "pedida" || orden.estado === "aprobada") && <button className="peligro" onClick={() => setAccion("rechazar")}>Rechazar</button>}
       {orden.estado === "aprobada" && <button onClick={() => void empezar()}>Empezar (en curso)</button>}
-      {jefe && (orden.estado === "aprobada" || orden.estado === "en_curso") && <button className="primario" onClick={() => { setRepuestos([]); setAccion("cerrar"); }}>Cerrar con horas y repuestos</button>}
+      {puedePedirPanol(perfil) && ["pedida", "aprobada", "en_curso"].includes(orden.estado) && <button onClick={() => setAccion("vale")}>Pedir al pañol</button>}
+      {jefe && (orden.estado === "aprobada" || orden.estado === "en_curso") && <button className="primario" onClick={() => { setRepuestos([]); setDelPanol([]); leerInsumos().then(setInsumos).catch(() => setInsumos([])); setAccion("cerrar"); }}>Cerrar con horas y repuestos</button>}
     </div>
     {!jefe && orden.estado === "pedida" && <p className="ayuda">La aprueba o la rechaza el jefe de Mantenimiento.</p>}
     <dl className="ficha">
@@ -285,7 +290,12 @@ function VentanaOrden({ orden: inicial, perfil, cerrar, cambio }: { orden: Orden
         <div><dt>Repuestos</dt><dd>{orden.repuestos.length ? orden.repuestos.map(r => `${r.cantidad} × ${r.descripcion}${r.costo != null ? ` (${pesos(r.costo)})` : ""}`).join(", ") : "—"}</dd></div>
         <div className="ficha-ancha"><dt>Trabajo realizado</dt><dd className="texto-libre">{orden.trabajo_realizado}</dd></div>
       </>}
+      {orden.vales.length > 0 && <div className="ficha-ancha"><dt>Del pañol{orden.costo_panol ? ` (${pesos(orden.costo_panol)})` : ""}</dt><dd>
+        <ul className="pasos-lista">{orden.vales.map(v => <li key={v.id}><button type="button" className="enlace" onClick={() => setVale(v)}>{v.vale}</button> · {v.estado_texto} · {v.items.map(i => `${i.entregada ?? i.cantidad} ${i.unidad} ${i.nombre}`).join(", ")}</li>)}</ul>
+      </dd></div>}
     </dl>
+    {accion === "vale" && <PedirVale ordenId={orden.id} ot={orden.ot} codigo={orden.codigo} cerrar={() => setAccion(null)} guardado={() => { setAccion(null); void recargar(); }} />}
+    {vale && <VentanaVale vale={vale} perfil={perfil} cerrar={() => setVale(null)} cambio={() => void recargar()} />}
     {accion === "aprobar" && <Formulario titulo={`Aprobar ${orden.ot}`} boton="Aprobar" cerrar={() => setAccion(null)} enviar={async f => { await hacer("aprobar", { asignada_a: f.get("asignada_a") || "" }); }}>
       <label>Quién la va a hacer (opcional)<input name="asignada_a" maxLength={120} list="personal-ot" autoFocus /></label>
       <datalist id="personal-ot">{personal.map(n => <option key={n} value={n} />)}</datalist>
@@ -295,7 +305,7 @@ function VentanaOrden({ orden: inicial, perfil, cerrar, cambio }: { orden: Orden
     </Formulario>}
     {accion === "cerrar" && <Formulario titulo={`Cerrar ${orden.ot}`} boton="Cerrar la orden" tamano="ancha" cerrar={() => setAccion(null)} enviar={async f => {
       const minutos = String(f.get("minutos") || "").trim();
-      await hacer("cerrar", { fecha: f.get("fecha") || hoyLocal(), hecho_por: f.get("hecho_por"), trabajo_realizado: f.get("trabajo_realizado"), minutos: minutos ? Number(minutos) : null, repuestos: repuestosParaEnviar(repuestos) });
+      await hacer("cerrar", { fecha: f.get("fecha") || hoyLocal(), hecho_por: f.get("hecho_por"), trabajo_realizado: f.get("trabajo_realizado"), minutos: minutos ? Number(minutos) : null, repuestos: repuestosParaEnviar(repuestos), panol: renglonesParaEnviar(delPanol), bodega_panol: f.get("bodega_panol") || "" });
     }}>
       <label>Trabajo realizado<textarea name="trabajo_realizado" required maxLength={1000} rows={3} autoFocus /></label>
       <div className="campos-en-linea">
@@ -309,7 +319,9 @@ function VentanaOrden({ orden: inicial, perfil, cerrar, cambio }: { orden: Orden
           : <label>{personal.length ? "Nombre de quien lo hizo" : "Quién lo hizo"}<input name="hecho_por" required maxLength={120} defaultValue={orden.asignada_a} /></label>}
         <label>Tiempo (minutos)<input name="minutos" type="number" min={1} max={10000} /></label>
       </div>
-      <EditorRepuestos repuestos={repuestos} cambiar={setRepuestos} />
+      <EditorPanol insumos={insumos} renglones={delPanol} cambiar={setDelPanol} titulo="Repuestos que salen del pañol (opcional)" ayuda="Descuentan stock y suman al equipo al último precio de ingreso. Lo que ya se entregó con un vale de esta OT no se vuelve a cargar." />
+      {delPanol.length > 0 && <label>Pañol de<select name="bodega_panol" defaultValue=""><option value="">La bodega del equipo</option><option value="chimbas">Chimbas</option><option value="media-agua">Media Agua</option><option value="lavalle">Lavalle</option></select></label>}
+      <EditorRepuestos repuestos={repuestos} cambiar={setRepuestos} ayuda="Repuestos que no salen del pañol (comprados aparte): sólo queda anotado qué se cambió y cuánto costó; no descuenta stock." />
       <p className="ayuda">Queda como trabajo hecho en planta del equipo: el tiempo y los repuestos suman a sus gastos.</p>
     </Formulario>}
   </Ventana>;

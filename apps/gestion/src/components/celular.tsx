@@ -9,6 +9,7 @@ import { borrarDatos, guardarDato, leerConRespaldo, parametrosCampo, registrarPa
 import { hoyLocal } from "@/lib/fechas";
 import { esPdf, fotoDeTrabajo, importeEscrito, prepararFoto, prepararPdf } from "@/lib/foto-factura";
 import { LectorQrFactura } from "./lector-qr-factura";
+import { puedePedirPanol } from "./panol-gestion";
 import { cuando, ESTADOS_PREVENTIVO, horas as numeroUso, MEDIDORES, RESULTADOS, type FilaPlan, type PasoHecho, type PlanEquipo } from "./preventivo-gestion";
 import { AvisoCola, ColaCampo, GUARDADO_EN_CELULAR, useCola } from "./sin-senal";
 
@@ -73,7 +74,7 @@ export default function Celular({ tareaInicial }: { tareaInicial?: Tarea } = {})
   const mias = (Object.keys(TAREAS) as Tarea[]).filter(t => TAREAS[t].perfiles.includes(usuario.perfil));
   const volver = () => setTarea(null);
   let pantalla: ReactNode;
-  if (tarea === "equipo") pantalla = <LeerEquipo volver={volver} nombre={usuario.nombre} />;
+  if (tarea === "equipo") pantalla = <LeerEquipo volver={volver} nombre={usuario.nombre} perfil={usuario.perfil} />;
   else if (tarea === "epp") pantalla = <EntregarEpp volver={volver} />;
   else if (tarea === "capacitacion") pantalla = <FirmarCapacitacion volver={volver} />;
   else if (tarea === "factura" && mias.includes("factura")) pantalla = <ControlarFactura volver={volver} />;
@@ -219,7 +220,7 @@ function Buscador({ etiqueta, ayuda, valor, cambiar }: { etiqueta: string; ayuda
 
 /* ---------- Leer QR de un equipo ---------- */
 
-type Equipo = { codigo: string; tipo: string; descripcion: string; sector: string; bodega_nombre: string; marca: string; modelo: string; numero_serie: string; estado: "EN_PLANTA" | "EN_TALLER" | "DE_BAJA"; reparaciones: number;
+type Equipo = { codigo: string; tipo: string; descripcion: string; sector: string; bodega: string; bodega_nombre: string; marca: string; modelo: string; numero_serie: string; estado: "EN_PLANTA" | "EN_TALLER" | "DE_BAJA"; reparaciones: number;
   detalle_reparaciones: Array<{ id: string; taller: string; motivo: string; salida_en: string; regreso_en: string | null; trabajo_realizado: string }>;
   historial: Array<{ tipo: string; fecha: string; desde_sector: string; hacia_sector: string; detalle: string }> };
 const ESTADO_EQUIPO = { EN_PLANTA: "En planta", EN_TALLER: "En el taller", DE_BAJA: "Dado de baja" };
@@ -250,11 +251,11 @@ function Camara({ leido }: { leido: (codigo: string) => void }) {
   return <div className="cel-camara"><video ref={video} muted playsInline /><span className="cel-mira" aria-hidden="true" /></div>;
 }
 
-function LeerEquipo({ volver, nombre }: { volver: () => void; nombre: string }) {
+function LeerEquipo({ volver, nombre, perfil }: { volver: () => void; nombre: string; perfil: Perfil }) {
   const [equipo, setEquipo] = useState<Equipo | null>(null); const [error, setError] = useState(""); const [buscando, setBuscando] = useState(false);
   const [manual, setManual] = useState(false); const [intento, setIntento] = useState(0);
   // Mantenimiento preventivo del equipo: lo que toca hacer, el checklist y la lectura del contador.
-  const [plan, setPlan] = useState<PlanEquipo | null>(null); const [trabajo, setTrabajo] = useState<FilaPlan | "otro" | "lectura" | "ot" | null>(null);
+  const [plan, setPlan] = useState<PlanEquipo | null>(null); const [trabajo, setTrabajo] = useState<FilaPlan | "otro" | "lectura" | "ot" | "vale" | null>(null);
   const [listo, setListo] = useState(""); const [guardado, setGuardado] = useState(false);
   const leerPlan = useCallback(async (codigo: string) => {
     try { setPlan((await leerConRespaldo<PlanEquipo>(`activos/equipos/${encodeURIComponent(codigo)}/preventivo`)).valor); } catch { setPlan(null); }
@@ -266,6 +267,7 @@ function LeerEquipo({ volver, nombre }: { volver: () => void; nombre: string }) 
     finally { setBuscando(false); }
   }, [leerPlan]);
   if (equipo && listo) return <Listo titulo={listo} detalle={listo === GUARDADO_EN_CELULAR ? "No hace falta que hagas nada más: cuando vuelva la señal se manda solo." : undefined} otra={() => { setListo(""); void leerPlan(equipo.codigo); }} textoOtra="Volver al equipo" inicio={volver} />;
+  if (equipo && trabajo === "vale") return <PedirValeCelular codigo={equipo.codigo} bodega={equipo.bodega} volver={() => setTrabajo(null)} guardado={t => { setTrabajo(null); setListo(t); }} />;
   if (equipo && trabajo === "ot") return <PedirOrdenCelular codigo={equipo.codigo} volver={() => setTrabajo(null)} guardado={t => { setTrabajo(null); setListo(t); }} />;
   if (equipo && plan && trabajo === "lectura") return <CargarLectura plan={plan} volver={() => setTrabajo(null)} guardado={t => { setTrabajo(null); setListo(t); }} />;
   if (equipo && plan && trabajo) return <Checklist plan={plan} fila={typeof trabajo === "string" ? null : trabajo} nombre={nombre} volver={() => setTrabajo(null)} guardado={t => { setTrabajo(null); setListo(t); }} />;
@@ -283,6 +285,7 @@ function LeerEquipo({ volver, nombre }: { volver: () => void; nombre: string }) 
     </div>
     {plan && !plan.dado_de_baja && <TareasDelEquipo plan={plan} elegir={setTrabajo} />}
     {equipo.estado !== "DE_BAJA" && <button className="cel-boton cel-secundario" onClick={() => setTrabajo("ot")}>Pedir una orden de trabajo</button>}
+    {equipo.estado !== "DE_BAJA" && puedePedirPanol(perfil) && <button className="cel-boton cel-secundario" onClick={() => setTrabajo("vale")}>Pedir repuestos al pañol</button>}
     <h2 className="cel-subtitulo">Reparaciones ({equipo.detalle_reparaciones.length})</h2>
     {equipo.detalle_reparaciones.length ? <ul className="cel-historia">{equipo.detalle_reparaciones.map(r => <li key={r.id}><strong>{r.motivo}</strong><span>{r.taller} · salió {dia(r.salida_en)}{r.regreso_en ? ` · volvió ${dia(r.regreso_en)}` : " · todavía en el taller"}</span>{r.trabajo_realizado && <span>{r.trabajo_realizado}</span>}</li>)}</ul> : <p className="cel-texto">Nunca se mandó a reparar.</p>}
     <h2 className="cel-subtitulo">Movimientos</h2>
@@ -470,6 +473,50 @@ function PedirOrdenCelular({ codigo, volver, guardado }: { codigo: string; volve
       {error && <p className="cel-error" role="alert">{error}</p>}
       <button className="cel-boton" disabled={enviando}>{enviando ? "Enviando…" : "Pedir"}</button>
     </form>
+  </Pantalla>;
+}
+
+/* ---------- Pedir al pañol ---------- */
+
+type InsumoCelular = { id: string; codigo: string; nombre: string; unidad: string; activo: boolean; stock: Record<string, number> };
+type OtAbierta = { id: string; ot: string; pedido: string };
+
+function PedirValeCelular({ codigo, bodega, volver, guardado }: { codigo: string; bodega: string; volver: () => void; guardado: (texto: string) => void }) {
+  const [insumos, setInsumos] = useState<InsumoCelular[] | null>(null); const [ordenes, setOrdenes] = useState<OtAbierta[]>([]);
+  const [renglones, setRenglones] = useState<{ insumo_id: string; cantidad: string }[]>([{ insumo_id: "", cantidad: "1" }]);
+  const [orden, setOrden] = useState(""); const [error, setError] = useState(""); const [enviando, setEnviando] = useState(false);
+  useEffect(() => {
+    api<{ insumos: InsumoCelular[] }>("activos/panol/stock").then(d => setInsumos(d.insumos.filter(i => i.activo))).catch(() => setInsumos([]));
+    api<OtAbierta[]>(`activos/ordenes-trabajo?estado=abiertas&codigo=${encodeURIComponent(codigo)}`).then(setOrdenes).catch(() => setOrdenes([]));
+  }, [codigo]);
+  const poner = (i: number, cambio: Partial<{ insumo_id: string; cantidad: string }>) => setRenglones(l => l.map((r, j) => j === i ? { ...r, ...cambio } : r));
+  async function enviar(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault(); setError("");
+    const items = renglones.filter(r => r.insumo_id && Number(r.cantidad) > 0).map(r => ({ insumo_id: r.insumo_id, cantidad: Number(r.cantidad) }));
+    if (!items.length) { setError("Elegí al menos un repuesto y cuántos necesitás."); return; }
+    setEnviando(true);
+    try {
+      const vale = await api<{ vale: string; sin_stock: boolean }>("activos/panol/vales", { method: "POST", body: JSON.stringify({ codigo, orden_id: orden, items, origen: "celular" }) });
+      guardado(`Se pidió el ${vale.vale}. Retiralo en el pañol.${vale.sin_stock ? " Ojo: de algún repuesto no hay suficiente." : ""}`);
+    } catch (x) { setError(mensaje(x, "No se pudo pedir. Probá de nuevo.")); setEnviando(false); }
+  }
+  return <Pantalla titulo="Pedir repuestos al pañol" paso={codigo} volver={volver}>
+    <p className="cel-texto">Elegí qué necesitás. Lo entrega el pañolero y queda anotado en el equipo.</p>
+    {!insumos ? <p className="cel-cargando">Cargando…</p> : !insumos.length ? <p className="cel-aviso">El pañol todavía no tiene repuestos cargados.</p> :
+      <form className="cel-form" onSubmit={enviar}>
+        {ordenes.length > 0 && <label>Para qué orden de trabajo<select value={orden} onChange={e => setOrden(e.target.value)}><option value="">Para el equipo (sin orden)</option>{ordenes.map(o => <option key={o.id} value={o.id}>{o.ot} · {o.pedido.slice(0, 40)}</option>)}</select></label>}
+        {renglones.map((r, i) => {
+          const elegido = insumos.find(x => x.id === r.insumo_id);
+          return <div key={i} className="cel-repuesto">
+            <label>Repuesto<select value={r.insumo_id} onChange={e => poner(i, { insumo_id: e.target.value })}><option value="">Elegí</option>{insumos.map(x => <option key={x.id} value={x.id}>{x.nombre} ({x.codigo})</option>)}</select></label>
+            <label>Cuántos{elegido ? ` (${elegido.unidad}; hay ${(elegido.stock[bodega] ?? 0).toLocaleString("es-AR")})` : ""}<input type="number" inputMode="decimal" min={0.001} step="any" value={r.cantidad} onChange={e => poner(i, { cantidad: e.target.value })} /></label>
+            {renglones.length > 1 && <button type="button" className="cel-boton cel-secundario" onClick={() => setRenglones(renglones.filter((_, j) => j !== i))}>Quitar</button>}
+          </div>;
+        })}
+        {renglones.length < 30 && <button type="button" className="cel-boton cel-secundario" onClick={() => setRenglones([...renglones, { insumo_id: "", cantidad: "1" }])}>Agregar otro repuesto</button>}
+        {error && <p className="cel-error" role="alert">{error}</p>}
+        <button className="cel-boton" disabled={enviando}>{enviando ? "Enviando…" : "Pedir"}</button>
+      </form>}
   </Pantalla>;
 }
 
