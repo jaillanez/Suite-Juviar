@@ -29,6 +29,7 @@ import { ActivosGestion } from "./activos-gestion";
 import { MostoGestion } from "./mosto-gestion";
 import { ControlesArcaGestion } from "./controles-arca-gestion";
 import { RrhhWhatsappGestion } from "./rrhh-whatsapp-gestion";
+import { ExamenesPeriodicos } from "./examenes-gestion";
 
 const VERSION = process.env.NEXT_PUBLIC_APP_VERSION ?? "0.1.0";
 const COMMIT = process.env.NEXT_PUBLIC_GIT_COMMIT ?? "local";
@@ -51,6 +52,7 @@ function Icono({ nombre }: { nombre: Seccion }) {
     mosto: "M8 3h8 M9 3v5l-4 9a3 3 0 003 4h8a3 3 0 003-4l-4-9V3 M7 14h10",
     controles: "M6 3h9l3 3v15H6z M9 13l2 2 4-4 M9 18h6",
     "whatsapp-rrhh": "M4 5h16v11H9l-5 4z M8 9h8 M8 12h5",
+    examenes: "M8 4h8v3H8z M6 5H5v16h14V5h-1 M9 12h6 M12 9v6 M9 18h6",
     activos: "M12 3v4 M12 17v4 M5 12H3 M21 12h-2 M12 16a4 4 0 100-8 4 4 0 000 8z M7 7l-1.5-1.5 M18.5 18.5L17 17 M7 17l-1.5 1.5 M18.5 5.5L17 7",
     parametros: "M4 6h10 M18 6h2 M4 12h4 M12 12h8 M4 18h12 M14 4v4 M8 10v4 M16 16v4",
     usuarios: "M12 12a4 4 0 100-8 4 4 0 000 8z M4 21v-1a6 6 0 0112 0v1 M17 11l2 2 4-4",
@@ -138,6 +140,20 @@ function Salud() {
   return <><Encabezado titulo="Salud laboral" descripcion="Área separada, auditada y exclusiva del Servicio Médico." /><SaludGestion /></>;
 }
 
+function Examenes() {
+  return <><Encabezado titulo="Exámenes periódicos" descripcion="Vencimientos de los exámenes periódicos de la ART en sólo lectura: qué examen le toca a cada persona y cuándo vence. Sin datos médicos." /><ExamenesPeriodicos puedeRegistrar={false} /></>;
+}
+
+const SECCIONES_CON_PERSONAL: Seccion[] = ["inicio", "epp", "analitica", "seleccion", "capacitaciones", "legajo", "salud", "examenes", "turnos", "whatsapp-rrhh"];
+
+/** En producción, la empresa que todavía no subió su Excel de Nexus queda sin personal: se avisa. */
+function AvisoPadron() {
+  const [mensajes, setMensajes] = useState<string[]>([]);
+  useEffect(() => { api<{ mensajes: string[] }>("padron/avisos").then(a => setMensajes(a.mensajes)).catch(() => setMensajes([])); }, []);
+  if (!mensajes.length) return null;
+  return <div className="aviso-faltantes" role="alert">{mensajes.map(m => <p key={m}><strong>{m}</strong> Mientras tanto esa empresa no tiene personal en la suite. Se sube en Legajos → «Subir Excel de Nexus».</p>)}</div>;
+}
+
 function Turnos() {
   return <><Encabezado titulo="Turnos y permisos" descripcion="Cronogramas, conciliación, cambios de turno, banco de horas y permisos excepcionales. Nada se imputa ni se acredita solo." /><TurnosGestion /></>;
 }
@@ -213,7 +229,7 @@ function Contenido({ seccion, sesion, guardar, actualizar }: { seccion: Seccion;
   if (seccion === "mosto") return <><Encabezado titulo="Mosto" descripcion="Compras de mosto sulfitado y virgen: análisis y aprobación, camiones en planta, descarga, liquidación por azúcar y alarma del mosto virgen demorado." /><MostoGestion perfil={sesion.perfil} /></>;
   if (seccion === "controles") return <><Encabezado titulo="Controles ARCA" descripcion="Los cinco controles fiscales de cada factura de proveedor, con la constancia en PDF de cada uno. Si alguno da mal, la factura queda en rojo." /><ControlesArcaGestion /></>;
   if (seccion === "configuracion" && sesion.real) return <ConfiguracionReal sesion={sesion} actualizar={actualizar} />;
-  if (seccion === "inicio") return <Inicio empresa={sesion.empresa} nombre={sesion.nombre} perfil={sesion.perfil} />; if (seccion === "produccion") return <Produccion area="recepcion" />; if (seccion === "fila") return <Produccion area="fila" perfil={sesion.perfil} />; if (seccion === "bot") return <Produccion area="bot" />; if (seccion === "epp") return <Epp />; if (seccion === "analitica") return <Analitica />; if (seccion === "seleccion") return <Seleccion />; if (seccion === "capacitaciones") return <Capacitaciones />; if (seccion === "legajo") return <Legajo />; if (seccion === "salud") return <Salud />; if (seccion === "turnos") return <Turnos />; if (seccion === "contactos") return <Contactos />; if (seccion === "personal") return <Personal />; if (seccion === "configuracion") return <Configuracion sesion={sesion} guardar={guardar} />; return <Pendiente seccion={seccion} />;
+  if (seccion === "inicio") return <Inicio empresa={sesion.empresa} nombre={sesion.nombre} perfil={sesion.perfil} />; if (seccion === "produccion") return <Produccion area="recepcion" />; if (seccion === "fila") return <Produccion area="fila" perfil={sesion.perfil} />; if (seccion === "bot") return <Produccion area="bot" />; if (seccion === "epp") return <Epp />; if (seccion === "analitica") return <Analitica />; if (seccion === "seleccion") return <Seleccion />; if (seccion === "capacitaciones") return <Capacitaciones />; if (seccion === "legajo") return <Legajo />; if (seccion === "salud") return <Salud />; if (seccion === "examenes") return <Examenes />; if (seccion === "turnos") return <Turnos />; if (seccion === "contactos") return <Contactos />; if (seccion === "personal") return <Personal />; if (seccion === "configuracion") return <Configuracion sesion={sesion} guardar={guardar} />; return <Pendiente seccion={seccion} />;
 }
 
 function AccesoDenegado({ perfil, seccion }: { perfil: Perfil; seccion: Seccion }) {
@@ -261,5 +277,5 @@ export default function Gestion({ seccionSolicitada }: { seccionSolicitada: Secc
   const valida = Object.hasOwn(nombres, seccionSolicitada) ? seccionSolicitada : "inicio";
   const permitido = puedeEntrar(sesion.perfil, valida);
   const permitidas = new Set(perfiles[sesion.perfil].secciones);
-  return <div className="aplicacion"><aside><div className="marca"><img className="isotipo" src="/isotipo-enav-juviar.png" alt="" /><div><strong>Suite Juviar</strong><small>Gestión interna</small></div></div><nav aria-label="Secciones">{gruposMenu.map((grupo) => { const secciones = grupo.secciones.filter((s) => permitidas.has(s)); if (!secciones.length) return null; return <GrupoMenu key={`${grupo.nombre}-${valida}`} nombre={grupo.nombre} secciones={secciones} activa={valida} />; })}</nav><Link className="perfil-actual" href="/configuracion"><span>{sesion.nombre ?? perfiles[sesion.perfil].nombre}</span><small>{sesion.real ? perfiles[sesion.perfil].nombre : "Cambiar configuración"}</small></Link></aside><div className="principal-contenedor"><header className="barra"><div><span className="pulso" /> API interna</div>{sesion.real && (sesion.empresas?.length ?? 0) > 1 ? <label className="selector-empresa"><span className="solo-lectores">Empresa</span><select value={sesion.empresa} onChange={(e) => api<Yo>("ingreso/empresa", { method: "PUT", body: JSON.stringify({ empresa: e.target.value }) }).then(aplicar).catch(() => null)}>{sesion.empresas?.map((e) => <option key={e}>{e}</option>)}</select></label> : <strong>{sesion.empresa}</strong>}<button className="salir" onClick={salir}>Salir</button></header><main>{permitido ? <Contenido key={`${sesion.perfil}-${valida}`} seccion={valida} sesion={sesion} guardar={entrar} actualizar={aplicar} /> : <AccesoDenegado perfil={sesion.perfil} seccion={valida} />}</main><footer>Suite Juviar Gestión v{VERSION} · commit {COMMIT}</footer></div></div>;
+  return <div className="aplicacion"><aside><div className="marca"><img className="isotipo" src="/isotipo-enav-juviar.png" alt="" /><div><strong>Suite Juviar</strong><small>Gestión interna</small></div></div><nav aria-label="Secciones">{gruposMenu.map((grupo) => { const secciones = grupo.secciones.filter((s) => permitidas.has(s)); if (!secciones.length) return null; return <GrupoMenu key={`${grupo.nombre}-${valida}`} nombre={grupo.nombre} secciones={secciones} activa={valida} />; })}</nav><Link className="perfil-actual" href="/configuracion"><span>{sesion.nombre ?? perfiles[sesion.perfil].nombre}</span><small>{sesion.real ? perfiles[sesion.perfil].nombre : "Cambiar configuración"}</small></Link></aside><div className="principal-contenedor"><header className="barra"><div><span className="pulso" /> API interna</div>{sesion.real && (sesion.empresas?.length ?? 0) > 1 ? <label className="selector-empresa"><span className="solo-lectores">Empresa</span><select value={sesion.empresa} onChange={(e) => api<Yo>("ingreso/empresa", { method: "PUT", body: JSON.stringify({ empresa: e.target.value }) }).then(aplicar).catch(() => null)}>{sesion.empresas?.map((e) => <option key={e}>{e}</option>)}</select></label> : <strong>{sesion.empresa}</strong>}<button className="salir" onClick={salir}>Salir</button></header><main>{permitido && SECCIONES_CON_PERSONAL.includes(valida) && <AvisoPadron key={valida} />}{permitido ? <Contenido key={`${sesion.perfil}-${valida}`} seccion={valida} sesion={sesion} guardar={entrar} actualizar={aplicar} /> : <AccesoDenegado perfil={sesion.perfil} seccion={valida} />}</main><footer>Suite Juviar Gestión v{VERSION} · commit {COMMIT}</footer></div></div>;
 }

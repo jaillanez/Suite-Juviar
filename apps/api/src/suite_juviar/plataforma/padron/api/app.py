@@ -31,9 +31,17 @@ class MapeoEntrada(BaseModel):
     palabras_temporario: list[str] = Field(default_factory=list)
 
 
-def crear_router(servicio: GestionarPadron) -> APIRouter:
+def crear_router(servicio: GestionarPadron, entorno: str = "prueba") -> APIRouter:
     app = APIRouter()
     importar = exigir_permiso(PERMISO_IMPORTAR)
+    produccion = entorno.lower() == "produccion"
+
+    @app.get("/avisos", dependencies=[Depends(exigir_permiso("suite.acceder"))])
+    def avisos():
+        """En producción la empresa sin Excel queda sin personal (no hay simulados): Gestión lo avisa.
+        En desarrollo y prueba esa empresa sigue con el personal simulado y no se avisa."""
+        faltan = servicio.empresas_sin_excel() if produccion else []
+        return {"faltan": faltan, "mensajes": [f"Falta subir el Excel de Nexus de {e}." for e in faltan]}
 
     @app.get("/estado", dependencies=[Depends(importar)])
     def estado():

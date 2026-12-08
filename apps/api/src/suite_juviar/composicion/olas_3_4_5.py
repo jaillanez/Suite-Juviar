@@ -28,7 +28,6 @@ from suite_juviar.modulos.epp_analitica.application.servicios import AnalizarEPP
 from suite_juviar.modulos.epp_analitica.infrastructure.simulados import (
     FuenteEntregasDesdePuerto,
     NombresDesdePuerto,
-    PreciosSimulados,
 )
 from suite_juviar.modulos.legajo.api.app import crear_router as crear_legajo
 from suite_juviar.modulos.legajo.application.servicios import GestionarLegajo
@@ -46,6 +45,9 @@ from suite_juviar.modulos.mosto.api.app import crear_router as crear_mosto
 from suite_juviar.modulos.mosto.application.servicios import GestionarMosto
 from suite_juviar.modulos.mosto.infrastructure import avisos as avisos_mosto
 from suite_juviar.modulos.mosto.infrastructure.sqlite import MostoSQLite
+from suite_juviar.modulos.rrhh_epp.api.precios import crear_router as crear_precios_epp
+from suite_juviar.modulos.rrhh_epp.application.precios import GestionarPrecios
+from suite_juviar.modulos.rrhh_epp.infrastructure.precios import PreciosSQLite
 from suite_juviar.modulos.rrhh_whatsapp.api.app import crear_router as crear_rrhh_whatsapp
 from suite_juviar.modulos.rrhh_whatsapp.application.servicios import BandejaRRHH
 from suite_juviar.modulos.rrhh_whatsapp.infrastructure.dmz import PuertaDMZ as PuertaRRHHDMZ
@@ -111,9 +113,12 @@ def construir_routers(rrhh, padron: GestionarPadron | None = None):
     clave_adjuntos = os.getenv("SJ_LEGAJO_CLAVE_PRUEBA", "0" * 32).encode()
     ruta_modulos = ruta_sqlite_modulos()
     padron = padron or construir_padron(ruta_modulos)
+    # Precios reales de cada artículo de EPP (los cargan Compras y RRHH), con su historial.
+    precios_epp = GestionarPrecios(PreciosSQLite(ruta_modulos), rrhh.catalogo)
     analitica = AnalizarEPP(
-        FuenteEntregasDesdePuerto(rrhh.entregas),
-        PreciosSimulados(),
+        # El centro de costos de cada persona sale del padrón de Nexus.
+        FuenteEntregasDesdePuerto(rrhh.entregas, extras=padron.por_legajo),
+        precios_epp,
         int(os.getenv("SJ_EPP_MUESTRA_MINIMA") or "5"),
     )
     # CUIL, convenio, categoría, centro de costos, ingreso y mail salen directo del padrón.
@@ -175,9 +180,10 @@ def construir_routers(rrhh, padron: GestionarPadron | None = None):
     return {
         "parametros": crear_router_parametros(correo_rrhh, entorno),
         "epp-analitica": crear_analitica(analitica, entorno, NombresDesdePuerto(rrhh)),
+        "rrhh-epp-precios": crear_precios_epp(precios_epp),
         "legajo": crear_legajo(legajo, entorno),
         "salud": crear_salud(salud, entorno, examenes),
-        "padron": crear_padron(padron),
+        "padron": crear_padron(padron, entorno),
         "turnos": crear_turnos(turnos, entorno, novedades_turnos),
         "seleccion": crear_seleccion(perfiles_seleccion, entorno, ruta_modulos),
         "capacitaciones": crear_capacitacion(

@@ -52,13 +52,15 @@ def informe_xlsx(datos: dict, nombres: NombresEPP, generado_por: str) -> bytes:
                                                         nombres.sector(m.sector), nombres.puesto(m.puesto)))
     _tabla(hoja, 3 + len(encabezado) + 1,
            ("Tipo de elemento", "Modelo", "Código", "Sector", "Puesto", "Entregas", "Unidades entregadas",
-            "Reposiciones medidas", "Duración promedio (días)", "Reclamos", "% de reclamos"),
-           (24, 30, 14, 22, 24, 10, 12, 13, 14, 10, 11),
+            "Reposiciones medidas", "Duración promedio (días)", "Reclamos", "% de reclamos", "Costo ($)",
+            "Unidades sin precio"),
+           (24, 30, 14, 22, 24, 10, 12, 13, 14, 10, 11, 14, 12),
            [(nombres.elemento(m.elemento_codigo), nombres.item(m.item_codigo), m.item_codigo,
              nombres.sector(m.sector), nombres.puesto(m.puesto), m.muestra_entregas, m.consumo,
              m.muestra_duracion,
              round(m.duracion_promedio_dias, 1) if m.duracion_promedio_dias is not None else "Sin datos suficientes",
-             m.reclamos_total, round(m.reclamos_proporcion * 100, 1)) for m in metricas])
+             m.reclamos_total, round(m.reclamos_proporcion * 100, 1), float(m.costo), m.unidades_sin_precio)
+            for m in metricas])
 
     reclamos = libro.create_sheet("Reclamos por motivo")
     _tabla(reclamos, 1, ("Tipo de elemento", "Modelo", "Sector", "Puesto", "Motivo", "Cantidad"),

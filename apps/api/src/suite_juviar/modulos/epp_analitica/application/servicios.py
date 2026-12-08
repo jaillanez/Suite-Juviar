@@ -4,14 +4,23 @@ from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal
 
+from suite_juviar.plataforma.empresas import normalizar_empresa
+
 from ..domain.modelos import (
+    AGRUPACIONES,
+    SIN_CENTRO,
     ComparacionInvalida,
+    CostoAcumulado,
     CostoPersona,
     ExportacionNoPermitida,
     MetricasItem,
     MovimientoEPP,
 )
 from ..domain.puertos import FuenteEntregas, PrecioItem
+
+
+def _empresa(valor: str | None) -> str:
+    return str(normalizar_empresa((valor or "").strip().upper()))
 
 
 class AnalizarEPP:
@@ -48,6 +57,7 @@ class AnalizarEPP:
             suficiente = len(duraciones) >= self.muestra_minima
             reclamos = Counter(f.reclamo_calidad for f in filas if f.reclamo_calidad)
             total_reclamos = sum(reclamos.values())
+            costo, sin_precio, _ = self._valorizar(filas)
             salida.append(
                 MetricasItem(
                     item_codigo=item,
@@ -64,9 +74,61 @@ class AnalizarEPP:
                     ),
                     estado_duracion="CALCULADO" if suficiente else "SIN_DATOS_SUFICIENTES",
                     elemento_codigo=filas[0].elemento_codigo,
+                    costo=costo,
+                    unidades_sin_precio=sin_precio,
                 )
             )
         return salida
+
+    def _valorizar(self, filas: list[MovimientoEPP]) -> tuple[Decimal, int, set[str]]:
+        """Suma con el precio vigente el día de cada entrega. Lo que no tiene precio no suma: se
+        devuelve aparte (unidades y artículos) para avisarlo, nunca como cero."""
+        total = Decimal(0)
+        sin_precio = 0
+        articulos: set[str] = set()
+        for fila in filas:
+            precio = self.precios.obtener(fila.item_codigo, fila.fecha)
+            if precio is None:
+                sin_precio += fila.cantidad
+                articulos.add(fila.item_codigo)
+            else:
+                total += precio * fila.cantidad
+        return total, sin_precio, articulos
+
+    def costos(self, desde: date, hasta: date, por: str = "persona",
+               empresa: str | None = None) -> list[CostoAcumulado]:
+        """Costo acumulado de las entregas del período por persona, sector o centro de costos."""
+        if por not in AGRUPACIONES:
+            raise ValueError("Agrupá por persona, sector o centro de costos.")
+        empresa = _empresa(empresa) if empresa else None
+        grupos: dict[str, list[MovimientoEPP]] = defaultdict(list)
+        for fila in self.fuente.listar(desde, hasta):
+            if empresa and _empresa(fila.empresa) != empresa:
+                continue
+            if por == "persona":
+                clave = fila.legajo
+            elif por == "sector":
+                clave = fila.sector
+            else:
+                clave = fila.centro_costos or SIN_CENTRO
+            grupos[clave].append(fila)
+        salida = []
+        for clave, filas in grupos.items():
+            costo, sin_precio, articulos = self._valorizar(filas)
+            primera = filas[0]
+            if por == "persona":
+                nombre = primera.persona or clave
+            elif por == "sector":
+                nombre = primera.sector_nombre or clave
+            else:
+                nombre = clave
+            empresas = sorted({_empresa(f.empresa) for f in filas if f.empresa})
+            salida.append(CostoAcumulado(
+                clave=clave, nombre=nombre, empresa=" y ".join(empresas),
+                entregas=len({f.entrega_id for f in filas}), unidades=sum(f.cantidad for f in filas),
+                costo=costo, unidades_sin_precio=sin_precio, articulos_sin_precio=tuple(sorted(articulos)),
+            ))
+        return sorted(salida, key=lambda c: (-c.costo, c.nombre))
 
     def costos_por_persona(self, desde: date, hasta: date) -> list[CostoPersona]:
         totales: dict[str, Decimal] = defaultdict(Decimal)
@@ -116,7 +178,7 @@ class AnalizarEPP:
             "items": resultados,
             "razones": razones,
             "precios": precios,
-            "precio_leyenda": "Faltan precios reales de Compras"
+            "precio_leyenda": "Algún modelo todavía no tiene precio cargado (sin precio)"
             if any(v is None for v in precios.values())
             else None,
             "muestra_minima": self.muestra_minima,

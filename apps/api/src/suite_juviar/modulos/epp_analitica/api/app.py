@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import csv
+import io
 from dataclasses import asdict
 from datetime import date
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from fastapi.responses import Response
@@ -11,8 +14,10 @@ from suite_juviar.plataforma.presentacion import ocultar_marcas_prueba
 
 from ..application.servicios import AnalizarEPP
 from ..domain.modelos import (
+    AGRUPACIONES,
     MARCA_SIMULADA,
     ComparacionInvalida,
+    CostoAcumulado,
     ExportacionNoPermitida,
     FuenteSimuladaEnProduccion,
 )
@@ -27,6 +32,26 @@ def tabla_de_errores() -> list[tuple[type[BaseException], int]]:
         (ExportacionNoPermitida, 409),
         (FuenteSimuladaEnProduccion, 503),
     ]
+
+
+def _pesos(valor: Decimal) -> float:
+    return float(valor.quantize(Decimal("0.01")))
+
+
+def _celda_csv(valor: object) -> object:
+    """Un texto que empieza con = + - @ se abriría como fórmula en Excel: se lo marca como texto."""
+    if not isinstance(valor, str):
+        return valor
+    limpio = valor.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    if limpio.lstrip(" \u00a0\ufeff")[:1] in ("=", "+", "-", "@"):
+        return "'" + limpio
+    return limpio
+
+
+def _fila_costo(c: CostoAcumulado) -> dict[str, object]:
+    return {"clave": c.clave, "nombre": c.nombre, "empresa": c.empresa, "entregas": c.entregas,
+            "unidades": c.unidades, "costo": _pesos(c.costo), "unidades_sin_precio": c.unidades_sin_precio,
+            "articulos_sin_precio": list(c.articulos_sin_precio), "completo": c.completo}
 
 
 def crear_router(servicio: AnalizarEPP, entorno: str = "prueba", nombres: NombresEPP | None = None) -> APIRouter:
@@ -48,21 +73,67 @@ def crear_router(servicio: AnalizarEPP, entorno: str = "prueba", nombres: Nombre
             metricas = [m for m in metricas if m.sector == sector]
         if puesto:
             metricas = [m for m in metricas if m.puesto == puesto]
+        costo = sum((m.costo for m in metricas), Decimal(0))
+        sin_precio = sum(m.unidades_sin_precio for m in metricas)
         return {
-            "metricas": [asdict(m) for m in metricas],
+            "metricas": [{**asdict(m), "costo": _pesos(m.costo)} for m in metricas],
             "fecha_corte": hasta.isoformat(),
             "desde": desde.isoformat(),
             "hasta": hasta.isoformat(),
             "datos_simulados": servicio.datos_simulados,
             "marca": None if ocultar_marcas_prueba() or not servicio.datos_simulados else MARCA_SIMULADA,
-            "costo": None,
-            "costo_leyenda": "Faltan precios reales de Compras",
+            "costo": _pesos(costo),
+            "unidades_sin_precio": sin_precio,
+            "articulos_sin_precio": sorted({m.item_codigo for m in metricas if m.unidades_sin_precio}),
+            "costo_leyenda": (f"Sin contar {sin_precio} unidades sin precio" if sin_precio
+                              else "Con el precio vigente el día de cada entrega"),
             "exportacion": {
                 "habilitada": not servicio.datos_simulados,
                 "motivo": "Hay entregas contra ítems SIM-*"
                 if servicio.datos_simulados and not ocultar_marcas_prueba() else None,
             },
         }
+
+    def _costos(desde: date, hasta: date, por: str, empresa: str | None) -> list[CostoAcumulado]:
+        if hasta < desde:
+            raise HTTPException(400, "La fecha hasta no puede ser anterior a la fecha desde.")
+        try:
+            return servicio.costos(desde, hasta, por, empresa or None)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/costos")
+    def costos(desde: date, hasta: date, por: str = "persona", empresa: str | None = None):
+        filas = _costos(desde, hasta, por, empresa)
+        sin_precio = sorted({a for c in filas for a in c.articulos_sin_precio})
+        return {
+            "desde": desde.isoformat(), "hasta": hasta.isoformat(), "por": por, "empresa": empresa or None,
+            "filas": [_fila_costo(c) for c in filas],
+            "total": _pesos(sum((c.costo for c in filas), Decimal(0))),
+            "unidades_sin_precio": sum(c.unidades_sin_precio for c in filas),
+            "articulos_sin_precio": sin_precio,
+            "datos_simulados": servicio.datos_simulados,
+            "marca": None if ocultar_marcas_prueba() or not servicio.datos_simulados else MARCA_SIMULADA,
+        }
+
+    @app.get("/costos/exportar")
+    def exportar_costos(desde: date, hasta: date, por: str = "persona", empresa: str | None = None) -> Response:
+        filas = _costos(desde, hasta, por, empresa)
+        salida = io.StringIO()
+        escritor = csv.writer(salida, delimiter=";")
+        titulo = AGRUPACIONES[por]
+        escritor.writerow([titulo, "Código" if por != "centro_costos" else "", "Empresa", "Entregas", "Unidades",
+                           "Costo ($)", "Unidades sin precio", "Artículos sin precio"])
+        for c in filas:
+            escritor.writerow([_celda_csv(v) for v in (
+                c.nombre, c.clave if por != "centro_costos" else "", c.empresa, c.entregas, c.unidades,
+                f"{c.costo:.2f}".replace(".", ","), c.unidades_sin_precio, ", ".join(c.articulos_sin_precio))])
+        if servicio.datos_simulados and not ocultar_marcas_prueba():
+            escritor.writerow([MARCA_SIMULADA])
+        return Response(
+            "\ufeff" + salida.getvalue(), media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="costos-epp-{por}-{desde}-{hasta}.csv"'},
+        )
 
     @app.get("/comparador")
     def comparador(item_a: str, item_b: str, desde: date, hasta: date):

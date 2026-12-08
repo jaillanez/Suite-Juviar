@@ -306,9 +306,14 @@ def _rutas_examenes(app: APIRouter, examenes: GestionarExamenes) -> None:
     @app.get("/examenes/personas/{legajo}", dependencies=[Depends(leer)])
     def examenes_de_persona(legajo: str, sesion: SesionActual):
         try:
-            return examenes.de_persona(legajo, sesion.actor)
+            datos = examenes.de_persona(legajo, sesion.actor)
         except LookupError as exc:
             raise HTTPException(404, str(exc)) from exc
+        if not sesion.puede("salud.examenes.registrar"):
+            # Quien sólo lee (Higiene y Seguridad) ve el examen y las fechas, no las observaciones.
+            datos["realizados"] = [{"id": r["id"], "examen": r["examen"], "fecha": r["fecha"]}
+                                   for r in datos["realizados"]]  # type: ignore[union-attr]
+        return datos
 
     @app.post("/examenes/realizados", status_code=201, dependencies=[Depends(registrar)])
     def registrar_examen(entrada: ExamenRealizadoEntrada, sesion: SesionActual):

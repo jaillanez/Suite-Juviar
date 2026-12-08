@@ -52,6 +52,14 @@ limitado al aislamiento de las pruebas automatizadas.
 - La autorización se declara por permiso en cada ruta. Los perfiles sólo agrupan
   permisos y `resolver_sesion()` es la única costura que cambiará con identidad real.
 
+- Precios por artículo del catálogo (Gestión → EPP → Precios): carga a mano o por Excel/CSV con
+  vista previa, columnas elegibles y tope de tamaño; el artículo se reconoce por código o nombre.
+  Historial con fecha desde la que rige (nunca se borra, se anula); la analítica valoriza cada
+  entrega con el precio vigente ese día y marca «sin precio» lo que no tiene. Permiso
+  `rrhh_epp.precios.gestionar` (Compras y RRHH). Se guarda en el SQLite de los módulos.
+- En producción, con el padrón del Excel de Nexus, la empresa sin Excel queda sin personal (no se
+  usa el simulado) y Gestión avisa «Falta subir el Excel de Nexus de …».
+
 ## Deuda técnica y datos pendientes
 
 | Deuda o dato | Estado | Para resolverla |
