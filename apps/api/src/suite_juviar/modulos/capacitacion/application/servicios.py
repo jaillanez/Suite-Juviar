@@ -33,7 +33,9 @@ class RegistrarAsistencia:
         presente: bool,
         metodo: MetodoFirmaElectronica | None = None,
         evidencia: bytes | None = None,
+        momento: datetime | None = None,
     ) -> Asistencia:
+        """`momento`: la hora real en que firmó en el celular (cargada sin señal y enviada después)."""
         dictado = self._repositorio.obtener_dictado(dictado_id)
         if dictado is None:
             raise ValueError("No existe el dictado")
@@ -63,7 +65,9 @@ class RegistrarAsistencia:
             )
             firma_id = firma.id
             estado = self._firma.estado
-        asistencia = Asistencia(dictado_id, participante, presente, firma_id, estado)
+        asistencia = Asistencia(dictado_id, participante, presente, firma_id, estado,
+                                registrada_en=datetime.now(UTC) if momento else None,
+                                hora_dispositivo=momento.isoformat() if momento else None)
         self._repositorio.guardar_asistencia(asistencia)
         return asistencia
 

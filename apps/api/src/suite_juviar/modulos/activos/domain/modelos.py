@@ -251,6 +251,8 @@ class LecturaHorometro:
     actor: str
     origen: str = "ficha"  # ficha | mantenimiento | celular | whatsapp
     medidor: str = "horas"  # al final: las lecturas guardadas antes son de horómetro
+    # Al final: cargada sin señal en el celular, `fecha` es la hora real de la lectura y esta la de llegada.
+    recibida_en: datetime | None = None
 
     __getstate__ = estado_guardado
     __setstate__ = leer_estado_guardado
@@ -258,7 +260,7 @@ class LecturaHorometro:
 
 @dataclass(frozen=True, slots=True)
 class RepuestoCambiado:
-    """Sólo registro de lo que se cambió (no hay stock de repuestos)."""
+    """Sólo registro de lo que se cambió, sin stock (lo que sale del pañol va por vale de consumo)."""
 
     descripcion: str
     cantidad: float = 1

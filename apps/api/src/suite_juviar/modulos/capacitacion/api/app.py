@@ -17,6 +17,7 @@ from suite_juviar.plataforma.identidad.api.dependencias import (
     exigir_identidad_configurada,
     exigir_permiso,
 )
+from suite_juviar.plataforma.sin_senal.api import EnvioCelular, EnvioPublico, dias_pendientes
 
 from ..application.asistencia_qr import AsistenciaPorQR, ErrorQR, ObtenerPersona
 from ..application.importacion_historica import ImportacionesHistoricas
@@ -104,7 +105,9 @@ class ParametrosQREntrada(BaseModel):
 
 
 class RegistroQREntrada(BaseModel):
-    pase: str = Field(min_length=1, max_length=80)
+    # Sin señal no hay pase: va la clave del minuto que traía el QR y la hora en que se cargó.
+    pase: str = Field(default="", max_length=80)
+    clave: str = Field(default="", max_length=40)
     legajo: str = Field(min_length=1, max_length=20)
     dni: str = Field(min_length=1, max_length=20)
     hora_dispositivo: str | None = Field(default=None, max_length=40)
@@ -260,20 +263,26 @@ def crear_router(
         ]
 
     @app.post("/dictados/{dictado_id}/asistencias", status_code=201)
-    async def tomar_asistencia(dictado_id: str, entrada: AsistenciaEntrada):
+    async def tomar_asistencia(dictado_id: str, entrada: AsistenciaEntrada, envio: EnvioCelular):
         if repo.obtener_dictado(dictado_id) is None:
             raise HTTPException(404, "Dictado inexistente")
         metodo = MetodoFirmaElectronica(entrada.metodo_firma) if entrada.metodo_firma else None
-        try:
-            return await registrar.ejecutar(
-                dictado_id,
-                Participante(entrada.legajo, entrada.nombre_completo, entrada.supervisor),
-                entrada.presente,
-                metodo,
-                entrada.evidencia_firma.encode() if entrada.evidencia_firma else None,
-            )
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+
+        async def hacer():
+            try:
+                return await registrar.ejecutar(
+                    dictado_id,
+                    Participante(entrada.legajo, entrada.nombre_completo, entrada.supervisor),
+                    entrada.presente,
+                    metodo,
+                    entrada.evidencia_firma.encode() if entrada.evidencia_firma else None,
+                    momento=envio.momento,
+                )
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+
+        # Firmada en el celular sin señal: un reintento no la registra dos veces y queda la hora real.
+        return await envio.registrar_async(hacer)
 
     @app.post("/dictados/{dictado_id}/asistencias/{legajo}/anular")
     def anular_registro(
@@ -443,13 +452,16 @@ def crear_router_asistencia_qr(
             raise HTTPException(estados.get(exc.motivo, 400), str(exc)) from exc
 
     @app.post("/{codigo}")
-    def registrar(codigo: str, entrada: RegistroQREntrada, request: Request):
-        try:
-            servicio.registrar(codigo, entrada.pase, entrada.legajo, entrada.dni, entrada.hora_dispositivo,
-                               origen_de(request))
-        except ErrorQR as exc:
-            raise HTTPException(estados.get(exc.motivo, 400), str(exc)) from exc
-        return {"registrado": True, "mensaje": "Registrado ✓"}
+    def registrar(codigo: str, entrada: RegistroQREntrada, request: Request, envio: EnvioPublico):
+        def hacer():
+            try:
+                servicio.registrar(codigo, entrada.pase, entrada.legajo, entrada.dni, entrada.hora_dispositivo,
+                                   origen_de(request), clave=entrada.clave, dias_sin_senal=dias_pendientes())
+            except ErrorQR as exc:
+                raise HTTPException(estados.get(exc.motivo, 400), str(exc)) from exc
+            return {"registrado": True, "mensaje": "Registrado ✓"}
+
+        return envio.registrar(hacer)
 
     return app
 

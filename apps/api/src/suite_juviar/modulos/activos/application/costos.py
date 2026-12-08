@@ -22,8 +22,11 @@ def _ahora() -> datetime:
 
 class CostosDeEquipos:
     def __init__(self, repo: RepositorioCostos, preventivo: GestionarPreventivo,
-                 reloj: Callable[[], datetime] = _ahora) -> None:
+                 reloj: Callable[[], datetime] = _ahora,
+                 consumos_panol: Callable[[], list[dict[str, Any]]] = list) -> None:
         self.repo = repo
+        # Vales del pañol entregados (lo devuelto ya descontado): suman a los repuestos del equipo.
+        self._consumos_panol = consumos_panol
         self.preventivo = preventivo
         self.activos = preventivo.activos
         self._reloj = reloj
@@ -47,22 +50,31 @@ class CostosDeEquipos:
         return asdict(self.parametros())
 
     # --- Cálculo ---------------------------------------------------------
+    def _panol(self) -> dict[str, list[dict[str, Any]]]:
+        por_equipo: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for linea in self._consumos_panol():
+            por_equipo[linea["codigo"]].append(linea)
+        return por_equipo
+
     def _calcular(self, activo: Activo, reparaciones: Iterable[Reparacion], hechos: Iterable[MantenimientoHecho],
-                  parametros: ParametrosCostos, detalle: bool) -> dict[str, Any]:
-        reparaciones, hechos = list(reparaciones), list(hechos)
+                  parametros: ParametrosCostos, detalle: bool, panol: Iterable[dict[str, Any]] = ()
+                  ) -> dict[str, Any]:
+        reparaciones, hechos, panol = list(reparaciones), list(hechos), list(panol)
         taller = sum(r.costo or 0 for r in reparaciones)
         repuestos_taller = sum(x.costo or 0 for r in reparaciones for x in r.repuestos)
         repuestos_propios = sum(h.costo_repuestos for h in hechos)
+        repuestos_panol = round(sum(x["total"] for x in panol), 2)
         minutos = sum(h.minutos or 0 for h in hechos)
         costo_hora = parametros.costo_hora
         mano_de_obra = round(minutos / 60 * costo_hora, 2) if costo_hora else None
-        total = round(taller + repuestos_taller + repuestos_propios + (mano_de_obra or 0), 2)
+        total = round(taller + repuestos_taller + repuestos_propios + repuestos_panol + (mano_de_obra or 0), 2)
         porcentaje = porcentaje_del_valor(total, activo.valor)
         evaluar = conviene_evaluar(porcentaje, parametros)
         fila: dict[str, Any] = {
             "codigo": activo.codigo, "descripcion": activo.descripcion, "estado": activo.estado.value,
             "valor": activo.valor, "taller": taller, "reparaciones": len(reparaciones),
             "repuestos_taller": repuestos_taller, "repuestos_propios": repuestos_propios,
+            "repuestos_panol": repuestos_panol, "vales_panol": len(panol),
             "mantenimientos": len(hechos), "minutos": minutos,
             "sin_tiempo": sum(1 for h in hechos if h.minutos is None),
             "costo_hora": costo_hora, "mano_de_obra": mano_de_obra, "total": total,
@@ -70,13 +82,14 @@ class CostosDeEquipos:
             "aviso_activo": parametros.aviso_reemplazo, "porcentaje_aviso": parametros.porcentaje_reemplazo,
         }
         if detalle:
-            fila["movimientos"], fila["por_anio"] = self._detalle(reparaciones, hechos, costo_hora)
+            fila["movimientos"], fila["por_anio"] = self._detalle(reparaciones, hechos, costo_hora, panol)
         return fila
 
     @staticmethod
     def _detalle(reparaciones: list[Reparacion], hechos: list[MantenimientoHecho],
-                 costo_hora: float | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """Cada gasto con su fecha (talleres y mantenimientos) y el total de cada año."""
+                 costo_hora: float | None, panol: Iterable[dict[str, Any]] = ()
+                 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Cada gasto con su fecha (talleres, mantenimientos y vales del pañol) y el total de cada año."""
         lineas: list[dict[str, Any]] = []
         for r in reparaciones:
             repuestos = sum(x.costo or 0 for x in r.repuestos)
@@ -93,6 +106,13 @@ class CostosDeEquipos:
                 "detalle": h.hecho_por, "minutos": h.minutos, "taller": None, "repuestos": h.costo_repuestos,
                 "mano_de_obra": mano, "total": h.costo_repuestos + (mano or 0), "en_taller": False,
             })
+        for x in panol:
+            lineas.append({
+                "fecha": x["fecha"], "origen": "panol", "ott": "",
+                "que": f"Pañol: {x['vale']}" + (f" ({x['ot']})" if x["ot"] else ""), "detalle": x["detalle"],
+                "minutos": None, "taller": None, "repuestos": x["total"], "mano_de_obra": None, "total": x["total"],
+                "en_taller": False,
+            })
         lineas.sort(key=lambda x: x["fecha"], reverse=True)
         anios: dict[int, dict[str, Any]] = defaultdict(lambda: {"total": 0.0, "minutos": 0})
         for x in lineas:
@@ -106,7 +126,8 @@ class CostosDeEquipos:
         activo = self.activos.obtener(codigo)
         reparaciones = [r for r in self.activos.repo.reparaciones.values() if r.codigo == activo.codigo]
         hechos = [h for h in self.preventivo.repo.hechos.values() if h.codigo == activo.codigo]
-        return self._calcular(activo, reparaciones, hechos, self.parametros(), detalle=True)
+        return self._calcular(activo, reparaciones, hechos, self.parametros(), detalle=True,
+                              panol=self._panol().get(activo.codigo, []))
 
     def para_reemplazo(self) -> dict[str, Any]:
         """Los equipos en uso cuyo gasto ya pasó el porcentaje de su valor, y los que gastan sin valor cargado."""
@@ -118,10 +139,12 @@ class CostosDeEquipos:
         for h in self.preventivo.repo.hechos.values():
             hechos[h.codigo].append(h)
         evaluar, sin_valor = [], []
+        panol = self._panol()
         for activo in self.activos.repo.activos.values():
             if activo.estado is EstadoActivo.DE_BAJA:
                 continue
-            fila = self._calcular(activo, reparaciones[activo.codigo], hechos[activo.codigo], parametros, False)
+            fila = self._calcular(activo, reparaciones[activo.codigo], hechos[activo.codigo], parametros, False,
+                                  panol.get(activo.codigo, []))
             if fila["evaluar_reemplazo"]:
                 evaluar.append(fila)
             elif fila["valor"] is None and fila["total"] > 0:
@@ -149,11 +172,13 @@ class CostosDeEquipos:
             hechos[h.codigo].append(h)
         equipos: list[dict[str, Any]] = []
         totales: dict[str, dict[str, Any]] = {}
+        panol = self._panol()
         for activo in self.activos.repo.activos.values():
             centro_id = activo.centro_costo_id if activo.centro_costo_id in centros else ""
             if centro_costo and centro_id != ("" if centro_costo == SIN_CENTRO else centro_costo):
                 continue
-            lineas, _ = self._detalle(reparaciones[activo.codigo], hechos[activo.codigo], parametros.costo_hora)
+            lineas, _ = self._detalle(reparaciones[activo.codigo], hechos[activo.codigo], parametros.costo_hora,
+                                      panol.get(activo.codigo, []))
             lineas = [x for x in lineas if desde <= x["fecha"] <= hasta]
             if not lineas:
                 continue

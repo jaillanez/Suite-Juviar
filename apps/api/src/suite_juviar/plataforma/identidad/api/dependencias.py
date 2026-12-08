@@ -60,17 +60,25 @@ PERMISOS_POR_PERFIL: dict[str, frozenset[str]] = {
     }),
     # Compras también tipea la Orden de Compra (cargada en Oracle) de cada OTT de Mantenimiento.
     "COMPRAS": frozenset({"suite.acceder", "epp.catalogo.leer", "epp.stock.leer", "epp.stock.editar", "epp.aviso.gestionar", "epp.analitica.leer",
-                         "rrhh_epp.precios.gestionar", "mosto.leer", "mosto.compras.gestionar", "controles_fiscales.operar", "activos.ott.oc"}),
+                         "rrhh_epp.precios.gestionar", "mosto.leer", "mosto.compras.gestionar",
+                         "controles_fiscales.operar", "activos.ott.oc",
+                         # Ve el stock del pañol de Mantenimiento y la lista para reponer.
+                         "activos.panol.ver"}),
     # El supervisor pide y aprueba cambios de turno; pasar el tope del mes es excepción de RRHH.
     "SUPERVISOR": frozenset({"suite.acceder", "capacitacion.leer", "turnos.cronograma.leer", "turnos.cronograma.editar",
                              "turnos.cambios.pedir", "turnos.cambios.aprobar"}),
-    "MANTENIMIENTO": frozenset({"suite.acceder", "activos.gestionar", "activos.ott.oc"}),
+    # Mantenimiento pide vales al pañol (en Gestión o desde el celular) y ve el stock.
+    "MANTENIMIENTO": frozenset({"suite.acceder", "activos.gestionar", "activos.ott.oc", "activos.panol.pedir",
+                                "activos.panol.ver"}),
     # Sólo el Encargado autoriza (firma) los remitos de salida de equipos y herramientas.
     # También arma el plan de mantenimiento preventivo (tareas por tipo y ajustes por equipo)
     # y, como jefe de Mantenimiento, aprueba, rechaza y cierra las órdenes de trabajo internas (OT).
     "ENCARGADO_MANTENIMIENTO": frozenset({"suite.acceder", "activos.gestionar", "activos.remitos.firmar",
                                           "activos.preventivo.planificar", "activos.ott.oc",
-                                          "activos.ot.aprobar"}),
+                                          "activos.ot.aprobar", "activos.panol.pedir", "activos.panol.gestionar",
+                                          "activos.panol.ver"}),
+    # Pañolero: ingresos, ajustes, entregas de vales y catálogo del pañol de Mantenimiento.
+    "PANOL": frozenset({"suite.acceder", "activos.panol.gestionar", "activos.panol.ver"}),
     # Mosto: Laboratorio analiza y decide por Calidad; el Jefe de Producción puede aprobar lo
     # que rechazó Calidad y registra descargas; Comercial decide con escasez y cierra contratos.
     "LABORATORIO": frozenset({"suite.acceder", "mosto.leer", "mosto.laboratorio"}),

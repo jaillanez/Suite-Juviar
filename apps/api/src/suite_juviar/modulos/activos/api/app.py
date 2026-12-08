@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Response
 from PIL import Image as PILImage
 from pydantic import BaseModel, Field
 
+from suite_juviar.plataforma.exportar_csv import armar_csv
 from suite_juviar.plataforma.identidad.api.dependencias import (
     SesionActual,
     enviar_correo_interno,
@@ -22,9 +23,11 @@ from suite_juviar.plataforma.identidad.api.dependencias import (
     exigir_permiso,
     usuarios_de_la_suite,
 )
+from suite_juviar.plataforma.sin_senal.api import EnvioCelular
 
 from ..application.costos import CostosDeEquipos
 from ..application.ordenes import OrdenesDeTrabajo
+from ..application.panol import GestionarPanol
 from ..application.preventivo import EnviarCorreo, GestionarPreventivo, ListarUsuarios
 from ..application.remitos import GestionarRemitos
 from ..application.servicios import GestionarActivos
@@ -39,6 +42,7 @@ from ..infrastructure.sqlite import (
     ActivosSQLite,
     CostosSQLite,
     OrdenesSQLite,
+    PanolSQLite,
     PreventivoSQLite,
     RemitosSQLite,
     TrabajosSQLite,
@@ -249,12 +253,90 @@ class RechazoOrdenEntrada(BaseModel):
     motivo: str = Field(min_length=1, max_length=300)
 
 
+# --- Pañol -------------------------------------------------------------------------------
+Cantidad = Annotated[float, Field(gt=0, lt=1e7, allow_inf_nan=False)]
+Bodega = Literal["chimbas", "media-agua", "lavalle"]
+
+
+class RenglonPanol(BaseModel):
+    insumo_id: str = Field(min_length=1, max_length=60)
+    cantidad: Cantidad
+
+
+class InsumoEntrada(BaseModel):
+    codigo: str = Field(min_length=1, max_length=30)
+    nombre: str = Field(min_length=1, max_length=120)
+    unidad: str = Field(min_length=1, max_length=20)
+    stock_minimo: float = Field(default=0, ge=0, lt=1e7, allow_inf_nan=False)
+    ubicacion: str = Field(default="", max_length=80)
+    activo: bool = True
+
+
+class RenglonIngreso(RenglonPanol):
+    precio_unitario: Costo | None = None
+
+
+class IngresoPanolEntrada(BaseModel):
+    bodega: Bodega
+    items: list[RenglonIngreso] = Field(min_length=1, max_length=50)
+    remito: str = Field(default="", max_length=40)
+    orden_compra: str = Field(default="", max_length=40)
+
+
+class AjustePanolEntrada(BaseModel):
+    bodega: Bodega
+    insumo_id: str = Field(min_length=1, max_length=60)
+    contado: float = Field(ge=-1e7, lt=1e7, allow_inf_nan=False)
+    motivo: str = Field(min_length=1, max_length=300)
+
+
+class DevolucionEntrada(BaseModel):
+    insumo_id: str = Field(min_length=1, max_length=60)
+    cantidad: Cantidad
+    motivo: str = Field(default="", max_length=300)
+
+
+class ValeEntrada(BaseModel):
+    codigo: str = Field(default="", max_length=20)  # equipo (o vacío si va para una OT)
+    orden_id: str = Field(default="", max_length=60)  # id o «OT-0001»
+    bodega: Bodega | Literal[""] = ""  # vacío: la del equipo
+    items: list[RenglonPanol] = Field(min_length=1, max_length=30)
+    nota: str = Field(default="", max_length=300)
+    origen: Literal["gestion", "celular"] = "gestion"
+
+
+class RenglonEntrega(BaseModel):
+    insumo_id: str = Field(min_length=1, max_length=60)
+    cantidad: float = Field(ge=0, lt=1e7, allow_inf_nan=False)
+
+
+class EntregarValeEntrada(BaseModel):
+    items: list[RenglonEntrega] = Field(default=[], max_length=30)
+
+
+class AnularValeEntrada(BaseModel):
+    motivo: str = Field(min_length=1, max_length=300)
+
+
+class KitEntrada(BaseModel):
+    items: list[RenglonPanol] = Field(default=[], max_length=30)
+
+
+class ParametrosPanolEntrada(BaseModel):
+    permitir_negativo: bool = False
+    canal_reposicion: Literal["mail", "ninguno"] = "mail"
+    destinatarios: list[str] = Field(default=[], max_length=50)
+    kit_modo: Literal["pedido", "aviso"] = "pedido"
+
+
 class CierreOrdenEntrada(BaseModel):
     fecha: date | None = None  # sin fecha: hoy
     hecho_por: str = Field(min_length=1, max_length=120)
     trabajo_realizado: str = Field(min_length=1, max_length=1000)
     minutos: int | None = Field(default=None, ge=1, le=10_000)
-    repuestos: list[RepuestoEntrada] = Field(default=[], max_length=30)
+    repuestos: list[RepuestoEntrada] = Field(default=[], max_length=30)  # cargados a mano, sin pañol
+    panol: list[RenglonPanol] = Field(default=[], max_length=30)  # salen del pañol y descuentan stock
+    bodega_panol: Bodega | Literal[""] = ""  # vacío: la del equipo
 
 
 class ParametrosOrdenesEntrada(BaseModel):
@@ -335,12 +417,21 @@ def crear_router(
     preventivo = GestionarPreventivo(
         PreventivoSQLite(ruta_base), servicio, listar_usuarios or _usuarios_de_la_suite, enviar_correo,
         dias_maximos_taller=lambda: remitos.parametros().dias_maximos_fuera)
-    costos = CostosDeEquipos(CostosSQLite(ruta_base), preventivo)
-    servicio.porcentaje_oc = lambda: costos.parametros().porcentaje_diferencia_oc
     # Órdenes de trabajo internas: el aviso al jefe sale por mail o por el WhatsApp del bot (infra/054).
     ordenes = OrdenesDeTrabajo(OrdenesSQLite(ruta_base), preventivo, enviar_correo=enviar_correo,
                                avisar_whatsapp=getattr(puerta_trabajos, "encolar_aviso_ot", None),
                                celulares=puerta_trabajos.personal_mantenimiento)
+
+    def buscar_orden(orden_id: str) -> tuple[str, str, str, bool]:
+        orden = ordenes.obtener(orden_id)
+        return orden.id, orden.ot, orden.codigo, orden.abierta
+
+    # Pañol: stock por bodega, vales, mínimos con aviso a Compras y kits del preventivo.
+    panol = GestionarPanol(PanolSQLite(ruta_base), preventivo, enviar_correo=enviar_correo,
+                           buscar_orden=buscar_orden)
+    ordenes.panol = panol
+    costos = CostosDeEquipos(CostosSQLite(ruta_base), preventivo, consumos_panol=panol.consumos_por_equipo)
+    servicio.porcentaje_oc = lambda: costos.parametros().porcentaje_diferencia_oc
     # Trabajo hecho por WhatsApp (infra/047): la misma base de la fila que los remitos.
     trabajos = TrabajosPorWhatsapp(
         preventivo, TrabajosSQLite(ruta_base), puerta_trabajos,
@@ -355,7 +446,7 @@ def crear_router(
         # El empleado espera la respuesta con el celular en la mano: se revisa más seguido.
         _iniciar_trabajos(trabajos, min(sincronizar_cada, SEGUNDOS_TRABAJOS))
     if avisar_cada:
-        _iniciar_avisos(preventivo, avisar_cada, trabajos)
+        _iniciar_avisos(preventivo, avisar_cada, trabajos, panol)
     app = APIRouter()
     operar = [Depends(exigir_permiso("activos.gestionar"))]
     firmar = [Depends(exigir_permiso("activos.remitos.firmar"))]
@@ -367,6 +458,13 @@ def crear_router(
     # El jefe de Mantenimiento (por perfil) aprueba, rechaza y cierra las órdenes de trabajo internas.
     aprobar_ot = [Depends(exigir_permiso("activos.ot.aprobar"))]
     ver_centros = [Depends(exigir_alguno("activos.gestionar", "parametros.gestionar"))]
+    # Pañol (por perfil): el pañolero y el Encargado gestionan; Mantenimiento y el Encargado piden vales;
+    # Compras ve el stock y lo que hay que reponer.
+    panol_gestionar = [Depends(exigir_permiso("activos.panol.gestionar"))]
+    panol_pedir = [Depends(exigir_permiso("activos.panol.pedir"))]
+    panol_ver = [Depends(exigir_alguno("activos.panol.ver", "activos.panol.gestionar", "activos.panol.pedir"))]
+    panol_vales = [Depends(exigir_alguno("activos.panol.gestionar", "activos.panol.pedir"))]
+    panol_kit = [Depends(exigir_alguno("activos.preventivo.planificar", "activos.panol.gestionar"))]
 
     def mes_actual(desde: date | None, hasta: date | None) -> tuple[date, date]:
         """Las fechas nunca quedan vacías: del 1.º del mes a hoy."""
@@ -548,9 +646,10 @@ def crear_router(
         return hacer(lambda: ordenes.listar(estado, desde, hasta, codigo))
 
     @app.post("/ordenes-trabajo", status_code=201, dependencies=operar)
-    def pedir_orden(entrada: OrdenTrabajoEntrada, sesion: SesionActual):
-        return hacer(lambda: ordenes.vista(ordenes.pedir(entrada.codigo, entrada.pedido, sesion.actor,
-                                                         entrada.origen)))
+    def pedir_orden(entrada: OrdenTrabajoEntrada, sesion: SesionActual, envio: EnvioCelular):
+        # Desde el celular sin señal: un reintento no pide dos OT y queda la hora real del pedido.
+        return envio.registrar(lambda: hacer(lambda: ordenes.vista(ordenes.pedir(
+            entrada.codigo, entrada.pedido, sesion.actor, entrada.origen, momento=envio.momento))))
 
     @app.get("/ordenes-trabajo/{orden_id}", dependencies=operar)
     def ver_orden(orden_id: str):
@@ -573,7 +672,125 @@ def crear_router(
         return hacer(lambda: ordenes.vista(ordenes.cerrar(
             orden_id, sesion.actor, fecha=entrada.fecha or preventivo.hoy(), hecho_por=entrada.hecho_por,
             trabajo_realizado=entrada.trabajo_realizado, minutos=entrada.minutos,
-            repuestos=[r.dominio() for r in entrada.repuestos])))
+            repuestos=[r.dominio() for r in entrada.repuestos],
+            panol=[(r.insumo_id, r.cantidad) for r in entrada.panol], bodega_panol=entrada.bodega_panol)))
+
+    # --- Pañol -----------------------------------------------------------------------
+    def vista_insumo(i) -> dict:
+        return {**asdict(i), "texto": i.texto}
+
+    def hacer_panol(funcion):
+        try:
+            return hacer(funcion)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+
+    @app.get("/panol/insumos", dependencies=panol_ver)
+    def insumos_panol(incluir_bajas: bool = True):
+        return [vista_insumo(i) for i in panol.insumos(incluir_bajas)]
+
+    @app.post("/panol/insumos", status_code=201, dependencies=panol_gestionar)
+    def crear_insumo(entrada: InsumoEntrada, sesion: SesionActual):
+        return hacer(lambda: vista_insumo(panol.guardar_insumo(sesion.actor, **entrada.model_dump())))
+
+    @app.put("/panol/insumos/{insumo_id}", dependencies=panol_gestionar)
+    def editar_insumo(insumo_id: str, entrada: InsumoEntrada, sesion: SesionActual):
+        return hacer(lambda: vista_insumo(panol.guardar_insumo(sesion.actor, insumo_id=insumo_id,
+                                                               **entrada.model_dump())))
+
+    @app.delete("/panol/insumos/{insumo_id}", dependencies=panol_gestionar)
+    def baja_insumo(insumo_id: str, sesion: SesionActual):
+        """Baja lógica: el insumo y sus movimientos quedan."""
+        return hacer(lambda: vista_insumo(panol.baja_insumo(insumo_id, sesion.actor)))
+
+    @app.get("/panol/stock", dependencies=panol_ver)
+    def stock_panol():
+        return panol.vista_stock()
+
+    @app.get("/panol/para-reponer", dependencies=panol_ver)
+    def para_reponer_panol():
+        return panol.para_reponer()
+
+    @app.post("/panol/ingresos", status_code=201, dependencies=panol_gestionar)
+    def ingreso_panol(entrada: IngresoPanolEntrada, sesion: SesionActual):
+        return hacer(lambda: [asdict(m) for m in panol.ingresar(
+            entrada.bodega, [(r.insumo_id, r.cantidad, r.precio_unitario) for r in entrada.items], sesion.actor,
+            remito=entrada.remito, orden_compra=entrada.orden_compra)])
+
+    @app.post("/panol/ajustes", status_code=201, dependencies=panol_gestionar)
+    def ajuste_panol(entrada: AjustePanolEntrada, sesion: SesionActual):
+        return hacer(lambda: asdict(panol.ajustar(entrada.bodega, entrada.insumo_id, entrada.contado,
+                                                  entrada.motivo, sesion.actor)))
+
+    @app.get("/panol/movimientos", dependencies=panol_gestionar)
+    def movimientos_panol(desde: date | None = None, hasta: date | None = None, bodega: str | None = None,
+                          insumo_id: str | None = None, tipo: str | None = None):
+        desde, hasta = mes_actual(desde, hasta)
+        return hacer(lambda: panol.movimientos(desde, hasta, bodega, insumo_id, tipo))
+
+    @app.get("/panol/movimientos.csv", dependencies=panol_gestionar)
+    def movimientos_panol_csv(desde: date | None = None, hasta: date | None = None, bodega: str | None = None,
+                              insumo_id: str | None = None, tipo: str | None = None):
+        desde, hasta = mes_actual(desde, hasta)
+        filas = hacer(lambda: panol.movimientos(desde, hasta, bodega, insumo_id, tipo))
+        contenido = armar_csv([t for _, t in panol.COLUMNAS_CSV], panol.filas_csv(filas))
+        return Response(contenido, media_type="text/csv; charset=utf-8", headers={
+            "Content-Disposition": f'attachment; filename="panol_movimientos_{desde:%Y%m%d}_{hasta:%Y%m%d}.csv"',
+            "Cache-Control": "private, no-store"})
+
+    @app.get("/panol/vales", dependencies=panol_vales)
+    def vales_panol(estado: str | None = None, desde: date | None = None, hasta: date | None = None,
+                    orden_id: str | None = None, codigo: str | None = None):
+        if estado != "pendiente":
+            desde, hasta = mes_actual(desde, hasta)
+        return panol.vales(estado, desde, hasta, orden_id, codigo)
+
+    @app.post("/panol/vales", status_code=201, dependencies=panol_pedir)
+    def pedir_vale(entrada: ValeEntrada, sesion: SesionActual):
+        return hacer(lambda: panol.vista_vale(panol.pedir_vale(
+            sesion.actor, [(r.insumo_id, r.cantidad) for r in entrada.items], codigo=entrada.codigo,
+            orden_id=entrada.orden_id, bodega=entrada.bodega, nota=entrada.nota, origen=entrada.origen)))
+
+    @app.get("/panol/vales/{vale_id}", dependencies=panol_vales)
+    def ver_vale(vale_id: str):
+        return hacer(lambda: panol.vista_vale(panol.obtener_vale(vale_id)))
+
+    @app.post("/panol/vales/{vale_id}/entregar", dependencies=panol_gestionar)
+    def entregar_vale(vale_id: str, entrada: EntregarValeEntrada, sesion: SesionActual):
+        entregas = {r.insumo_id: r.cantidad for r in entrada.items}
+        return hacer(lambda: panol.vista_vale(panol.entregar(vale_id, sesion.actor, entregas)))
+
+    @app.post("/panol/vales/{vale_id}/anular", dependencies=panol_vales)
+    def anular_vale(vale_id: str, entrada: AnularValeEntrada, sesion: SesionActual):
+        return hacer_panol(lambda: panol.vista_vale(panol.anular(
+            vale_id, entrada.motivo, sesion.actor, gestiona=sesion.puede("activos.panol.gestionar"))))
+
+    @app.post("/panol/vales/{vale_id}/devolver", status_code=201, dependencies=panol_gestionar)
+    def devolver_vale(vale_id: str, entrada: DevolucionEntrada, sesion: SesionActual):
+        return hacer(lambda: asdict(panol.devolver(vale_id, entrada.insumo_id, entrada.cantidad, sesion.actor,
+                                                   entrada.motivo)))
+
+    @app.get("/panol/kits", dependencies=panol_kit)
+    def kits_panol():
+        return panol.kits()
+
+    @app.put("/panol/kits/{tarea_id}", dependencies=planificar)
+    def guardar_kit(tarea_id: str, entrada: KitEntrada, sesion: SesionActual):
+        return hacer(lambda: panol.vista_kit(panol.guardar_kit(
+            tarea_id, [(r.insumo_id, r.cantidad) for r in entrada.items], sesion.actor)))
+
+    @app.get("/panol/avisos", dependencies=panol_gestionar)
+    def avisos_panol():
+        return panol.avisos()
+
+    @app.get("/parametros-panol", dependencies=administrar)
+    def ver_parametros_panol():
+        return panol.vista_parametros()
+
+    @app.put("/parametros-panol", dependencies=administrar)
+    def guardar_parametros_panol(entrada: ParametrosPanolEntrada, sesion: SesionActual):
+        hacer(lambda: panol.guardar_parametros(sesion.actor, **entrada.model_dump()))
+        return panol.vista_parametros()
 
     @app.get("/parametros-ordenes", dependencies=administrar)
     def ver_parametros_ordenes():
@@ -722,8 +939,9 @@ def crear_router(
             codigo, sesion.actor, **entrada.model_dump(include=entrada.model_fields_set | {"descripcion"}))))
 
     @app.post("/equipos/{codigo}/horometro", dependencies=operar)
-    def cargar_horas(codigo: str, entrada: HorasEntrada, sesion: SesionActual):
-        return hacer(lambda: servicio.vista(servicio.cargar_horas(codigo, entrada.horas, sesion.actor, entrada.origen)))
+    def cargar_horas(codigo: str, entrada: HorasEntrada, sesion: SesionActual, envio: EnvioCelular):
+        return envio.registrar(lambda: hacer(lambda: servicio.vista(servicio.cargar_horas(
+            codigo, entrada.horas, sesion.actor, entrada.origen, envio.momento))))
 
     @app.post("/equipos/{codigo}/traslado", dependencies=operar)
     def trasladar(codigo: str, entrada: TrasladoEntrada, sesion: SesionActual):
@@ -818,15 +1036,16 @@ def crear_router(
         return preventivo.personal_mantenimiento()
 
     @app.post("/preventivo/hechos", status_code=201, dependencies=operar)
-    def registrar_hecho(entrada: HechoEntrada, sesion: SesionActual):
-        return hacer(lambda: asdict(preventivo.registrar(
+    def registrar_hecho(entrada: HechoEntrada, sesion: SesionActual, envio: EnvioCelular):
+        return envio.registrar(lambda: hacer(lambda: asdict(preventivo.registrar(
             entrada.codigo, entrada.tarea_id, entrada.fecha or preventivo.hoy(), entrada.hecho_por, sesion.actor,
             otro=entrada.otro, minutos=entrada.minutos, observaciones=entrada.observaciones,
             pasos_hechos=entrada.pasos_hechos, horas=entrada.horas,
             repuestos=[r.dominio() for r in entrada.repuestos],
             pasos_resultado=[PasoResultado(p.paso.strip(), p.resultado, p.nota.strip())
                              for p in entrada.pasos_resultado],
-            fotos=[(f.contenido(), f.paso) for f in entrada.fotos], origen_fotos=entrada.origen)))
+            fotos=[(f.contenido(), f.paso) for f in entrada.fotos], origen_fotos=entrada.origen,
+            cargado_en=envio.momento))))
 
     @app.get("/preventivo/hechos/{hecho_id}/fotos/{foto_id}", dependencies=operar)
     def foto_hecho(hecho_id: str, foto_id: str):
@@ -841,6 +1060,11 @@ def crear_router(
     @app.delete("/preventivo/hechos/{hecho_id}", status_code=204, dependencies=planificar)
     def eliminar_hecho(hecho_id: str):
         hacer(lambda: preventivo.eliminar_hecho(hecho_id))
+
+    @app.get("/celular/sin-senal", dependencies=operar)
+    def equipos_sin_senal():
+        """Lo que el celular se guarda para leer el QR de un equipo en la finca, sin señal."""
+        return hacer(preventivo.para_celular)
 
     @app.get("/equipos/{codigo}/preventivo", dependencies=operar)
     def plan_equipo(codigo: str):
@@ -900,6 +1124,7 @@ def crear_router(
     def enviar_resumen_ahora(entrada: EnviarResumenEntrada, sesion: SesionActual):
         return hacer(lambda: asdict(preventivo.enviar_ahora(entrada.tipo, sesion.actor)))
 
+    app.panol = panol  # type: ignore[attr-defined]  # lo que corre el proceso de fondo (y las pruebas)
     return app
 
 
@@ -909,12 +1134,19 @@ def _usuarios_de_la_suite() -> list[dict]:
 
 
 def _iniciar_avisos(preventivo: GestionarPreventivo, cada_segundos: int,
-                    trabajos: TrabajosPorWhatsapp | None = None) -> threading.Thread:
+                    trabajos: TrabajosPorWhatsapp | None = None, panol: GestionarPanol | None = None
+                    ) -> threading.Thread:
     """Revisa cada tanto si toca mandar el resumen mensual, el aviso semanal o el de los lunes por
-    WhatsApp (no los repite)."""
+    WhatsApp (no los repite). También arma los kits del preventivo y reintenta los avisos del pañol."""
     def ciclo() -> None:
         while True:
             threading.Event().wait(cada_segundos)
+            if panol is not None:
+                try:
+                    panol.revisar_kits()
+                    panol.enviar_avisos()
+                except Exception:  # noqa: BLE001 - el ciclo no se corta por un error puntual
+                    _registro.exception("No se pudieron revisar los kits y avisos del pañol.")
             try:
                 preventivo.revisar_envios()
             except Exception:  # noqa: BLE001 - el ciclo no se corta por un error puntual

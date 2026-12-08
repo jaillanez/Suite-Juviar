@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
+from suite_juviar.plataforma.exportar_csv import celda_csv
 from suite_juviar.plataforma.identidad.api.dependencias import exigir_permiso
 from suite_juviar.plataforma.identidad.domain.sesion import Sesion
 
@@ -171,14 +172,7 @@ def foto_patente(viaje_id: int, _: Autorizado):
                     headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
-def _celda_csv(valor: Any) -> Any:
-    """Un texto que empieza con = + - @ se abriría como fórmula en Excel: se lo marca como texto."""
-    if not isinstance(valor, str):
-        return valor
-    limpio = valor.replace("\r", " ").replace("\n", " ").replace("\t", " ")
-    if limpio.lstrip(" \u00a0\ufeff")[:1] in ("=", "+", "-", "@"):
-        return "'" + limpio
-    return limpio
+_celda_csv = celda_csv  # compartido en plataforma: también lo usa el pañol
 
 
 COLUMNAS_REPORTE = (

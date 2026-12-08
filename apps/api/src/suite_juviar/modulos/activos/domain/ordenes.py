@@ -2,7 +2,7 @@
 
 Circuito: pedida → aprobada → en curso → cerrada; una pedida (o aprobada) se puede rechazar con motivo.
 Al cerrarla se cargan las horas y los repuestos, igual que un trabajo hecho en planta: eso queda en el
-historial de gastos del equipo. El pañol con stock no entra acá.
+historial de gastos del equipo. Lo que sale del pañol va por vale (ver panol.py).
 """
 
 from __future__ import annotations
@@ -66,6 +66,8 @@ class OrdenTrabajo:
     trabajo_realizado: str = ""
     hecho_id: str = ""  # el trabajo hecho en planta que suma a los gastos del equipo
     aviso: str = ""  # cómo salió el aviso al jefe
+    # Al final: pedida sin señal desde el celular, `pedida_en` es la hora real del pedido y esta la de llegada.
+    recibida_en: datetime | None = None
 
     __getstate__ = estado_guardado
     __setstate__ = leer_estado_guardado
