@@ -96,7 +96,8 @@ API porque no dependen de la red ni del navegador.
 | Selección | Confirmación manual explícita con autor | `test_api_gestion.py` |
 
 Antes del reemplazo real, la previsualización debe indicar `entregas_afectadas`.
-La limpieza está disponible en Catálogo sólo para `SJ_ENTORNO=prueba` y requiere
+La limpieza está disponible en Catálogo para `SJ_ENTORNO=prueba` y, en producción, mientras
+queden datos de las pruebas (para borrarlos después del cambio). Requiere
 escribir exactamente `LIMPIAR DATOS SIMULADOS`. Elimina entregas, constancias y
 stock `SIM-*`; conserva la bitácora y no modifica el catálogo hasta que HyS aplique
 el reemplazo por separado.

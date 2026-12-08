@@ -8,7 +8,8 @@ Nexus. Se cambia la variable de entorno y listo:
 
 Con FUENTE_LEGAJOS=yaml y un padrón (el Excel de Nexus que sube RRHH por empresa), cada
 empresa ya cargada usa esos datos y la otra sigue con el YAML simulado. En producción no hay
-simulados: la empresa sin Excel queda sin personal hasta que se suba.
+simulados: la empresa sin Excel queda sin personal hasta que se suba, el catálogo de ítems no
+carga los SIM-*, no hay stock inicial simulado y la firma es la de pantalla o papel.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from suite_juviar.plataforma.db.dsn import dsn_psycopg
+from suite_juviar.plataforma.identidad.api.dependencias import identidad_es_simulada
 from suite_juviar.plataforma.parametria.domain.perfiles_acceso import MapaPerfilesAcceso
 from suite_juviar.plataforma.parametria.infrastructure.perfiles_acceso_yaml import (
     PerfilesAccesoYAML,
@@ -37,8 +39,9 @@ from .domain.puertos_mvp import (
     RepositorioStock,
 )
 from .infrastructure.catalogo_yaml import CatalogoYAML
-from .infrastructure.constancia_pdf import GeneradorConstanciaPDFSimulada
+from .infrastructure.constancia_pdf import GeneradorConstanciaPDF
 from .infrastructure.correo_smtp import CorreoComprasSMTP
+from .infrastructure.firma_pantalla import FirmaEnPantallaOPapel
 from .infrastructure.firma_simulada import FirmaSimulada
 from .infrastructure.legajos_nexus import LegajosNexusSQLServer
 from .infrastructure.legajos_padron import LegajosConPadron, Padron
@@ -131,33 +134,42 @@ def construir(
     ):
         raise ErrorDeConfiguracion("SJ_COMPRAS_EMAIL no contiene una dirección válida.")
 
+    produccion = entorno == "produccion"
     catalogo = CatalogoYAML(
         RAIZ / "data" / "catalogo_rd068.yaml",
         RAIZ / "data" / "matriz_sector_puesto_epp.yaml",
         RAIZ / "data" / "vida_util_referencial.yaml",
         RAIZ / "data" / "catalogo_items.yaml",
         os.getenv("SJ_RRHH_EPP_MATRIZ_CAMBIOS_PATH") or None,
+        # En producción no se cargan los ítems SIM-* de ejemplo: el catálogo de ítems arranca con
+        # lo que Higiene y Seguridad cargó o importó desde Gestión.
+        sin_simulados=produccion,
     )
+    # Producción: la firma del trabajador es la de los remitos (en pantalla o en papel).
+    firma = FirmaEnPantallaOPapel() if produccion else FirmaSimulada()
 
     # Guarda de arranque: enumera cada sustituto simulado que impide producción.
-    if entorno == "produccion":
-        bloqueos = [
-            "autenticación real no integrada",
-            "firma empresarial simulada",
-        ]
+    if produccion:
+        bloqueos = []
+        # Con SJ_IDENTIDAD_REAL la sesión es la del ingreso de Gestión (usuario y perfil).
+        if identidad_es_simulada():
+            bloqueos.append("autenticación real no integrada")
+        if isinstance(firma, FirmaSimulada):
+            bloqueos.append("firma del trabajador simulada")
         # El padrón del Excel de Nexus cuenta como fuente real (sin simulados en producción).
         if fuente_legajos != "nexus" and padron is None:
             bloqueos.append("fuente de legajos distinta de Nexus")
         if catalogo.tiene_items_simulados:
             bloqueos.append("catálogo con ítems SIM-*")
-        raise ErrorDeConfiguracion(
-            "RRHH/EPP no arranca en producción: " + "; ".join(bloqueos) + "."
-        )
+        if bloqueos:
+            raise ErrorDeConfiguracion(
+                "RRHH/EPP no arranca en producción: " + "; ".join(bloqueos) + "."
+            )
 
     identidad_declarada_habilitada = os.getenv(
         "SJ_HABILITAR_IDENTIDAD_DECLARADA", ""
     ).strip().upper() in {"1", "SI", "SÍ", "TRUE"}
-    if entorno != "prueba" and not identidad_declarada_habilitada:
+    if entorno != "prueba" and identidad_es_simulada() and not identidad_declarada_habilitada:
         raise ErrorDeConfiguracion(
             "No hay autenticación real. Para una prueba exclusivamente local declare "
             "SJ_HABILITAR_IDENTIDAD_DECLARADA=SI; nunca use esta opción en una red compartida."
@@ -184,14 +196,17 @@ def construir(
     perfiles_acceso = PerfilesAccesoYAML(
         RAIZ_SUITE / "plataforma" / "parametria" / "data" / "perfiles_acceso.yaml"
     )
+    # El servidor de Gestión guarda todo en SQLite bajo /datos (SJ_RRHH_EPP_SQLITE_PATH).
+    ruta_sqlite_declarada = (os.getenv("SJ_RRHH_EPP_SQLITE_PATH") or "").strip() or None
     tipo_persistencia = (
         persistencia
         or os.getenv("SJ_RRHH_EPP_PERSISTENCIA")
-        or ("sqlite" if entorno == "prueba" or ruta_base is not None else "postgresql")
+        or ("sqlite" if entorno == "prueba" or ruta_base is not None or ruta_sqlite_declarada
+            else "postgresql")
     ).lower()
     constancias: RepositorioConstancias
     if tipo_persistencia == "sqlite":
-        if entorno != "prueba" and ruta_base is None:
+        if entorno != "prueba" and ruta_base is None and ruta_sqlite_declarada is None:
             raise ErrorDeConfiguracion(
                 "SQLite quedó limitado a pruebas automatizadas. Use PostgreSQL en desarrollo local."
             )
@@ -204,7 +219,7 @@ def construir(
         entregas = EntregasSQLite(base_sqlite)
         bitacora = BitacoraSQLite(base_sqlite)
         constancias = ConstanciasSQLite(base_sqlite)
-        stock = StockSQLite(base_sqlite, RAIZ / "data" / "stock_inicial_simulado.yaml")
+        stock = StockSQLite(base_sqlite, None if produccion else RAIZ / "data" / "stock_inicial_simulado.yaml")
         confirmador = ConfirmadorEntregaSQLite(
             base_sqlite,
             entregas,
@@ -222,7 +237,7 @@ def construir(
         constancias = ConstanciasPostgreSQL(base_postgres)
         stock = StockPostgreSQL(
             base_postgres,
-            RAIZ / "data" / "stock_inicial_simulado.yaml",
+            None if produccion else RAIZ / "data" / "stock_inicial_simulado.yaml",
         )
         confirmador = ConfirmadorEntregaPostgreSQL(base_postgres, stock)
     else:
@@ -230,8 +245,7 @@ def construir(
             f"SJ_RRHH_EPP_PERSISTENCIA='{tipo_persistencia}' no es válida. "
             "Use 'postgresql' o 'sqlite' sólo en pruebas."
         )
-    firma = FirmaSimulada()
-    generador_constancia = GeneradorConstanciaPDFSimulada()
+    generador_constancia = GeneradorConstanciaPDF(simulado=isinstance(firma, FirmaSimulada))
 
     return Contenedor(
         legajos=legajos,
@@ -258,7 +272,7 @@ def construir(
         stock=stock,
         entorno=entorno,
         modo_simulado=(
-            fuente_legajos != "nexus"
+            (fuente_legajos != "nexus" and not (produccion and padron is not None))
             or catalogo.tiene_items_simulados
             or isinstance(firma, FirmaSimulada)
         ),

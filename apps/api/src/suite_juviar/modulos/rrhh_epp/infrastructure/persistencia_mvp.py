@@ -346,9 +346,11 @@ class ConstanciasSQLite:
 
 
 class StockSQLite:
-    def __init__(self, base: BaseLocal, ruta_inicial: str | Path) -> None:
+    def __init__(self, base: BaseLocal, ruta_inicial: str | Path | None) -> None:
         self._cn = base.cn
-        datos = yaml.safe_load(Path(ruta_inicial).read_text(encoding="utf-8")) or {}
+        # Producción: sin stock inicial simulado; Depósito carga lo real desde Gestión.
+        datos = (yaml.safe_load(Path(ruta_inicial).read_text(encoding="utf-8")) or {}) if ruta_inicial else {
+            "estado": "CARGADO_DEPOSITO", "dueno_dato": "Depósito"}
         self._estado = str(datos.get("estado") or "DESCONOCIDO")
         self._dueno_dato = str(datos.get("dueno_dato") or "SIN_DEFINIR")
         for fila in datos.get("stock") or []:
@@ -452,6 +454,15 @@ class StockSQLite:
                 )
         if confirmar:
             self._cn.commit()
+
+    def alta(self, item_codigo: str) -> None:
+        """Abre la fila de stock (en cero) de un ítem del catálogo que todavía no la tiene."""
+        self._cn.execute(
+            """INSERT OR IGNORE INTO stock_item
+               (item_codigo, disponible, minimo, estado, dueno_dato) VALUES (?,0,0,'SIN_CARGAR',?)""",
+            (item_codigo, self._dueno_dato),
+        )
+        self._cn.commit()
 
     def configurar(self, item_codigo: str, disponible: int, minimo: int) -> StockItem:
         if isinstance(disponible, bool) or isinstance(minimo, bool) or disponible < 0 or minimo < 0:

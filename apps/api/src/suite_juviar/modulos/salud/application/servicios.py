@@ -130,11 +130,13 @@ class GestionarSalud:
         meses = 3 if antiguedad_anios < 5 else 6
         if cargas_familia > 0:
             meses *= 2
-        preliminar = self.fuente_laboral.simulada
+        # Una fuente real puede quedar preliminar si le falta un dato (p. ej. cargas de familia).
+        preliminar = bool(getattr(self.fuente_laboral, "preliminar", self.fuente_laboral.simulada))
         return {"aplica": True, "estado": "REFERENCIA" if preliminar else "CALCULADO",
                 "meses_remunerados": meses,
                 "preliminar": preliminar, "leyenda": (
-                    "Preliminar: antigüedad y cargas de familia simuladas, sin conexión a Nexus"
+                    getattr(self.fuente_laboral, "leyenda_preliminar", None)
+                    or "Preliminar: antigüedad y cargas de familia simuladas, sin conexión a Nexus"
                     if preliminar else "Datos laborales verificados en Nexus"),
                 "imprimible": not preliminar, "exportable": not preliminar}
 

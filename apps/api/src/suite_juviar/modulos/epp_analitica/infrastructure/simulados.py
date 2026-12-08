@@ -20,14 +20,20 @@ class FuenteEntregasSimulada:
 class FuenteEntregasDesdePuerto:
     """Proyección de sólo lectura sobre el repositorio de RRHH/EPP inyectado.
 
-    `extras` devuelve, por legajo, los datos del padrón de Nexus (de ahí sale el centro de costos)."""
+    `extras` devuelve, por legajo, los datos del padrón de Nexus (de ahí sale el centro de costos).
+    Con `excluir_simulados` (producción) las líneas SIM-* que hayan quedado de las pruebas no se
+    cuentan: la analítica sólo ve entregas reales."""
 
-    def __init__(self, repositorio, extras: Callable[[], Mapping[str, Mapping[str, object]]] | None = None):
+    def __init__(self, repositorio, extras: Callable[[], Mapping[str, Mapping[str, object]]] | None = None,
+                 excluir_simulados: bool = False):
         self._repositorio = repositorio
         self._extras = extras
+        self._excluir_simulados = excluir_simulados
 
     @property
     def simulada(self) -> bool:
+        if self._excluir_simulados:
+            return False
         return any(
             linea.item_codigo.startswith("SIM-")
             for entrega in self._repositorio.listar_periodo(date.min, date.max)
@@ -55,6 +61,7 @@ class FuenteEntregasDesdePuerto:
             )
             for entrega in self._repositorio.listar_periodo(desde, hasta)
             for linea in entrega.lineas
+            if not (self._excluir_simulados and linea.item_codigo.startswith("SIM-"))
         ]
 
 
