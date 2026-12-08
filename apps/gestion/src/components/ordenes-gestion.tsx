@@ -217,6 +217,9 @@ export function GastosPorCentro({ abrirEquipo }: { abrirEquipo: (codigo: string)
 }
 
 // --- Órdenes de trabajo internas (OT) ---------------------------------------------
+/** Pedida sin señal en el celular y enviada después: se muestran las dos horas. */
+const llegoSinSenal = (o: { pedida_en: string; recibida_en?: unknown }) =>
+  typeof o.recibida_en === "string" && Date.parse(o.recibida_en) - Date.parse(o.pedida_en) > 5 * 60_000;
 type EstadoOT = "pedida" | "aprobada" | "en_curso" | "cerrada" | "rechazada";
 export type OrdenTrabajo = Record<string, unknown> & {
   id: string; ot: string; numero: number; codigo: string; descripcion: string; pedido: string; pedida_por: string; pedida_en: string;
@@ -261,7 +264,7 @@ function VentanaOrden({ orden: inicial, perfil, cerrar, cambio }: { orden: Orden
   async function empezar() { setError(""); try { await hacer("empezar"); } catch (x) { setError(mensaje(x, "No se pudo guardar.")); } }
   return <Ventana titulo={`${orden.ot} · ${orden.codigo} ${orden.descripcion}`} tamano="ancha" cerrar={cerrar}>
     {error && <ErrorVisible mensaje={error} />}
-    <div className="cabecera-ficha"><EstadoOrden estado={orden.estado} texto={orden.estado_texto} /><span className="ayuda">Pedida por {orden.pedida_por} · {momento(orden.pedida_en)}{orden.origen === "celular" ? " · desde el celular" : ""}</span></div>
+    <div className="cabecera-ficha"><EstadoOrden estado={orden.estado} texto={orden.estado_texto} /><span className="ayuda">Pedida por {orden.pedida_por} · {momento(orden.pedida_en)}{orden.origen === "celular" ? " · desde el celular" : ""}{llegoSinSenal(orden) ? ` · sin señal, llegó ${momento(String(orden.recibida_en))}` : ""}</span></div>
     <div className="acciones acciones-ficha">
       {jefe && orden.estado === "pedida" && <button className="primario" onClick={() => setAccion("aprobar")}>Aprobar</button>}
       {jefe && (orden.estado === "pedida" || orden.estado === "aprobada") && <button className="peligro" onClick={() => setAccion("rechazar")}>Rechazar</button>}
