@@ -9,7 +9,7 @@ export type EntregaOffline = {
   id_cliente: string;
   legajo: string;
   items: ItemEntregaOffline[];
-  metodo_firma: "TRAZO_TABLET" | "PIN";
+  metodo_firma: "TRAZO_TABLET";
   evidencia_firma: string;
   entregada_en: string;
   actor_declarado: string;
