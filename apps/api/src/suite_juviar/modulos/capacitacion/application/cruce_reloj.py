@@ -60,11 +60,16 @@ class CruceConReloj:
 
     def cruzar(self, desde: date, hasta: date, padron: PadronPersonal | None = None, *,
                empresa: str | None = None, sector: str | None = None, estado: str | None = None,
-               solo_alertas: bool = False) -> dict[str, object]:
+               solo_alertas: bool = False, mostrar_persona: bool = True) -> dict[str, object]:
+        """`padron` se usa para saber la empresa y el sector de cada asistente (el legajo puede
+        repetirse entre empresas). `mostrar_persona=False`: quien consulta no tiene acceso a legajos;
+        la empresa y el sector se usan para cruzar pero no se muestran ni se filtra por ellos."""
         if hasta < desde:
             raise ValueError("La fecha «hasta» tiene que ser igual o posterior a «desde».")
         if (hasta - desde).days > DIAS_MAXIMOS:
             raise ValueError("Elegí un período de hasta un año.")
+        if not mostrar_persona:
+            empresa = sector = None
         empresa = normalizar_empresa(empresa.strip().upper()) if empresa else None
         tolerancia = self.tolerancia()
         personas = {p.legajo: p for p in padron.buscar()} if padron else {}
@@ -92,16 +97,19 @@ class CruceConReloj:
                     continue
                 if sector and persona_sector.casefold() != sector.strip().casefold():
                     continue
-                # Si se sabe la empresa, sólo cuentan las fichadas de esa empresa (el legajo puede repetirse).
-                propias = [m for e, m in marcas.get(legajo, []) if not persona_empresa or not e or e == persona_empresa]
+                # Sólo cuentan las fichadas de la empresa de la persona (el legajo puede repetirse
+                # entre empresas). Sin saber la empresa no se usa ninguna fichada de una empresa:
+                # sólo las viejas sin empresa, y si no hay, queda «falta el reloj» (nunca «en planta»).
+                propias = [m for e, m in marcas.get(legajo, []) if not e or (persona_empresa and e == persona_empresa)]
                 cercanas = [m for m in propias if abs((m.momento.date() - dictado.fecha).days) <= 1]
-                hay_datos = (persona_empresa, dictado.fecha) in dias_con_datos
+                hay_datos = bool(persona_empresa) and (persona_empresa, dictado.fecha) in dias_con_datos
                 resultado = evaluar(dictado, cercanas, hay_datos, tolerancia)
                 filas.append({
                     "dictado_id": dictado.id, "fecha": dictado.fecha.isoformat(),
                     "tema": tema.nombre if tema else dictado.tema_id, "horario": dictado.horario,
                     "legajo": legajo, "nombre_completo": asistencia.participante.nombre_completo,
-                    "empresa": persona_empresa, "sector": persona_sector,
+                    "empresa": persona_empresa if mostrar_persona else "",
+                    "sector": persona_sector if mostrar_persona else "",
                     "estado": resultado, "estado_texto": ESTADOS[resultado], "alerta": resultado in ALERTAS,
                     "fichadas": resumen_marcas(cercanas, dictado.fecha),
                 })
@@ -113,6 +121,7 @@ class CruceConReloj:
         return {
             "desde": desde.isoformat(), "hasta": hasta.isoformat(), "tolerancia_minutos": tolerancia,
             "reloj_conectado": self._reloj is not None, "padron_disponible": padron is not None,
+            "padron_sin_permiso": not mostrar_persona,
             "resumen": {e: conteo.get(e, 0) for e in ESTADOS}, "estados": ESTADOS,
             "dictados": len(dictados), "filas": filas,
             "sin_datos": conteo.get(SIN_DATOS, 0),

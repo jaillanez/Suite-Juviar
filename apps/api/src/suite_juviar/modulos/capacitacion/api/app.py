@@ -124,6 +124,8 @@ class RegistroQREntrada(BaseModel):
 
 
 URL_PUBLICA_GESTION = "https://juviar-enav.com.ar"
+# Ver el cruce con el reloj (horarios de fichada de cada persona): RRHH, HyS y Superadmin.
+PERMISO_CRUCE_RELOJ = "capacitacion.cruce_reloj.leer"
 
 
 def _url_asistencia(url_publica: str, codigo: str, clave: str) -> str:
@@ -361,19 +363,20 @@ def crear_router(
         if estado and estado not in ESTADOS_CRUCE:
             raise HTTPException(400, "El semáforo elegido no existe.")
         try:
-            return cruce.cruzar(desde, hasta, padron_para(sesion), empresa=empresa or None, sector=sector or None,
-                                estado=estado or None)
+            # La empresa de cada asistente sale siempre del padrón (para no cruzar con fichadas de la
+            # otra empresa); sin acceso a legajos no se muestra ni se filtra por empresa o sector.
+            return cruce.cruzar(desde, hasta, padron, empresa=empresa or None, sector=sector or None,
+                                estado=estado or None, mostrar_persona=padron is None or sesion.puede("legajo.leer"))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
-    @app.get("/cruce-reloj")
+    @app.get("/cruce-reloj", dependencies=[Depends(exigir_permiso(PERMISO_CRUCE_RELOJ))])
     def cruce_reloj(sesion: SesionActual, desde: date | None = None, hasta: date | None = None,
                     empresa: str | None = None, sector: str | None = None, estado: str | None = None):
         """Quién figura presente en cada dictado del período y si el reloj lo muestra en planta."""
-        return {**cruzar(sesion, desde, hasta, empresa, sector, estado),
-                "padron_sin_permiso": padron is not None and not sesion.puede("legajo.leer")}
+        return cruzar(sesion, desde, hasta, empresa, sector, estado)
 
-    @app.get("/cruce-reloj/excel")
+    @app.get("/cruce-reloj/excel", dependencies=[Depends(exigir_permiso(PERMISO_CRUCE_RELOJ))])
     def cruce_reloj_excel(sesion: SesionActual, desde: date | None = None, hasta: date | None = None,
                           empresa: str | None = None, sector: str | None = None, estado: str | None = None):
         datos = cruzar(sesion, desde, hasta, empresa, sector, estado)
@@ -382,7 +385,7 @@ def crear_router(
                         headers={"Content-Disposition": f'attachment; filename="cruce-reloj-{datos["desde"]}-'
                                                         f'{datos["hasta"]}.xlsx"'})
 
-    @app.get("/cruce-reloj/csv")
+    @app.get("/cruce-reloj/csv", dependencies=[Depends(exigir_permiso(PERMISO_CRUCE_RELOJ))])
     def cruce_reloj_csv(sesion: SesionActual, desde: date | None = None, hasta: date | None = None,
                         empresa: str | None = None, sector: str | None = None, estado: str | None = None):
         datos = cruzar(sesion, desde, hasta, empresa, sector, estado)

@@ -65,7 +65,11 @@ def _csv(contenido: bytes) -> list[list[object]]:
             continue
     muestra = texto[:4096]
     separador = max((";", ",", "\t"), key=muestra.count)
-    filas = [list(f) for f in csv.reader(io.StringIO(texto), delimiter=separador)]
-    if len(filas) > TOPE_FILAS + 20:
-        raise ValueError(f"El archivo tiene más de {TOPE_FILAS:,} filas. Exportá un período más corto.".replace(",", "."))
+    # Se corta apenas pasa el tope, sin armar antes la lista entera (igual que el .xlsx).
+    filas: list[list[object]] = []
+    for fila in csv.reader(io.StringIO(texto), delimiter=separador):
+        filas.append(list(fila))
+        if len(filas) > TOPE_FILAS + 20:
+            raise ValueError(f"El archivo tiene más de {TOPE_FILAS:,} filas. Exportá un período más "
+                             "corto.".replace(",", "."))
     return filas

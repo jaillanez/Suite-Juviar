@@ -29,6 +29,7 @@ from suite_juviar.plataforma.fichadas.domain.lectura import (
     leer_momento,
     parametros_completos,
 )
+from suite_juviar.plataforma.fichadas.infrastructure import hoja
 from suite_juviar.plataforma.fichadas.infrastructure.hoja import leer_filas
 from suite_juviar.plataforma.fichadas.infrastructure.sqlite import FichadasMemoria, FichadasSQLite
 from suite_juviar.plataforma.hoja_segura import ExcelDemasiadoGrande
@@ -203,7 +204,7 @@ def test_sin_padron_de_la_empresa_avisa_que_falta_el_excel_de_nexus(tmp_path):
 def test_identifica_con_el_padron_de_nexus_incluidas_las_bajas():
     padron = GestionarPadron(PadronMemoria())
     padron.repo.padron["ENAV"] = {p["legajo"]: dict(p) for p in PERSONAL}
-    personas_de = personas_para_identificar(padron, lambda: [])
+    personas_de = personas_para_identificar(padron, list)
     assert {p["legajo"] for p in personas_de("ENAV")} == {"9001", "9002", "9003"}
     assert personas_de("JUVIAR") == []
 
@@ -317,3 +318,27 @@ def test_api_permisos(tmp_path):
     assert guardado.status_code == 200 and guardado.json()["actualizado_por"] == "admin-1"
     malo = admin.put("/fichadas/parametros", json={**datos, "palabras_salida": ["entrada"]})
     assert malo.status_code == 400
+
+
+def test_csv_con_demasiadas_filas_se_corta_sin_leerlo_entero(monkeypatch):
+    monkeypatch.setattr(hoja, "TOPE_FILAS", 5)
+    leidas = []
+    original = hoja.csv.reader
+
+    def lector(*args, **kwargs):
+        for fila in original(*args, **kwargs):
+            leidas.append(fila)
+            yield fila
+
+    monkeypatch.setattr(hoja.csv, "reader", lector)
+    contenido = ("Legajo;Fecha y hora\n" + "9001;01/12/2026 08:00\n" * 1000).encode()
+    with pytest.raises(ValueError, match="más de 5 filas"):
+        leer_filas("reloj.csv", contenido)
+    assert len(leidas) == 26  # tope + 20 + 1: no siguió leyendo
+
+
+def test_api_rechaza_el_archivo_demasiado_grande_antes_de_decodificarlo(tmp_path):
+    c = cliente(tmp_path)
+    enorme = {"empresa": "ENAV", "nombre_archivo": "reloj.csv",
+              "contenido_base64": "A" * (hoja.TOPE_ARCHIVO * 4 // 3 + 100)}
+    assert c.post("/fichadas/importar", json=enorme).status_code == 422

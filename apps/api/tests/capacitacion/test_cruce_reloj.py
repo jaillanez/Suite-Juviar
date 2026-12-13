@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 
 from suite_juviar.modulos.capacitacion.api.app import crear_app
+from suite_juviar.modulos.capacitacion.application.cruce_reloj import CruceConReloj
 from suite_juviar.modulos.capacitacion.domain.cruce_reloj import (
     EN_PLANTA,
     FUERA_DE_HORARIO,
@@ -21,12 +22,14 @@ from suite_juviar.modulos.capacitacion.domain.cruce_reloj import (
     evaluar,
     intervalos_en_planta,
 )
-from suite_juviar.modulos.capacitacion.domain.modelos import Dictado
+from suite_juviar.modulos.capacitacion.domain.modelos import Asistencia, Dictado, Participante, Tema
 from suite_juviar.modulos.capacitacion.infrastructure.configuracion_yaml import (
     ConfiguracionCapacitacionYAML,
 )
+from suite_juviar.modulos.capacitacion.infrastructure.memoria import CapacitacionEnMemoria
 from suite_juviar.modulos.turnos.domain.entidades import Fichada
 from suite_juviar.modulos.turnos.infrastructure.sqlite import FuenteFichadasSQLite
+from suite_juviar.plataforma.identidad.api import dependencias
 
 DIA = date(2026, 12, 3)
 
@@ -161,7 +164,7 @@ def test_api_fechas_por_defecto_y_dias_sin_reloj():
 
 
 def test_api_sin_fichadas_subidas_ese_dia_no_acusa_a_nadie():
-    c, reloj = cliente()
+    c, _ = cliente()
     tema = c.post("/temas", json={"nombre": "Bloqueo", "horas": 1}).json()
     d = c.post("/dictados", json={"tema_id": tema["id"], "fecha": "2026-12-05", "instructor": "HyS",
                                   "hora_desde": "10:00", "hora_hasta": "11:00"}).json()
@@ -184,3 +187,49 @@ def test_api_permisos_y_tolerancia_en_parametros():
     preparar(admin, reloj)
     datos = admin.get("/cruce-reloj", params={"desde": "2026-12-01", "hasta": "2026-12-31"}).json()
     assert datos["tolerancia_minutos"] == 5
+
+
+def test_sin_acceso_a_legajos_no_cruza_con_fichadas_de_la_otra_empresa():
+    # HyS ve el cruce pero no los legajos: la empresa se resuelve igual (sin mostrarla) y una
+    # fichada del mismo legajo en la otra empresa nunca la pone «en planta».
+    c, reloj = cliente("HYS")
+    preparar(c, reloj)
+    reloj.guardar_lote([
+        (Fichada("9002", datetime.combine(DIA, time(7, 0)), "ENTRADA", False, "JUVIAR"), False),
+        (Fichada("9002", datetime.combine(DIA, time(17, 0)), "SALIDA", False, "JUVIAR"), False),
+    ])
+    datos = c.get("/cruce-reloj", params={"desde": "2026-12-01", "hasta": "2026-12-31", "empresa": "JUVIAR"}).json()
+    estados = {f["legajo"]: f["estado"] for f in datos["filas"]}
+    assert estados["9002"] == SIN_FICHADA and estados["9001"] == EN_PLANTA
+    assert datos["padron_sin_permiso"] is True and len(datos["filas"]) == 3  # el filtro de empresa no se aplica
+    assert all(f["empresa"] == "" and f["sector"] == "" for f in datos["filas"])
+    csv = c.get("/cruce-reloj/csv", params={"desde": "2026-12-01", "hasta": "2026-12-31"}).text
+    assert "Sin acceso a legajos" in csv
+    hoja = load_workbook(io.BytesIO(c.get("/cruce-reloj/excel", params={"desde": "2026-12-01"}).content)).active
+    assert "Sin acceso a legajos" in hoja.cell(4, 1).value
+
+
+def test_persona_sin_empresa_conocida_no_queda_en_planta_por_fichadas_ajenas():
+    repo = CapacitacionEnMemoria()
+    repo.guardar_tema(Tema("t1", "Extintores", 1))
+    repo.guardar_dictado(dictado())
+    repo.guardar_asistencia(Asistencia("d1", Participante("8888", "SIN PADRON, Ana"), True, None, "PENDIENTE"))
+
+    class Reloj:
+        def listar(self, desde, hasta):
+            return [Fichada("8888", datetime.combine(DIA, time(7)), "ENTRADA", False, "ENAV"),
+                    Fichada("8888", datetime.combine(DIA, time(17)), "SALIDA", False, "ENAV")]
+
+    cruce = CruceConReloj(repo, lambda: list(repo.dictados.values()), Reloj(), {})
+    assert cruce.cruzar(DIA, DIA, Padron())["filas"][0]["estado"] == SIN_DATOS
+
+
+def test_ver_el_cruce_pide_su_propio_permiso(monkeypatch):
+    for perfil in ("RRHH", "HYS", "SUPERADMIN"):
+        assert "capacitacion.cruce_reloj.leer" in dependencias.PERMISOS_POR_PERFIL[perfil]
+    sin_cruce = dependencias.PERMISOS_POR_PERFIL["HYS"] - {"capacitacion.cruce_reloj.leer"}
+    monkeypatch.setitem(dependencias.PERMISOS_POR_PERFIL, "HYS", sin_cruce)
+    c, _ = cliente("HYS")
+    for ruta in ("/cruce-reloj", "/cruce-reloj/excel", "/cruce-reloj/csv"):
+        assert c.get(ruta).status_code == 403
+    assert c.get("/temas").status_code == 200  # el resto de Capacitaciones sigue igual

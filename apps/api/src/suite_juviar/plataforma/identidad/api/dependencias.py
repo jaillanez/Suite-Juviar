@@ -36,6 +36,8 @@ PERMISOS_POR_PERFIL: dict[str, frozenset[str]] = {
     "RRHH": frozenset({
         "suite.acceder", "epp.catalogo.leer", "epp.entrega.leer", "epp.stock.leer",
         "seleccion.gestionar", "capacitacion.gestionar", "legajo.leer", "legajo.adjuntos.gestionar",
+        # Cruce de la asistencia a capacitaciones con las fichadas del reloj (muestra horarios).
+        "capacitacion.cruce_reloj.leer",
         "turnos.cronograma.leer", "turnos.imputacion.aprobar",
         # Cambios de turno (pedir, aprobar y pasar el tope del mes), banco de horas y permisos.
         "turnos.cambios.pedir", "turnos.cambios.aprobar", "turnos.cambios.excepcion",
@@ -59,6 +61,7 @@ PERMISOS_POR_PERFIL: dict[str, frozenset[str]] = {
         "suite.acceder", "epp.catalogo.leer", "epp.catalogo.editar",
         "epp.matriz.editar", "epp.stock.leer", "epp.entrega.leer",
         "epp.analitica.leer", "capacitacion.gestionar", "salud.examenes.leer",
+        "capacitacion.cruce_reloj.leer",
     }),
     # Compras también tipea la Orden de Compra (cargada en Oracle) de cada OTT de Mantenimiento.
     "COMPRAS": frozenset({"suite.acceder", "epp.catalogo.leer", "epp.stock.leer", "epp.stock.editar", "epp.aviso.gestionar", "epp.analitica.leer",
