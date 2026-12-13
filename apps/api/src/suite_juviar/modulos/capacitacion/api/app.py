@@ -4,9 +4,10 @@ import base64
 from dataclasses import asdict
 from datetime import UTC, date, datetime, time
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
 from suite_juviar.plataforma.firma.domain.entidades import MetodoFirmaElectronica
@@ -20,6 +21,7 @@ from suite_juviar.plataforma.identidad.api.dependencias import (
 from suite_juviar.plataforma.sin_senal.api import EnvioCelular, EnvioPublico, dias_pendientes
 
 from ..application.asistencia_qr import AsistenciaPorQR, ErrorQR, ObtenerPersona
+from ..application.cruce_reloj import CruceConReloj
 from ..application.importacion_historica import ImportacionesHistoricas
 from ..application.invitaciones import CorreoDe, EnviarCorreo, InvitarDictado
 from ..application.planillas import PlanillasEscaneadas
@@ -30,6 +32,7 @@ from ..application.servicios import (
     planilla_html,
     planilla_imprimible,
 )
+from ..domain.cruce_reloj import ESTADOS as ESTADOS_CRUCE
 from ..domain.modelos import (
     QR_CELULAR,
     Dictado,
@@ -39,10 +42,13 @@ from ..domain.modelos import (
     PlanillaEscaneada,
     Tema,
 )
-from ..domain.puertos import LectorPlanillas, PadronPersonal
+from ..domain.puertos import FuenteMarcasReloj, LectorPlanillas, PadronPersonal
+from ..infrastructure.excel_cruce import cruce_csv, cruce_xlsx
 from ..infrastructure.lector_planillas import LectorPlanillasIA, usaria_ia_externa
 from ..infrastructure.qr import qr_svg
 from ..infrastructure.sqlite import CapacitacionSQLite
+
+ZONA = ZoneInfo("America/Argentina/San_Juan")
 
 
 class TemaEntrada(BaseModel):
@@ -104,6 +110,10 @@ class ParametrosQREntrada(BaseModel):
     minutos_despues: int = Field(ge=0, le=1440)
 
 
+class ParametrosCruceEntrada(BaseModel):
+    tolerancia_minutos: int = Field(ge=0, le=240)
+
+
 class RegistroQREntrada(BaseModel):
     # Sin señal no hay pase: va la clave del minuto que traía el QR y la hora en que se cargó.
     pase: str = Field(default="", max_length=80)
@@ -129,6 +139,7 @@ def crear_router(
     correo_de: CorreoDe | None = None,
     enviar_correo: EnviarCorreo | None = enviar_correo_interno,
     url_publica: str = URL_PUBLICA_GESTION,
+    reloj: FuenteMarcasReloj | None = None,
 ) -> APIRouter:
     exigir_identidad_configurada(entorno)
     app = APIRouter(dependencies=[Depends(exigir_permiso("capacitacion.gestionar"))])
@@ -140,6 +151,8 @@ def crear_router(
     planillas = PlanillasEscaneadas(repo, repo, lector or LectorPlanillasIA())
     invitar = InvitarDictado(enviar_correo, correo_de)
     qr = AsistenciaPorQR(repo, repo.qr_codigos, repo.qr_por_dictado, repo.parametros)
+    # Cruce con las fichadas del reloj (las que RRHH sube en Turnos → Fichadas del reloj).
+    cruce = CruceConReloj(repo, lambda: list(repo.dictados.values()), reloj, repo.parametros)
 
     def padron_para(sesion) -> PadronPersonal | None:
         """El padrón de personal sólo lo ve quien tiene acceso a legajos."""
@@ -339,6 +352,55 @@ def crear_router(
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
+    def cruzar(sesion, desde: date | None, hasta: date | None, empresa: str | None, sector: str | None,
+               estado: str | None) -> dict:
+        # Las fechas nunca quedan vacías: del 1.º del mes a hoy.
+        hoy = datetime.now(ZONA).date()
+        desde = desde or hoy.replace(day=1)
+        hasta = hasta or hoy
+        if estado and estado not in ESTADOS_CRUCE:
+            raise HTTPException(400, "El semáforo elegido no existe.")
+        try:
+            return cruce.cruzar(desde, hasta, padron_para(sesion), empresa=empresa or None, sector=sector or None,
+                                estado=estado or None)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/cruce-reloj")
+    def cruce_reloj(sesion: SesionActual, desde: date | None = None, hasta: date | None = None,
+                    empresa: str | None = None, sector: str | None = None, estado: str | None = None):
+        """Quién figura presente en cada dictado del período y si el reloj lo muestra en planta."""
+        return {**cruzar(sesion, desde, hasta, empresa, sector, estado),
+                "padron_sin_permiso": padron is not None and not sesion.puede("legajo.leer")}
+
+    @app.get("/cruce-reloj/excel")
+    def cruce_reloj_excel(sesion: SesionActual, desde: date | None = None, hasta: date | None = None,
+                          empresa: str | None = None, sector: str | None = None, estado: str | None = None):
+        datos = cruzar(sesion, desde, hasta, empresa, sector, estado)
+        return Response(cruce_xlsx(datos, sesion.actor),
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="cruce-reloj-{datos["desde"]}-'
+                                                        f'{datos["hasta"]}.xlsx"'})
+
+    @app.get("/cruce-reloj/csv")
+    def cruce_reloj_csv(sesion: SesionActual, desde: date | None = None, hasta: date | None = None,
+                        empresa: str | None = None, sector: str | None = None, estado: str | None = None):
+        datos = cruzar(sesion, desde, hasta, empresa, sector, estado)
+        return Response(cruce_csv(datos), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="cruce-reloj-{datos["desde"]}-'
+                                                        f'{datos["hasta"]}.csv"'})
+
+    @app.get("/parametros-cruce-reloj")
+    def ver_parametros_cruce():
+        return cruce.vista_parametros()
+
+    @app.put("/parametros-cruce-reloj", dependencies=[Depends(exigir_permiso("parametros.gestionar"))])
+    def guardar_parametros_cruce(entrada: ParametrosCruceEntrada, sesion: SesionActual):
+        try:
+            return cruce.guardar_parametros(entrada.tolerancia_minutos, sesion.actor)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
     @app.get("/planillas-escaneadas/ia-externa")
     def ia_externa(nombre: str):
         return {"usaria_ia_externa": usaria_ia_externa(nombre)}
@@ -475,8 +537,9 @@ def crear_app(
     correo_de: CorreoDe | None = None,
     enviar_correo: EnviarCorreo | None = enviar_correo_interno,
     url_publica: str = URL_PUBLICA_GESTION,
+    reloj: FuenteMarcasReloj | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Capacitaciones")
     app.include_router(crear_router(configuracion, entorno, ruta_base, padron, lector, correo_de, enviar_correo,
-                                    url_publica))
+                                    url_publica, reloj))
     return app

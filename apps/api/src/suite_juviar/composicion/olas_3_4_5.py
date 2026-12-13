@@ -98,6 +98,7 @@ from suite_juviar.modulos.turnos.infrastructure.sqlite import (
     FuenteFichadasSQLite,
 )
 from suite_juviar.plataforma.empresas import normalizar_empresa
+from suite_juviar.plataforma.fichadas.api.app import crear_router as crear_fichadas
 from suite_juviar.plataforma.identidad.api.dependencias import configurar_envio_correo
 from suite_juviar.plataforma.padron.api.app import crear_router as crear_padron
 from suite_juviar.plataforma.padron.application.servicio import GestionarPadron
@@ -105,6 +106,8 @@ from suite_juviar.plataforma.padron.infrastructure.sqlite import PadronSQLite
 from suite_juviar.plataforma.terceros.api.personal_bot import configurar as configurar_personal_bot
 from suite_juviar.plataforma.terceros.api.tablero_fila import NOMBRES as NOMBRES_SEDES
 from suite_juviar.plataforma.terceros.api.tablero_fila import sedes as sedes_fila
+
+from .fichadas_reloj import construir_fichadas
 
 
 def ruta_sqlite_modulos() -> str:
@@ -154,8 +157,11 @@ def construir_routers(rrhh, padron: GestionarPadron | None = None):
         examenes_parametros_sqlite(ruta_modulos), examenes_realizados_sqlite(ruta_modulos),
         fuente_legajos, salud.auditar,
     )
+    # Fichadas reales del reloj: las sube RRHH con el Excel del reloj (Turnos → Fichadas del reloj).
+    fichadas_reloj = FuenteFichadasSQLite(ruta_modulos)
+    importar_fichadas = construir_fichadas(ruta_modulos, fichadas_reloj, padron, fuente_legajos.buscar)
     turnos = ConciliarTurnos(
-        FuenteFichadasSQLite(ruta_modulos),
+        fichadas_reloj,
         ExportadorArchivoLocal(Path("var/turnos/bandeja")),
         estado=EstadoTurnosSQLite(ruta_modulos),
     )
@@ -204,7 +210,10 @@ def construir_routers(rrhh, padron: GestionarPadron | None = None):
             configuracion_capacitacion, entorno, ruta_modulos, fuente_legajos, correo_de=legajo.correo_de,
             # El QR de cada dictado lleva a la página pública /asistencia de Gestión.
             url_publica=os.getenv("SJ_URL_PUBLICA_GESTION", "").strip() or "https://juviar-enav.com.ar",
+            # Cruce de la asistencia con las fichadas del reloj (mismo almacén que Turnos).
+            reloj=fichadas_reloj,
         ),
+        "fichadas": crear_fichadas(importar_fichadas),
         # Pública, sin sesión: el celular de quien asiste registra la asistencia con el QR del dictado.
         # Confirma legajo y DNI contra la misma fuente de personal que Legajo.
         "asistencia-qr": crear_router_asistencia_qr(ruta_modulos, fuente_legajos.obtener),

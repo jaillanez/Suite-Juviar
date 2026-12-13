@@ -40,6 +40,8 @@ PERMISOS_POR_PERFIL: dict[str, frozenset[str]] = {
         # Cambios de turno (pedir, aprobar y pasar el tope del mes), banco de horas y permisos.
         "turnos.cambios.pedir", "turnos.cambios.aprobar", "turnos.cambios.excepcion",
         "turnos.banco.gestionar", "turnos.permisos.gestionar",
+        # Sube el Excel de fichadas del reloj de cada empresa.
+        "turnos.fichadas.importar",
         # Lo que el personal manda por WhatsApp (certificados, EPP) y recorridos del micro.
         "rrhh.bandeja.gestionar", "rrhh.micro.gestionar",
         # Cartelera del personal: publica avisos y ve quién los leyó.

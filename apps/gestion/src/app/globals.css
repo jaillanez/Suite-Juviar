@@ -540,6 +540,10 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f6f8f6; paddi
   background: #fde8ea;
   color: var(--rojo);
 }
+.estado-reloj-EN_PLANTA { background: #e3f1e9; color: #1f5c45; }
+.estado-reloj-FUERA_DE_HORARIO { background: #fff1cf; color: #76500b; }
+.estado-reloj-SIN_FICHADA { background: #fde8ea; color: var(--rojo); }
+.estado-reloj-SIN_DATOS { background: #eceeed; color: #5b6b64; }
 .lote {
   margin-top: 16px;
 }
