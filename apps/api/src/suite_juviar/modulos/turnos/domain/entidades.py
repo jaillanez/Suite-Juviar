@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import MISSING, dataclass, field, fields
 from datetime import UTC, date, datetime, time
 from enum import StrEnum
 from uuid import UUID, uuid4
@@ -86,12 +86,42 @@ class CambioCronograma:
     tardio: bool
 
 
+def _estado(self) -> list[object]:
+    return [getattr(self, campo.name) for campo in fields(self)]
+
+
+def _leer_estado_guardado(self, estado: list[object] | tuple[object, ...]) -> None:
+    """Se guarda con pickle. Lo guardado antes de agregar un campo trae menos valores: los que
+    faltan toman su valor por defecto (los campos nuevos van siempre al final)."""
+    campos = fields(self)
+    if len(estado) > len(campos):
+        raise ValueError(f"{type(self).__name__} guardado tiene más datos de los que se conocen.")
+    for campo, valor in zip(campos, estado, strict=False):
+        object.__setattr__(self, campo.name, valor)
+    for campo in campos[len(estado):]:
+        if campo.default is MISSING:
+            raise ValueError(f"A {type(self).__name__} guardado le falta «{campo.name}».")
+        object.__setattr__(self, campo.name, campo.default)
+
+
 @dataclass(frozen=True, slots=True)
 class Fichada:
     legajo: str
     momento: datetime
     tipo: str
     simulada: bool = True
+    # Van al final: lo guardado antes no los tiene. Empresa del legajo (ENAV o JUVIAR) y equipo
+    # del reloj, tal como vinieron en el Excel de fichadas.
+    empresa: str = ""
+    reloj: str = ""
+
+    __getstate__ = _estado
+    __setstate__ = _leer_estado_guardado
+
+    @property
+    def clave(self) -> tuple[str, str, str, str]:
+        """Clave natural: persona (empresa + legajo) + fecha y hora (al segundo) + tipo."""
+        return (self.empresa, self.legajo, self.momento.replace(microsecond=0).isoformat(), self.tipo)
 
 
 @dataclass(slots=True)

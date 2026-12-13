@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date, datetime
 from typing import Protocol
 
 from .modelos import (
@@ -95,3 +96,25 @@ class RegistroInvitaciones(Protocol):
     def guardar_invitacion(self, envio: EnvioInvitacion) -> None: ...
 
     def ultima_invitacion(self, dictado_id: str) -> EnvioInvitacion | None: ...
+
+
+class MarcaReloj(Protocol):
+    """Una fichada del reloj (la sube RRHH con el Excel del reloj)."""
+
+    @property
+    def legajo(self) -> str: ...
+
+    @property
+    def empresa(self) -> str: ...
+
+    @property
+    def momento(self) -> datetime: ...
+
+    @property
+    def tipo(self) -> str: ...
+
+
+class FuenteMarcasReloj(Protocol):
+    """Fichadas reales del reloj entre dos fechas (la conecta la composición)."""
+
+    def listar(self, desde: date, hasta: date) -> list[MarcaReloj]: ...

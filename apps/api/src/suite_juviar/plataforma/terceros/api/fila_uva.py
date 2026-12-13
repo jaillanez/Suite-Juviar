@@ -18,7 +18,6 @@ import base64
 import binascii
 import csv
 import io
-import zipfile
 from datetime import datetime
 from typing import Any, Literal
 
@@ -26,6 +25,7 @@ from fastapi import APIRouter, HTTPException, Query
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, field_validator
 
+from suite_juviar.plataforma.hoja_segura import ExcelDemasiadoGrande, ExcelIlegible, controlar_xlsx
 from suite_juviar.plataforma.terceros.domain.fila_uva import (
     CAMPOS_CENSO,
     CAMPOS_OC,
@@ -163,25 +163,13 @@ def guardar_planta(sede: str, entrada: ParametrosPlanta, sesion: GestionaTurnos)
 
 
 def _controlar_xlsx(contenido: bytes) -> None:
-    """Un .xlsx es un zip: se mide lo que ocupa abierto leyéndolo de a pedazos (no se confía en
-    el tamaño que declara el propio archivo) y se corta apenas pasa el límite."""
-    demasiado = HTTPException(413, "El Excel es demasiado grande. Subí sólo la hoja con los datos.")
+    """Control contra la «bomba zip»: vive en plataforma (también lo usan las fichadas del reloj)."""
     try:
-        with zipfile.ZipFile(io.BytesIO(contenido)) as comprimido:
-            partes = comprimido.infolist()
-            if len(partes) > 512:
-                raise demasiado
-            total = 0
-            for parte in partes:
-                with comprimido.open(parte) as abierto:
-                    while bloque := abierto.read(1024 * 1024):
-                        total += len(bloque)
-                        if total > DESCOMPRIMIDO_MAXIMO:
-                            raise demasiado
-    except HTTPException:
-        raise
-    except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, ValueError, EOFError, RuntimeError) as exc:
-        raise HTTPException(422, "No se pudo abrir el Excel. Guardalo como .xlsx y probá de nuevo.") from exc
+        controlar_xlsx(contenido, DESCOMPRIMIDO_MAXIMO)
+    except ExcelDemasiadoGrande as exc:
+        raise HTTPException(413, str(exc)) from exc
+    except ExcelIlegible as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 def leer_planilla(nombre: str, contenido: bytes) -> list[list[Any]]:
