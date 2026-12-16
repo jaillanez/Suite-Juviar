@@ -8,7 +8,9 @@ de "Ver estadísticas".
 Las ofertas y los turnos se leen y se guardan a través de ``Turnos`` (inyectado): el
 diálogo no sabe de SQL. El bot no da días ni elige la planta: la bodega los asigna desde
 Gestión. La oferta lleva el viñedo del censo; con el turno ya dado, el productor pide su número
-de orden (su lugar en la fila, infra/052).
+de orden (su lugar en la fila, infra/052). Si llueve, el productor puede pedir que le corran
+por lluvia los turnos que todavía no entraron: la base los pasa al próximo día con lugar
+(infra/059).
 
 Un número que la bodega no dio de alta puede consultar como en el bot anterior: escribe el
 Número de CUENTA, el CUIT o la Patente del camión y queda vinculado a esa cuenta hasta que
@@ -23,7 +25,7 @@ import unicodedata
 from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Protocol
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
 
 from .contactos import (
     TAREA_ADMINISTRAR,
@@ -42,14 +44,18 @@ from .turnos import (
     NOMBRE_SEDE,
     VARIEDADES_MOSTRADAS,
     Borrador,
+    EstadoLluvia,
     OfertaRechazada,
+    TurnoParaLluvia,
     Turnos,
+    cuando_se_puede_correr,
     dia_corto,
     dia_largo,
     hora_y_dia,
     kilos_escritos,
     miles,
     motivo_en_palabras,
+    texto_corridos,
     vinedo_escrito,
 )
 
@@ -63,6 +69,13 @@ OFERTA_KG, OFERTA_ORGANICA, OFERTA_CONFIRMAR = "oferta_kg", "oferta_organica", "
 # turnos mostrados, en Estado.candidatas.
 OFERTA_VINEDO = "oferta_vinedo"
 PEDIR_NUMERO, NUMERO_TURNO, NUMERO_CAMIONES = "pedir_numero", "numero_turno", "numero_camiones"
+# Correr turnos por lluvia (infra/059). Los turnos mostrados viajan en Estado.candidatas; al
+# confirmar, «cuit:turno» de cada elegido, y el pedido (uuid) en Estado.pedido.
+CORRER_LLUVIA, LLUVIA_TURNO, LLUVIA_CONFIRMAR = "correr_lluvia", "lluvia_turno", "lluvia_confirmar"
+TODOS_LOS_TURNOS, SI_CORRER, NO_CORRER = "Todos", "Sí, correr", "No"
+LLUVIA_NO_HABILITADO = ("Ahora la bodega no está tomando pedidos por lluvia por acá. Si necesitás correr un "
+                        "turno, llamá a la bodega.")
+LLUVIA_CANCELADO = "Listo, no corrí ningún turno."
 NO_SE_VINEDO = "No sé el número"
 VINEDOS_MOSTRADOS = 9
 CAMIONES_POR_NUMERO = 10
@@ -113,6 +126,7 @@ _ETIQUETAS = {
     OFRECER_UVA: "Ofrecer uva",
     MIS_TURNOS: "Mis turnos",
     PEDIR_NUMERO: "Pedir número de orden",
+    CORRER_LLUVIA: "Correr turno por lluvia",
     CONTACTOS: "Mis contactos",
     CAMBIAR_CUENTA: "Cambiar de cuenta",
     SALIR: "Salir",
@@ -194,6 +208,8 @@ class _Contexto:
             claves += [OFRECER_UVA, MIS_TURNOS]
             if hasattr(self.turnos, "turnos_para_numero"):
                 claves.append(PEDIR_NUMERO)
+            if hasattr(self.turnos, "turnos_lluvia"):
+                claves.append(CORRER_LLUVIA)
         claves.append(CONTACTOS)
         if len(self.cuentas) > 1:
             claves.append(CAMBIAR_CUENTA)
@@ -348,6 +364,13 @@ def responder(
             return _menu(elegida, ctx, "Listo, no pedí ningún número.")
         return _paso_numero(t, elegida, estado, ctx)
 
+    if estado.paso in {LLUVIA_TURNO, LLUVIA_CONFIRMAR}:
+        if elegida not in cuentas_turno or not hasattr(ctx.turnos, "turnos_lluvia"):
+            return _menu(elegida, ctx)
+        if t in {"cancelar", "salir"}:
+            return _menu(elegida, ctx, LLUVIA_CANCELADO)
+        return _paso_lluvia(t, elegida, estado, ctx)
+
     if estado.paso in PASOS_CONTACTOS:
         if not _administra(elegida, ctx):
             return _menu(elegida, ctx)
@@ -398,6 +421,8 @@ def responder(
         return _mis_turnos(elegida, ctx)
     if clave == PEDIR_NUMERO and cuentas_turno and hasattr(ctx.turnos, "turnos_para_numero"):
         return _turnos_para_numero(elegida, ctx)
+    if clave == CORRER_LLUVIA and cuentas_turno and hasattr(ctx.turnos, "turnos_lluvia"):
+        return _turnos_para_lluvia(elegida, ctx)
     if clave == CONTACTOS and not ctx.abierta:
         if not _administra(elegida, ctx):
             return _menu(elegida, ctx, SOLO_ADMINISTRA)
@@ -416,6 +441,8 @@ def _clave_por_palabras(t: str) -> str | None:
         return REPORTE
     if "numero" in t or "orden" in t:
         return PEDIR_NUMERO
+    if "lluvia" in t or "llueve" in t or "correr" in t:
+        return CORRER_LLUVIA
     if "turno" in t:
         return MIS_TURNOS
     if "ofrecer" in t or "oferta" in t:
@@ -914,6 +941,140 @@ def _pedir_numero(elegida: Cuenta, ctx: _Contexto, turno, camiones: int, pedido:
              f"{hora_y_dia(numeros[0].vence_en, hoy)}. Cuando llegues, la guardia te ubica en la fila "
              "con ese número. Lo ves también en «Mis turnos».")
     return _menu(elegida, ctx, aviso)
+
+
+# --- Correr turnos por lluvia (infra/059) ------------------------------------------------------
+
+
+def _estados_lluvia(ctx: _Contexto) -> dict[str, EstadoLluvia]:
+    assert ctx.turnos is not None
+    estados = {}
+    for c in ctx.cuentas_turno:
+        e = ctx.turnos.estado_lluvia(c.clientecuit)
+        if e is not None:
+            estados[c.clientecuit] = e
+    return estados
+
+
+def _turno_lluvia_opcion(turno: TurnoParaLluvia, hoy: date) -> str:
+    camiones = "camión" if turno.camiones == 1 else "camiones"
+    return f"{dia_corto(turno.fecha, hoy)} — {NOMBRE_SEDE.get(turno.sede, turno.sede)} ({turno.camiones} {camiones})"
+
+
+def _opciones_lluvia(turnos: list[TurnoParaLluvia], hoy: date) -> list[str]:
+    opciones = [_turno_lluvia_opcion(x, hoy) for x in turnos]
+    return opciones + [TODOS_LOS_TURNOS] if len(turnos) > 1 else opciones
+
+
+def _turnos_para_lluvia(elegida: Cuenta, ctx: _Contexto, aviso: str = "") -> Respuesta:
+    assert ctx.turnos is not None
+    estados = _estados_lluvia(ctx)
+    habilitadas = [c for c, e in estados.items() if e.habilitado]
+    if not habilitadas:
+        return _menu(elegida, ctx, _con_aviso(aviso, LLUVIA_NO_HABILITADO))
+    con_pedidos = [c for c in habilitadas if estados[c].quedan > 0]
+    if not con_pedidos:
+        maximo = max(estados[c].maximo for c in habilitadas)
+        return _menu(elegida, ctx, _con_aviso(aviso, (
+            f"Ya usaste los {maximo} pedidos por lluvia de esta temporada. Si necesitás correr otro turno, "
+            "llamá a la bodega.") if maximo else LLUVIA_NO_HABILITADO))
+    turnos = list(ctx.turnos.turnos_lluvia(con_pedidos))[:VINEDOS_MOSTRADOS]
+    if not turnos:
+        return _menu(elegida, ctx, _con_aviso(aviso, (
+            "Ahora no tenés turnos para correr por lluvia. Se pueden correr los turnos que todavía no "
+            f"entraron, {cuando_se_puede_correr(estados[con_pedidos[0]])}.")))
+    if len(turnos) == 1:
+        return _confirmar_lluvia(elegida, ctx, turnos, estados, aviso)
+    texto = ("¿Qué turno querés correr por lluvia? Pasa al próximo día con lugar en la misma planta "
+             "(sin domingos).")
+    return Respuesta(
+        texto=_con_aviso(aviso, texto),
+        opciones=_opciones_lluvia(turnos, ctx.hoy_turnos),
+        estado=Estado(LLUVIA_TURNO, elegida.clientecuit, None, None, tuple(str(x.turno_id) for x in turnos)),
+    )
+
+
+def _confirmar_lluvia(elegida: Cuenta, ctx: _Contexto, turnos: list[TurnoParaLluvia],
+                      estados: dict[str, EstadoLluvia], aviso: str = "") -> Respuesta:
+    hoy = ctx.hoy_turnos
+    estado = estados.get(turnos[0].clientecuit)
+    dias = estado.dias_busqueda if estado else 6
+    en_dias = "el próximo día hábil" if dias == 1 else f"los próximos {dias} días hábiles"
+    if len(turnos) == 1:
+        x = turnos[0]
+        camiones = "camión" if x.camiones == 1 else "camiones"
+        pregunta = (f"¿Corro por lluvia tu turno de {NOMBRE_SEDE.get(x.sede, x.sede)} del {dia_largo(x.fecha)} "
+                    f"({x.camiones} {camiones})? Pasa al próximo día con lugar en esa planta.")
+    else:
+        lineas = "\n".join(f"• {_turno_lluvia_opcion(x, hoy)}" for x in turnos)
+        pregunta = (f"¿Corro por lluvia estos {len(turnos)} turnos?\n{lineas}\n"
+                    "Cada uno pasa al próximo día con lugar en su planta.")
+    texto = (f"{pregunta}\nSi en {en_dias} no hay lugar, queda suspendido y la bodega te contacta "
+             "para darte un día nuevo.")
+    return Respuesta(
+        texto=_con_aviso(aviso, texto),
+        opciones=[SI_CORRER, NO_CORRER],
+        estado=Estado(LLUVIA_CONFIRMAR, elegida.clientecuit, str(uuid4()), None,
+                      tuple(f"{x.clientecuit}:{x.turno_id}" for x in turnos)),
+    )
+
+
+def _paso_lluvia(t: str, elegida: Cuenta, estado: Estado, ctx: _Contexto) -> Respuesta:
+    assert ctx.turnos is not None
+    if estado.paso == LLUVIA_TURNO:
+        cuits = [c.clientecuit for c in ctx.cuentas_turno]
+        turnos = {str(x.turno_id): x for x in ctx.turnos.turnos_lluvia(cuits)}
+        ids = [i for i in estado.candidatas if i in turnos]
+        if not ids:
+            return _turnos_para_lluvia(elegida, ctx, "Esos turnos ya no se pueden correr.")
+        opciones = _opciones_lluvia([turnos[i] for i in ids], ctx.hoy_turnos)
+        indice = _opcion_elegida(t, opciones)
+        if indice is None:
+            return _turnos_para_lluvia(elegida, ctx, "No entendí el turno.")
+        elegidos = ids if opciones[indice] == TODOS_LOS_TURNOS else [ids[indice]]
+        return _confirmar_lluvia(elegida, ctx, [turnos[i] for i in elegidos], _estados_lluvia(ctx))
+    # LLUVIA_CONFIRMAR
+    respuesta = _opcion_elegida(t, [SI_CORRER, NO_CORRER])
+    if t in _NO or respuesta == 1:
+        return _menu(elegida, ctx, LLUVIA_CANCELADO)
+    if not (t in _SI or respuesta == 0):
+        return Respuesta(texto=f"Respondé «{SI_CORRER}» o «{NO_CORRER}».", opciones=[SI_CORRER, NO_CORRER],
+                         estado=estado)
+    return _correr_lluvia(elegida, estado, ctx)
+
+
+def _correr_lluvia(elegida: Cuenta, estado: Estado, ctx: _Contexto) -> Respuesta:
+    assert ctx.turnos is not None
+    propias = {c.clientecuit for c in ctx.cuentas_turno}
+    por_cuit: dict[str, list[int]] = {}
+    for dato in estado.candidatas:
+        cuit, _, turno = dato.partition(":")
+        if cuit in propias and turno.isdigit():
+            por_cuit.setdefault(cuit, []).append(int(turno))
+    if not por_cuit or not estado.pedido:
+        return _turnos_para_lluvia(elegida, ctx, "Esos turnos ya no se pueden correr.")
+    corridos, problemas = [], []
+    for cuit, ids in por_cuit.items():
+        # Un pedido por cuenta; reintentar el mismo mensaje da lo mismo (la base lo reconoce).
+        pedido = estado.pedido if len(por_cuit) == 1 else str(uuid5(UUID(estado.pedido), cuit))
+        try:
+            corridos += ctx.turnos.correr_por_lluvia(pedido, cuit, ids)
+        except OfertaRechazada as exc:
+            problemas.append(motivo_en_palabras(str(exc)))
+    estados = _estados_lluvia(ctx)
+    partes = []
+    if corridos:
+        dias = next((e.dias_busqueda for c, e in estados.items() if c in por_cuit), 6)
+        partes.append(texto_corridos(corridos, dias))
+    if problemas:
+        partes.append("No pude correr " + ("algunos turnos" if corridos else "el turno") + ": "
+                      + " ".join(dict.fromkeys(problemas)))
+    e = estados.get(next(iter(por_cuit)))
+    if corridos and len(por_cuit) == 1 and e is not None and e.maximo:
+        partes.append("Ya no te quedan pedidos por lluvia esta temporada." if e.quedan == 0 else (
+            f"Te {'queda' if e.quedan == 1 else 'quedan'} {e.quedan} "
+            f"{'pedido' if e.quedan == 1 else 'pedidos'} por lluvia esta temporada."))
+    return _menu(elegida, ctx, "\n\n".join(partes))
 
 
 # --- Mis contactos (infra/050) ---------------------------------------------------------
