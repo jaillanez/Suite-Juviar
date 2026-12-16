@@ -107,6 +107,8 @@ from suite_juviar.plataforma.terceros.api.personal_bot import configurar as conf
 from suite_juviar.plataforma.terceros.api.tablero_fila import NOMBRES as NOMBRES_SEDES
 from suite_juviar.plataforma.terceros.api.tablero_fila import sedes as sedes_fila
 
+from .creditos_capacitacion.api import crear_router as crear_creditos_capacitacion
+from .creditos_capacitacion.armado import construir_creditos
 from .fichadas_reloj import construir_fichadas
 
 
@@ -214,6 +216,9 @@ def construir_routers(rrhh, padron: GestionarPadron | None = None):
             reloj=fichadas_reloj,
         ),
         "fichadas": crear_fichadas(importar_fichadas),
+        # Horas a favor por capacitación fuera del turno: la suite propone y RRHH aprueba.
+        "banco-horas-capacitacion": crear_creditos_capacitacion(construir_creditos(
+            ruta_modulos, novedades_turnos, turnos, fichadas_reloj, fuente_legajos, legajo.correo_de)),
         # Pública, sin sesión: el celular de quien asiste registra la asistencia con el QR del dictado.
         # Confirma legajo y DNI contra la misma fuente de personal que Legajo.
         "asistencia-qr": crear_router_asistencia_qr(ruta_modulos, fuente_legajos.obtener),
