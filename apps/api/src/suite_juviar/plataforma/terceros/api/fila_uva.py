@@ -159,6 +159,44 @@ def guardar_planta(sede: str, entrada: ParametrosPlanta, sesion: GestionaTurnos)
     )
 
 
+# --- Lectura de la patente con la cámara del portón (infra/060) --------------------------------
+
+LECTOR_POR_DEFECTO = {"activo": True, "confianza_minima": 70, "candidatos": 3}
+
+
+@router.get("/fila-parametros/lector-patente")
+def leer_lector_patente(_: GestionaTurnos):
+    """Por planta: si la guardia puede leer la patente con la cámara, qué tan segura tiene que
+    ser la lectura para proponer un camión y cuántos parecidos se muestran."""
+    lista = sedes()
+    guardados = {p["sede"]: p for p in _leer(
+        "SELECT sede, activo, confianza_minima, candidatos, actualizado_por, actualizado_en "
+        "FROM fila.parametro_lector_patente WHERE sede = ANY(%(sedes)s)", {"sedes": lista})}
+    return [{
+        "sede": s, "nombre": NOMBRES.get(s, s.replace("-", " ").title()),
+        **LECTOR_POR_DEFECTO, "actualizado_por": None, "actualizado_en": None,
+        **{k: v for k, v in (guardados.get(s) or {}).items() if k != "sede"},
+        "por_defecto": s not in guardados,
+    } for s in lista]
+
+
+class ParametrosLectorPatente(BaseModel):
+    activo: bool
+    confianza_minima: int = Field(ge=0, le=100)
+    candidatos: int = Field(ge=1, le=10)
+
+
+@router.put("/fila-parametros/plantas/{sede}/lector-patente")
+def guardar_lector_patente(sede: str, entrada: ParametrosLectorPatente, sesion: GestionaTurnos):
+    _sede_valida(sede)
+    return _escribir(
+        """SELECT sede, activo, confianza_minima, candidatos, actualizado_por, actualizado_en
+             FROM fila.fijar_parametro_lector_patente(%(sede)s, %(a)s, %(c)s, %(n)s, %(actor)s)""",
+        {"sede": sede, "a": entrada.activo, "c": entrada.confianza_minima, "n": entrada.candidatos,
+         "actor": sesion.actor},
+    )
+
+
 # --- Planillas -------------------------------------------------------------------------------
 
 
