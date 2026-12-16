@@ -124,6 +124,30 @@ class Candidata:
                 **self.datos}
 
 
+# La misma traducción la hace la base con translate(patente, 'OIBS', '0185') al filtrar.
+_A_CANONICA = str.maketrans("OIBS", "0185")
+
+
+def canonica(patente: str) -> str:
+    """La patente con cada gemelo llevado a su número: ZZ9S9ZZ y ZZ959ZZ dan lo mismo."""
+    return limpiar(patente).translate(_A_CANONICA)
+
+
+def fragmentos(lecturas: Iterable[str]) -> dict[str, list[str]]:
+    """Primeros 3, últimos 3 y del 3.º al 5.º carácter (en forma canónica) de cada lectura. La base
+    sólo trae las patentes que comparten alguno: con hasta dos caracteres mal leídos casi
+    siempre queda uno entero, y así no se compara contra todo el historial."""
+    salida: dict[str, list[str]] = {"inicio": [], "fin": [], "medio": []}
+    for lectura in lecturas:
+        c = canonica(lectura)
+        if len(c) < 5:
+            continue
+        for clave, trozo in (("inicio", c[:3]), ("fin", c[-3:]), ("medio", c[2:5])):
+            if trozo not in salida[clave]:
+                salida[clave].append(trozo)
+    return salida
+
+
 def lecturas_posibles(leida: str | None, alternativas: Iterable[str] = ()) -> list[str]:
     """La lectura, su corrección por formato y las alternativas, limpias y sin repetir."""
     salida: list[str] = []

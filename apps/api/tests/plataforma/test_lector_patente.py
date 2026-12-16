@@ -19,9 +19,11 @@ from modulos.fila.patente import (
     Conocida,
     PatenteInvalida,
     buscar,
+    canonica,
     corregir,
     distancia,
     es_valida,
+    fragmentos,
     lecturas_posibles,
     limpiar,
     normalizar,
@@ -88,6 +90,24 @@ def test_distancia_y_parecido():
 @pytest.mark.parametrize(("a", "b"), [("0", "O"), ("1", "I"), ("8", "B"), ("5", "S")])
 def test_las_cuatro_confusiones_valen_en_los_dos_sentidos(a, b):
     assert distancia(a, b) == distancia(b, a) == COSTO_CONFUSION
+
+
+def test_fragmentos_para_filtrar_en_la_base():
+    assert canonica("zz-9s9-zz") == canonica("ZZ959ZZ") == "ZZ959ZZ"
+    assert canonica("OIBS") == "0185"
+    assert fragmentos(["AB123CD", "AB123C0", "ZZ"]) == {
+        "inicio": ["A81"], "fin": ["3CD", "3C0"], "medio": ["123"]}
+    assert fragmentos([]) == {"inicio": [], "fin": [], "medio": []}
+
+
+def test_con_dos_errores_algun_fragmento_coincide():
+    """Lo que filtra la base no deja afuera una patente que buscar() mostraría."""
+    real = "ZZ999ZZ"
+    for leida in ("XZ999ZY", "ZZ9X9ZZ", "QQ999ZZ", "ZZ999QQ", "ZZ99ZZ", "Z999ZZ"):
+        if parecido(leida, real) < 0.7:
+            continue
+        f, c = fragmentos([leida]), canonica(real)
+        assert c[:3] in f["inicio"] or c[-3:] in f["fin"] or c[2:5] in f["medio"], leida
 
 
 def test_lecturas_posibles_sin_repetir():
@@ -243,7 +263,8 @@ class Repositorio:
     def parametros_lector_patente(self, sede):
         return {**PARAMETROS, "activo": self.activo}
 
-    def conocidas_para_patente(self, sede, hoy):
+    def conocidas_para_patente(self, sede, hoy, lecturas):
+        self.pedidas = getattr(self, "pedidas", []) + [(sede, lecturas)]
         return [Conocida("ZZ999ZZ", "pendiente", {"viaje_id": 3, "estado": "pendiente"})]
 
     def anotar_lectura_patente(self, sede, actor, detalle):
@@ -316,6 +337,37 @@ def test_tope_de_lecturas_por_guardia(consola, monkeypatch):
     monkeypatch.setattr(fila, "limite_lectura_patente", fila.LimitePorOrigen(2, 600))
     assert [_leer(c).status_code for _ in range(3)] == [200, 200, 429]
     assert len(leidas) == 2
+
+
+def test_cambiar_de_bodega_no_saltea_el_tope(consola, monkeypatch):
+    """El tope es del guardia (o del equipo, con la clave compartida), no de la bodega."""
+    c, _, leidas = consola
+    monkeypatch.setattr(fila, "limite_lectura_patente", fila.LimitePorOrigen(2, 600))
+    assert [_leer(c, sede=s).status_code for s in ("chimbas", "lavalle", "media-agua")] == [200, 200, 429]
+    assert len(leidas) == 2
+    monkeypatch.setattr(fila, "limite_lectura_patente", fila.LimitePorOrigen(1, 600))
+    assert [_leer(c, token="L" * 40, sede="lavalle").status_code for _ in range(2)] == [200, 429]
+
+
+def test_bodega_desconocida_no_llega_a_la_base(consola):
+    c, repo, leidas = consola
+    repo.parametros_lector_patente = lambda sede: pytest.fail("no tenía que leer parámetros")
+    assert _leer(c, sede="otra-bodega").status_code == 404
+    assert c.get("/api/guardia/otra-bodega", headers={"x-guardia-token": TOKEN}).json()["lector_patente"] is False
+    assert fila._cache_lector == {} and leidas == []
+
+
+def test_la_cache_del_boton_no_crece(consola):
+    c, _, _ = consola
+    fila._cache_lector.update({f"x{i}": (0.0, True) for i in range(60)})
+    c.get("/api/guardia/chimbas", headers={"x-guardia-token": TOKEN})
+    assert set(fila._cache_lector) == {"chimbas"}
+
+
+def test_la_base_recibe_las_lecturas_para_filtrar(consola):
+    c, repo, _ = consola
+    assert _leer(c).status_code == 200
+    assert repo.pedidas == [("chimbas", ["ZZ999ZZ"])]
 
 
 def test_si_el_lector_falla_se_explica(consola, monkeypatch):

@@ -17,7 +17,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from modulos.fila.cupo import SinCupo
-from modulos.fila.patente import PatenteInvalida
+from modulos.fila.patente import PatenteInvalida, lecturas_posibles
 
 from . import lector_patente
 from .guardias import ClaveInvalida, Sesion
@@ -490,10 +490,24 @@ SEGUNDOS_CACHE_LECTOR = 60
 _cache_lector: dict[str, tuple[float, bool]] = {}
 
 
+def sedes_fila() -> frozenset[str]:
+    """Las bodegas con fila (las mismas que Gestión, SJ_FILA_SEDES)."""
+    valor = os.environ.get("FILA_SEDES") or os.environ.get("SJ_FILA_SEDES") or "chimbas,lavalle,media-agua"
+    return frozenset(s.strip() for s in valor.split(",") if s.strip())
+
+
+def quien_lee(sesion: Sesion, request: Request) -> str:
+    """A quién se le cuenta el tope de lecturas: el guardia (en cualquier bodega). Con la clave
+    compartida de transición no hay usuario: se cuenta por equipo."""
+    if sesion.sede == "*":
+        return "ip:" + (request.client.host if request.client else "desconocida")
+    return "guardia:" + sesion.usuario
+
+
 def lector_activo(repositorio: RepositorioFila, sede: str) -> bool:
     """Si la consola muestra «Leer patente»: hay clave de DeepSeek y la bodega no lo apagó.
     Se mira poco (la consola pide el tablero cada 10 segundos)."""
-    if not lector_patente.disponible():
+    if not lector_patente.disponible() or sede not in sedes_fila():
         return False
     guardado = _cache_lector.get(sede)
     if guardado and time.monotonic() - guardado[0] < SEGUNDOS_CACHE_LECTOR:
@@ -503,6 +517,8 @@ def lector_activo(repositorio: RepositorioFila, sede: str) -> bool:
     except psycopg.Error:
         log.warning("no se pudieron leer los parámetros de la lectura de patente", exc_info=True)
         return False
+    if len(_cache_lector) > 50:  # sólo hay unas pocas sedes; por las dudas nunca crece
+        _cache_lector.clear()
     _cache_lector[sede] = (time.monotonic(), activo)
     return activo
 
@@ -511,6 +527,8 @@ def lector_activo(repositorio: RepositorioFila, sede: str) -> bool:
 async def leer_patente(sede: SedeEnRuta, request: Request, sesion: Guardia, repositorio: GuardiaRepoDep):
     """Lee la patente de la foto y la compara con los camiones de hoy. No da entrada a nadie: la
     consola le propone el camión al guardia y él confirma con los botones de siempre."""
+    if sede not in sedes_fila():
+        raise HTTPException(404, "bodega inexistente")
     if not sesion.puede_operar(sede):
         raise HTTPException(403, "la sesión no corresponde a esta sede")
     if not lector_patente.disponible():
@@ -518,7 +536,7 @@ async def leer_patente(sede: SedeEnRuta, request: Request, sesion: Guardia, repo
     parametros = await run_in_threadpool(repositorio.parametros_lector_patente, sede)
     if not parametros["activo"]:
         raise HTTPException(409, "La lectura de patentes está apagada en esta bodega. Se prende en Gestión → Parámetros.")
-    if not limite_lectura_patente.permitir(f"{sesion.usuario}@{sede}"):
+    if not limite_lectura_patente.permitir(quien_lee(sesion, request)):
         raise HTTPException(429, "Se leyeron muchas patentes seguidas. Esperá unos minutos o buscá el camión en la lista.")
     contenido, tipo = await _foto_del_pedido(request)
     try:
@@ -528,8 +546,9 @@ async def leer_patente(sede: SedeEnRuta, request: Request, sesion: Guardia, repo
     finally:
         del contenido  # la foto no se guarda: se descarta apenas vuelve la lectura
     hoy = datetime.now(UTC).astimezone(ZONA_OPERATIVA).date()
-    conocidas = await run_in_threadpool(repositorio.conocidas_para_patente, sede, hoy)
-    salida = lector_patente.resultado(lectura, conocidas, parametros)
+    lecturas = lecturas_posibles(lectura.patente, lectura.alternativas)
+    conocidas = await run_in_threadpool(repositorio.conocidas_para_patente, sede, hoy, lecturas)
+    salida = await run_in_threadpool(lector_patente.resultado, lectura, conocidas, parametros)
     await run_in_threadpool(repositorio.anotar_lectura_patente, sede, sesion.actor, {
         "motor": "deepseek", "leida": salida["leida"], "confianza": salida["confianza"],
         "propuesta": (salida["propuesta"] or {}).get("patente"), "candidatos": len(salida["candidatos"]),

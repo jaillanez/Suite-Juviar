@@ -22,7 +22,7 @@ from modulos.fila.organica import (
     es_organico,
     recibida_como,
 )
-from modulos.fila.patente import Conocida, normalizar
+from modulos.fila.patente import Conocida, fragmentos, normalizar
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
@@ -779,20 +779,24 @@ class RepositorioFila:
             fila = None
         return dict(fila) if fila else dict(PARAMETROS_POR_DEFECTO)
 
-    def conocidas_para_patente(self, sede: str, hoy: date) -> list[Conocida]:
-        """Con qué se compara la lectura: los camiones de hoy en la fila de esta bodega y las
-        patentes que ya vinieron (viajes anteriores y fila.vehiculo), marcando las de los
-        productores que tienen turno hoy acá."""
+    MAXIMO_HISTORIAL_PATENTES = 2000
+
+    def conocidas_para_patente(self, sede: str, hoy: date, lecturas: list[str]) -> list[Conocida]:
+        """Con qué se compara la lectura, siempre de esta bodega: los camiones de hoy en su fila
+        y las patentes que ya vinieron a ella (viajes anteriores y, de esas, fila.vehiculo),
+        marcando las de los productores que tienen turno hoy acá. Del historial sólo se traen
+        las patentes que comparten un trozo con alguna lectura (``fragmentos``)."""
+        trozos = fragmentos(lecturas)
         with self.conexion() as cn:
             viajes = cn.execute(
                 """SELECT id,patente,estado,numero_dia,productor_texto FROM fila.viaje
                    WHERE sede=%s AND estado IN ('pendiente','en_espera','llamado','en_bascula')""",
                 (sede,),
             ).fetchall()
-            anteriores = cn.execute(
+            anteriores = [] if not trozos["inicio"] else cn.execute(
                 """WITH hist AS (
                        SELECT DISTINCT ON (patente) patente,clientecuit FROM fila.viaje
-                        WHERE clientecuit IS NOT NULL AND estado<>'cancelado'
+                        WHERE sede=%(sede)s AND clientecuit IS NOT NULL AND estado<>'cancelado'
                           AND registrado_en > now() - interval '400 days'
                         ORDER BY patente,registrado_en DESC),
                    todas AS (
@@ -800,16 +804,22 @@ class RepositorioFila:
                        UNION ALL
                        SELECT v.patente,v.ultimo_clientecuit FROM fila.vehiculo v
                         WHERE v.ultimo_clientecuit IS NOT NULL
-                          AND NOT EXISTS (SELECT 1 FROM hist h WHERE h.patente=v.patente)),
+                          AND NOT EXISTS (SELECT 1 FROM hist h WHERE h.patente=v.patente)
+                          AND EXISTS (SELECT 1 FROM fila.viaje x
+                                       WHERE x.patente=v.patente AND x.sede=%(sede)s)),
+                   parecidas AS (
+                       SELECT patente,clientecuit,translate(patente,'OIBS','0185') c FROM todas),
                    con_turno AS (
                        SELECT DISTINCT clientecuit FROM fila.turno
                         WHERE sede=%(sede)s AND fecha=%(hoy)s AND estado='activo'
                           AND camiones_usados<camiones)
                    SELECT t.patente,t.clientecuit,p.razonsocial,COALESCE(p.codigos,'{}') codigos,
                           EXISTS (SELECT 1 FROM con_turno c WHERE c.clientecuit=t.clientecuit) turno_hoy
-                   FROM todas t LEFT JOIN fila.productor p ON p.clientecuit=t.clientecuit
-                   LIMIT 20000""",
-                {"sede": sede, "hoy": hoy},
+                   FROM parecidas t LEFT JOIN fila.productor p ON p.clientecuit=t.clientecuit
+                   WHERE left(t.c,3)=ANY(%(inicio)s) OR right(t.c,3)=ANY(%(fin)s)
+                      OR substr(t.c,3,3)=ANY(%(medio)s)
+                   LIMIT %(maximo)s""",
+                {"sede": sede, "hoy": hoy, **trozos, "maximo": self.MAXIMO_HISTORIAL_PATENTES},
             ).fetchall()
         conocidas = [
             Conocida(v["patente"], "pendiente" if v["estado"] == "pendiente" else "en_fila", {
