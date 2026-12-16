@@ -232,3 +232,85 @@ def hora_y_dia(momento: datetime, hoy: date) -> str:
     else:
         cuando = f"el {dia_largo(dia)}"
     return f"{cuando} a las {local:%H:%M}"
+
+
+# --- Correr turnos por lluvia (infra/059) -------------------------------------------------------
+# El productor pide correr uno o todos sus turnos que todavía no entraron. La base los pasa al
+# primer día hábil con lugar de la misma planta (o los deja «Para reasignar» si no hay) y
+# comprueba el celular, la cuenta y los límites de Parámetros; acá sólo se arma la conversación.
+
+
+@dataclass(frozen=True)
+class EstadoLluvia:
+    habilitado: bool
+    usados: int
+    maximo: int
+    permite_hoy: bool
+    hora_limite: int
+    dias_busqueda: int
+
+    @property
+    def quedan(self) -> int:
+        return max(0, self.maximo - self.usados)
+
+
+@dataclass(frozen=True)
+class TurnoParaLluvia:
+    turno_id: int
+    sede: str
+    fecha: date
+    clientecuit: str
+    camiones: int
+    kg_por_camion: int
+    organica: bool = False
+
+
+@dataclass(frozen=True)
+class TurnoCorrido:
+    turno_id: int
+    sede: str
+    fecha_original: date
+    fecha_nueva: date | None        # None: no hubo lugar, queda «Para reasignar»
+    numeros_anulados: int = 0
+
+
+class Lluvia(Protocol):
+    """Lo que suma infra/059. Opcional, como ``Fase3``: el diálogo lo usa si el repositorio lo tiene."""
+
+    def estado_lluvia(self, clientecuit: str) -> EstadoLluvia | None: ...
+
+    def turnos_lluvia(self, clientecuits: list[str]) -> list[TurnoParaLluvia]: ...
+
+    def correr_por_lluvia(self, pedido: str, clientecuit: str, turnos: list[int]) -> list[TurnoCorrido]: ...
+
+
+def cuando_se_puede_correr(estado: EstadoLluvia) -> str:
+    """«de mañana en adelante (el de hoy, hasta las 10:00)»."""
+    if not estado.permite_hoy:
+        return "de mañana en adelante (el de hoy, no)"
+    return f"de mañana en adelante (el de hoy, hasta las {estado.hora_limite:02d}:00)"
+
+
+def texto_corridos(corridos: list[TurnoCorrido], dias_busqueda: int) -> str:
+    """Lo que se le contesta al productor después de correr sus turnos."""
+    movidos = [c for c in corridos if c.fecha_nueva is not None]
+    sin_lugar = [c for c in corridos if c.fecha_nueva is None]
+    partes = []
+    if len(movidos) == 1 and not sin_lugar:
+        c = movidos[0]
+        partes.append(f"Listo. Por la lluvia pasé tu turno de {NOMBRE_SEDE.get(c.sede, c.sede)} del "
+                      f"{dia_largo(c.fecha_original)} al {dia_largo(c.fecha_nueva)}.")
+    elif movidos:
+        lineas = "\n".join(f"• {NOMBRE_SEDE.get(c.sede, c.sede)}: del {dia_largo(c.fecha_original)} al "
+                           f"{dia_largo(c.fecha_nueva)}" for c in movidos)
+        partes.append(f"Listo. Por la lluvia pasé tus turnos:\n{lineas}")
+    if sin_lugar:
+        dias = "día hábil" if dias_busqueda == 1 else f"{dias_busqueda} días hábiles"
+        lineas = "\n".join(f"• {NOMBRE_SEDE.get(c.sede, c.sede)}, {dia_largo(c.fecha_original)}" for c in sin_lugar)
+        partes.append(f"En los próximos {dias} no hay lugar para:\n{lineas}\n"
+                      "Los suspendí y la bodega te va a contactar para darte un día nuevo.")
+    if any(c.numeros_anulados for c in corridos):
+        partes.append("El número de orden que tenías para ese día quedó sin efecto: pedí uno nuevo cuando "
+                      "se acerque el día nuevo.")
+    partes.append("La bodega ya está avisada. Lo ves en «Mis turnos».")
+    return "\n\n".join(partes)

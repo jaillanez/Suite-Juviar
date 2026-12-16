@@ -87,3 +87,93 @@ def reubicar(turnos: list[TurnoLluvia], libre: dict[date, int | None], fecha: da
             queda[destino] -= t.kg
         movimientos.append(Movimiento(t, destino))
     return movimientos
+
+
+# --- Lluvia por zona (infra/059) -------------------------------------------------------------
+
+
+def _clave_zona(zona: str | None) -> str:
+    return " ".join((zona or "").split()).casefold()
+
+
+def filtrar_por_zona(turnos: list[dict], zona_de: dict[str, str], zonas: list[str]) -> tuple[list[dict], list[dict]]:
+    """Los turnos de los productores de esas zonas (sin importar mayúsculas ni espacios) y, aparte,
+    los de productores «Sin zona» de ese día, para que la bodega los complete antes de confirmar.
+    ``zona_de`` es la zona de cada CUIT; sin zonas elegidas, son todos (día entero)."""
+    if not zonas:
+        return list(turnos), []
+    elegidas = {_clave_zona(z) for z in zonas}
+    dentro = [t for t in turnos if _clave_zona(zona_de.get(t["clientecuit"])) in elegidas]
+    sin_zona = [t for t in turnos if not zona_de.get(t["clientecuit"])]
+    return dentro, sin_zona
+
+
+def zonas_limpias(zonas: list[str]) -> list[str]:
+    """Sin espacios de más ni repetidas (sin importar mayúsculas), en el orden en que vienen. Igual
+    que fila.fijar_parametro_lluvia_general."""
+    vistas, salida = set(), []
+    for z in zonas:
+        limpia = " ".join(z.split())
+        if limpia and _clave_zona(limpia) not in vistas:
+            vistas.add(_clave_zona(limpia))
+            salida.append(limpia)
+    return salida
+
+
+# --- Pedido del productor por el bot (infra/059) -----------------------------------------------
+# La base hace el movimiento (fila.bot_correr_por_lluvia, en una sola transacción); esto es la
+# misma regla sin base, para las pruebas y para que Gestión muestre los días con lugar.
+
+ZONAS_DEFECTO = (
+    "Sarmiento", "Albardón", "Pocito", "25 de Mayo", "Caucete", "San Martín", "Angaco", "9 de Julio",
+    "Rawson", "Chimbas", "Santa Lucía", "Rivadavia", "Ullum", "Zonda", "Calingasta", "Jáchal", "Iglesia",
+    "Valle Fértil",
+)
+PEDIDO_DIAS_DEFECTO = 6
+PEDIDO_HORA_LIMITE_DEFECTO = 10
+PEDIDOS_POR_TEMPORADA_DEFECTO = 3
+
+
+@dataclass(frozen=True)
+class LimitesPedido:
+    habilitado: bool = True
+    dias_busqueda: int = PEDIDO_DIAS_DEFECTO
+    permite_hoy: bool = True
+    hora_limite_hoy: int = PEDIDO_HORA_LIMITE_DEFECTO   # el de hoy, antes de esa hora
+    pedidos_por_temporada: int = PEDIDOS_POR_TEMPORADA_DEFECTO
+
+
+def se_puede_correr(fecha: date, hoy: date, hora: int, limites: LimitesPedido) -> bool:
+    """Un turno sin camiones descargados se puede correr si es de mañana en adelante, o de hoy
+    antes de la hora límite (si los parámetros lo dejan)."""
+    if not limites.habilitado or fecha < hoy:
+        return False
+    return fecha > hoy or (limites.permite_hoy and hora < limites.hora_limite_hoy)
+
+
+def quedan_pedidos(usados: int, limites: LimitesPedido) -> int:
+    return max(0, limites.pedidos_por_temporada - usados)
+
+
+def primer_dia_con_lugar(desde: date, kg: int, libre: dict[date, int | None], dias: int) -> date | None:
+    """El primer día hábil después de ``desde`` (sin domingos, hasta ``dias`` días hábiles) que tiene
+    lugar para ``kg``. Un día sin capacidad definida (None) no se usa."""
+    for d in dias_siguientes(desde, dias):
+        if libre.get(d) is not None and libre[d] >= kg:
+            return d
+    return None
+
+
+def correr_pedido(turnos: list[TurnoLluvia], fecha_de: dict[int, date], libre: dict[date, int | None],
+                  dias: int) -> list[Movimiento]:
+    """Lo que hace la base con el pedido del productor, de una sola planta: cada turno al primer día
+    hábil siguiente al suyo con lugar, primero la orgánica y después en el orden en que se anotaron
+    (``turnos`` viene en ese orden). Cada turno que entra descuenta su lugar para los siguientes."""
+    queda = dict(libre)
+    movimientos = []
+    for t in sorted(en_orden(turnos), key=lambda x: fecha_de[x.id]):
+        destino = primer_dia_con_lugar(fecha_de[t.id], t.kg, queda, dias)
+        if destino is not None:
+            queda[destino] = (queda[destino] or 0) - t.kg
+        movimientos.append(Movimiento(t, destino))
+    return movimientos

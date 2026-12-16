@@ -14,7 +14,17 @@ from .archivos import Archivo
 from .contactos import ContactoRechazado, ContactoVinculado, Invitacion
 from .dialogo import MINUTOS_SESION, Cuenta, Estado, IdentificacionBloqueada
 from .meta import EstadoEnvio, MensajeEntrante
-from .turnos import Borrador, NumeroOrden, OfertaRechazada, OfertaVigente, TurnoParaNumero, TurnoVigente
+from .turnos import (
+    Borrador,
+    EstadoLluvia,
+    NumeroOrden,
+    OfertaRechazada,
+    OfertaVigente,
+    TurnoCorrido,
+    TurnoParaLluvia,
+    TurnoParaNumero,
+    TurnoVigente,
+)
 
 
 class RepositorioWebhook:
@@ -667,6 +677,40 @@ class TurnosBot:
             filas = conexion.execute("SELECT * FROM fila.bot_numeros(%s, %s)",
                                      (self._telefono, clientecuits)).fetchall()
         return [_numero(f) for f in filas]
+
+    # --- Correr turnos por lluvia (infra/059): la base comprueba el celular y la cuenta ---------
+
+    def estado_lluvia(self, clientecuit: str) -> EstadoLluvia | None:
+        try:
+            with self._conexion() as conexion:
+                fila = conexion.execute("SELECT * FROM fila.bot_lluvia_estado(%s, %s)",
+                                        (self._telefono, clientecuit)).fetchone()
+        except psycopg.errors.UndefinedFunction:  # base sin infra/059
+            return None
+        if not fila:
+            return None
+        return EstadoLluvia(bool(fila["habilitado"]), int(fila["usados"]), int(fila["maximo"]),
+                            bool(fila["permite_hoy"]), int(fila["hora_limite"]), int(fila["dias_busqueda"]))
+
+    def turnos_lluvia(self, clientecuits: list[str]) -> list[TurnoParaLluvia]:
+        resultado: list[TurnoParaLluvia] = []
+        with self._conexion() as conexion:
+            for cuit in clientecuits:
+                for f in conexion.execute("SELECT * FROM fila.bot_turnos_lluvia(%s, %s)",
+                                          (self._telefono, cuit)).fetchall():
+                    resultado.append(TurnoParaLluvia(f["turno_id"], f["sede"], f["fecha"], cuit, f["camiones"],
+                                                     f["kg_por_camion"], bool(f["organica"])))
+        return sorted(resultado, key=lambda x: (x.fecha, x.sede, x.turno_id))
+
+    def correr_por_lluvia(self, pedido: str, clientecuit: str, turnos: list[int]) -> list[TurnoCorrido]:
+        try:
+            with self._conexion() as conexion:
+                filas = conexion.execute("SELECT * FROM fila.bot_correr_por_lluvia(%s, %s, %s, %s::bigint[])",
+                                         (pedido, self._telefono, clientecuit, turnos)).fetchall()
+        except psycopg.errors.RaiseException as exc:
+            raise OfertaRechazada(exc.diag.message_primary or "") from exc
+        return [TurnoCorrido(f["turno_id"], f["sede"], f["fecha_original"], f["fecha_nueva"],
+                             int(f["numeros_anulados"] or 0)) for f in filas]
 
     def variedades(self, clientecuit: str) -> list[str]:
         with self._conexion() as conexion:
