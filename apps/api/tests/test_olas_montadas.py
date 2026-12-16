@@ -11,6 +11,7 @@ def test_los_seis_modulos_exponen_routers_persistentes(monkeypatch, tmp_path):
     assert set(routers) == {
         "epp-analitica", "legajo", "salud", "turnos", "seleccion", "capacitaciones", "parametros", "activos", "mosto",
         "controles-arca", "rrhh-whatsapp", "asistencia-qr", "padron", "rrhh-epp-precios", "cartelera", "fichadas",
+        "banco-horas-capacitacion",
     }
     assert all(isinstance(router, APIRouter) for router in routers.values())
     assert all(router.routes for router in routers.values())

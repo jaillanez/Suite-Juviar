@@ -5,6 +5,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { api, descargarArchivo } from "@/lib/api";
 import { hoyLocal, rangoMesActual } from "@/lib/fechas";
 import { ErrorVisible, FormularioVentana, Pestanas, Tabla, Vacio } from "./compartidos";
+import { PropuestasCapacitacion } from "./banco-propuestas";
 
 type Parametros = { tope_cambios_mes: number; vencimiento_horas_dias: number | null; motivos_permiso: string[]; origenes_credito: string[]; permiso_con_goce_por_defecto: boolean; actualizado_por: string | null; actualizado_en: string | null };
 type Persona = { legajo: string; nombre: string; sector: string; empresa: string; turno_desde: string | null; turno_hasta: string | null; cambios_del_mes: number; tope_cambios_mes: number };
@@ -126,7 +127,7 @@ export function CambiosDeTurno({ puedePedir, puedeAprobar, puedeExceptuar }: { p
 
 export function BancoDeHoras() {
   const parametros = useParametros();
-  const [vista, setVista] = useState<"saldos" | "persona">("saldos");
+  const [vista, setVista] = useState<"saldos" | "persona" | "propuestas">("saldos");
   const [filtro, setFiltro] = useState({ sector: "", empresa: "" }); const [saldos, setSaldos] = useState<Saldo[]>([]);
   const [legajo, setLegajo] = useState(""); const [detalle, setDetalle] = useState<{ saldo: Saldo; movimientos: Movimiento[] } | null>(null);
   const [error, setError] = useState(""); const [mensaje, setMensaje] = useState("");
@@ -159,9 +160,10 @@ export function BancoDeHoras() {
   return <>
     {error && <ErrorVisible mensaje={error} />}{mensaje && <div className="aviso-exito" role="status">{mensaje}</div>}
     <section className="tarjeta">
-      <div className="titulo-fila"><div><h2>Banco de horas</h2><p className="ayuda">Horas a favor por capacitación fuera de horario, feriados trabajados u otros motivos, y su devolución en francos. {parametros?.vencimiento_horas_dias ? `Las horas vencen a los ${parametros.vencimiento_horas_dias} días.` : "Las horas no vencen."} Nada se acredita solo.</p></div>
+      <div className="titulo-fila"><div><h2>Banco de horas</h2><p className="ayuda">Horas a favor por capacitación fuera de horario, feriados trabajados u otros motivos, y su devolución en francos. {parametros?.vencimiento_horas_dias ? `Las horas vencen a los ${parametros.vencimiento_horas_dias} días.` : "Las horas no vencen."} Nada se acredita solo: las horas que propone el reloj se aprueban en «Propuestas de capacitación».</p></div>
         <div className="acciones-inlinea"><button className="primario" onClick={() => { setOrigen(""); setVentana("credito"); }}>Acreditar horas</button><button onClick={() => setVentana("debito")}>Registrar devolución</button></div></div>
-      <Pestanas chica activa={vista} cambiar={v => v === "persona" ? void verPersona(legajo) : setVista(v)} opciones={[["saldos", "Saldos"], ["persona", "Historial por persona"]] as const} />
+      <Pestanas chica activa={vista} cambiar={v => v === "persona" ? void verPersona(legajo) : setVista(v)} opciones={[["saldos", "Saldos"], ["persona", "Historial por persona"], ["propuestas", "Propuestas de capacitación"]] as const} />
+      {vista === "propuestas" && <PropuestasCapacitacion />}
       {vista === "saldos" && <>
         <form className="form-grid" onSubmit={e => { e.preventDefault(); const f = new FormData(e.currentTarget); setFiltro({ sector: String(f.get("sector") || ""), empresa: String(f.get("empresa") || "") }); }}>
           <label>Sector<input name="sector" defaultValue={filtro.sector} /></label><label>Empresa<select name="empresa" defaultValue={filtro.empresa}><option value="">Todas</option><option>ENAV</option><option>JUVIAR</option></select></label>

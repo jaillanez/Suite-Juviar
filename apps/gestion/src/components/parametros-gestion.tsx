@@ -14,6 +14,7 @@ import { ParametrosTurnos } from "./turnos-novedades";
 import { ParametrosFilaUva } from "./fila-uva";
 import { ParametrosPadron } from "./padron-gestion";
 import { ParametrosFichadas } from "./fichadas-reloj";
+import { ParametrosCreditosCapacitacion } from "./banco-propuestas";
 import { ParametrosExamenes } from "./examenes-gestion";
 import { ParametrosPreciosEpp } from "./precios-epp";
 import { ParametrosCartelera } from "./cartelera-gestion";
@@ -220,7 +221,7 @@ function CelularSinSenal() {
   </section>;
 }
 
-const PESTANAS = [["correo", "Correo de RRHH"], ["rrhh", "Legajo y capacitaciones"], ["nexus", "Excel de Nexus"], ["reloj", "Reloj y fichadas"], ["examenes", "Exámenes periódicos"], ["precios-epp", "Precios de EPP"], ["remitos", "Remitos"], ["preventivo", "Mantenimiento preventivo"], ["costos", "Costos de equipos"], ["centros", "Centros de costos"], ["ordenes", "Órdenes de trabajo"], ["panol", "Pañol"], ["mosto", "Mosto"], ["arca", "Controles ARCA"], ["micro", "Micro del personal"], ["cartelera", "Cartelera"], ["turnos", "Turnos y permisos"], ["fila", "Fila de uva"], ["celular", "Celular sin señal"], ["impresora", "Impresora de etiquetas"]] as const;
+const PESTANAS = [["correo", "Correo de RRHH"], ["rrhh", "Legajo y capacitaciones"], ["nexus", "Excel de Nexus"], ["reloj", "Reloj y fichadas"], ["examenes", "Exámenes periódicos"], ["precios-epp", "Precios de EPP"], ["remitos", "Remitos"], ["preventivo", "Mantenimiento preventivo"], ["costos", "Costos de equipos"], ["centros", "Centros de costos"], ["ordenes", "Órdenes de trabajo"], ["panol", "Pañol"], ["mosto", "Mosto"], ["arca", "Controles ARCA"], ["micro", "Micro del personal"], ["cartelera", "Cartelera"], ["turnos", "Turnos y permisos"], ["creditos", "Horas por capacitación"], ["fila", "Fila de uva"], ["celular", "Celular sin señal"], ["impresora", "Impresora de etiquetas"]] as const;
 type Pestana = (typeof PESTANAS)[number][0];
 
 export function ParametrosGestion() {
@@ -244,6 +245,7 @@ export function ParametrosGestion() {
     {pestana === "micro" && <MicroPersonal />}
     {pestana === "cartelera" && <ParametrosCartelera />}
     {pestana === "turnos" && <ParametrosTurnos />}
+    {pestana === "creditos" && <ParametrosCreditosCapacitacion />}
     {pestana === "fila" && <ParametrosFilaUva />}
     {pestana === "celular" && <CelularSinSenal />}
     {pestana === "impresora" && <ImpresoraEtiquetas />}
