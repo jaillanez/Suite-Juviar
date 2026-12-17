@@ -26,6 +26,7 @@ from ..application.extraccion import ExtraerDatosCV
 from ..application.genero import FEMENINO, MASCULINO, genero_de
 from ..application.ingesta import IngestarCVs
 from ..application.lectura_ia import LeerCVsConIA
+from ..application.proceso import ProcesoSeleccion
 from ..application.ranking import EvaluarBusqueda, ordenar_resultados
 from ..application.whatsapp import IncorporarCVWhatsapp
 from ..domain.modelos import (
@@ -64,6 +65,7 @@ from ..infrastructure.sqlite import (
     historial_estados_sqlite,
     lecturas_ia_errores_sqlite,
 )
+from .proceso import agregar_rutas, construir_proceso
 
 
 class BusquedaEntrada(BaseModel):
@@ -193,7 +195,8 @@ def _al_incorporar(ruta_base: str, entorno: str):
     return encolar
 
 
-def crear_router(perfiles, entorno: str, ruta_base: str = "datos/modulos.sqlite3") -> APIRouter:
+def crear_router(perfiles, entorno: str, ruta_base: str = "datos/modulos.sqlite3",
+                 proceso: ProcesoSeleccion | None = None) -> APIRouter:
     exigir_identidad_configurada(entorno)
     app = APIRouter(dependencies=[Depends(exigir_permiso("seleccion.gestionar"))])
     originales = OriginalesSQLite(ruta_base)
@@ -206,6 +209,8 @@ def crear_router(perfiles, entorno: str, ruta_base: str = "datos/modulos.sqlite3
     estados = estados_cv_sqlite(ruta_base)
     historial_estados = historial_estados_sqlite(ruta_base)
     lectura, cola = lectura_cvs(ruta_base, entorno)
+    if proceso is None:
+        proceso = construir_proceso_local(ruta_base, entorno)
 
     def estado_de(cv_id: str) -> dict[str, object]:
         return estados.get(cv_id) or {"estado": "DISPONIBLE"}
@@ -290,8 +295,11 @@ def crear_router(perfiles, entorno: str, ruta_base: str = "datos/modulos.sqlite3
             extraccion = extracciones.obtener_extraccion(original.id)
             cv = vista(original, extraccion, extracciones.confirmaciones(original.id))
             combinada = cv["combinada"]
-            resultado = evaluar.ejecutar(busqueda, combinada) if busqueda and extraccion else None
+            resultado = proceso.ajustar_resultado(
+                busqueda.id, evaluar.ejecutar(busqueda, combinada)) if busqueda and extraccion else None
+            registro = proceso.registro(busqueda.id, original.id) if busqueda else None
             filas.append({
+                "etapa": registro["etapa"] if registro else None,
                 "id": original.id, "nombre": original.nombre_archivo,
                 "requiere_revision": combinada.requiere_revision,
                 "campos": cv["datos"],
@@ -332,7 +340,8 @@ def crear_router(perfiles, entorno: str, ruta_base: str = "datos/modulos.sqlite3
             "lectura_pendiente": falta_leer(cv_id, extraccion),
             "estado": estado_de(cv_id),
             "historial_estado": [h for h in historial_estados if h["cv_id"] == cv_id],
-            "resultado": evaluar.ejecutar(busqueda, cv["combinada"]) if busqueda else None,
+            "resultado": proceso.ajustar_resultado(
+                busqueda.id, evaluar.ejecutar(busqueda, cv["combinada"])) if busqueda else None,
             **cv["publico"],
             "marca": "DATOS SIMULADOS — SIN VALIDEZ",
         }
@@ -496,7 +505,30 @@ def crear_router(perfiles, entorno: str, ruta_base: str = "datos/modulos.sqlite3
     def auditoria(cv_id: str):
         return extracciones.consultas_original(cv_id)
 
+    def evaluar_en_busqueda(busqueda_id: str, cv_id: str):
+        busqueda = busquedas.get(busqueda_id)
+        original = originales.obtener_original(cv_id)
+        if busqueda is None or original is None or extracciones.obtener_extraccion(cv_id) is None:
+            return None
+        cv = vista(original, extracciones.obtener_extraccion(cv_id), extracciones.confirmaciones(cv_id))
+        return evaluar.ejecutar(busqueda, cv["combinada"])
+
+    agregar_rutas(app, proceso, evaluar_en_busqueda)
     return app
+
+
+def construir_proceso_local(ruta_base: str, entorno: str, secreto: str | None = None, dsn_fila: str = "",
+                            url_publica: str = "", legajo_por_dni=None) -> ProcesoSeleccion:
+    """Etapas, link público, avisos, entrevistas, ingreso y retención sobre la base local del módulo."""
+    originales = OriginalesSQLite(ruta_base)
+    extracciones = ExtraccionesSQLite(ruta_base)
+    return construir_proceso(
+        ruta_base, entorno, originales=originales, extracciones=extracciones,
+        extraer=ExtraerDatosCV(originales, extracciones, TextoPDF(), CamposPorReglasProvisorias()),
+        busquedas=busquedas_sqlite(ruta_base), estados=estados_cv_sqlite(ruta_base),
+        historial_estados=historial_estados_sqlite(ruta_base), fichas_ia=fichas_ia_sqlite(ruta_base),
+        al_incorporar=_al_incorporar(ruta_base, entorno), secreto=secreto, dsn_fila=dsn_fila,
+        url_publica=url_publica, legajo_por_dni=legajo_por_dni)
 
 
 def crear_app(perfiles, entorno: str, ruta_base: str = "datos/modulos.sqlite3") -> FastAPI:

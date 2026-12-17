@@ -83,9 +83,14 @@ from suite_juviar.modulos.salud.infrastructure.sqlite import (
 from suite_juviar.modulos.seleccion.api.app import (
     construir_correo,
     construir_cvs_whatsapp,
+    construir_proceso_local,
     crear_router_parametros,
 )
 from suite_juviar.modulos.seleccion.api.app import crear_router as crear_seleccion
+from suite_juviar.modulos.seleccion.api.proceso import (
+    crear_router_publico as crear_seleccion_publica,
+)
+from suite_juviar.modulos.seleccion.application.proceso import iniciar as iniciar_proceso_seleccion
 from suite_juviar.modulos.seleccion.infrastructure import lectura_nocturna
 from suite_juviar.modulos.seleccion.infrastructure.perfiles_yaml import CriteriosPerfilYAML
 from suite_juviar.modulos.turnos.api.app import crear_router as crear_turnos
@@ -184,6 +189,9 @@ def construir_routers(rrhh, padron: GestionarPadron | None = None):
         if os.getenv("SJ_CORREO_CV_AUTOMATICO", "1").strip() not in {"0", "false", "no"}:
             lectura_nocturna.iniciar(correo_rrhh, int(os.getenv("SJ_CORREO_CV_HORA") or "2"))
     dsn_fila = (os.getenv("SJ_FILA_DSN_DMZ_LECTURA") or "").strip()
+    url_publica = os.getenv("SJ_URL_PUBLICA_GESTION", "").strip() or "https://juviar-enav.com.ar"
+    proceso_seleccion = construir_seleccion(ruta_modulos, entorno, clave_parametros, clave_adjuntos.decode(),
+                                            dsn_fila, url_publica, padron)
 
     def aviso_desde_rrhh(destino: str, asunto: str, cuerpo: str) -> bool:
         return correo_rrhh.enviar_aviso(destino, asunto, cuerpo) if correo_rrhh else False
@@ -206,7 +214,10 @@ def construir_routers(rrhh, padron: GestionarPadron | None = None):
         "salud": crear_salud(salud, entorno, examenes),
         "padron": crear_padron(padron, entorno),
         "turnos": crear_turnos(turnos, entorno, novedades_turnos),
-        "seleccion": crear_seleccion(perfiles_seleccion, entorno, ruta_modulos),
+        "seleccion": crear_seleccion(perfiles_seleccion, entorno, ruta_modulos, proceso=proceso_seleccion),
+        # Pública, sin sesión: la postulación por el link o QR de cada búsqueda y la evaluación del
+        # entrevistador con su enlace personal (páginas /postular y /evaluacion de Gestión).
+        "seleccion-publica": crear_seleccion_publica(proceso_seleccion, url_publica),
         "capacitaciones": crear_capacitacion(
             # La invitación a cada dictado sale por la casilla de RRHH al correo cargado en el legajo.
             configuracion_capacitacion, entorno, ruta_modulos, fuente_legajos, correo_de=legajo.correo_de,
@@ -240,6 +251,31 @@ def construir_routers(rrhh, padron: GestionarPadron | None = None):
             sincronizar_cada=60 if dsn_fila and os.getenv("SJ_SINCRONIZAR_RRHH_WHATSAPP", "1").strip()
             not in {"0", "false", "no"} else None),
     }
+
+
+def construir_seleccion(ruta_modulos: str, entorno: str, clave_parametros: str, clave_prueba: str, dsn_fila: str,
+                        url_publica: str, padron: GestionarPadron):
+    """Proceso después del CV (infra/061). Los datos del postulante se cifran con SJ_CLAVE_PARAMETROS
+    (sólo en desarrollo y prueba se acepta la clave de prueba). Los avisos van a la cola del bot en la
+    DMZ. «Alta en Nexus» del ingreso se verifica contra el padrón de Nexus: Selección no lo importa,
+    recibe sólo esta búsqueda por DNI."""
+    prueba = entorno in {"desarrollo", "development", "dev", "local", "prueba", "test"}
+
+    def legajo_por_dni(dni: str) -> str | None:
+        buscado = dni.lstrip("0")
+        for legajo, persona in padron.por_legajo().items():
+            if str(persona.get("dni") or "").lstrip("0") == buscado:
+                return str(legajo)
+        return None
+
+    proceso = construir_proceso_local(
+        ruta_modulos, entorno, secreto=clave_parametros or (clave_prueba if prueba else None),
+        dsn_fila=dsn_fila, url_publica=url_publica, legajo_por_dni=legajo_por_dni)
+    # Respuestas del bot, recordatorios del día anterior y retención diaria de CV; nunca en las pruebas.
+    por_defecto = "0" if entorno in {"prueba", "test"} else "1"
+    if os.getenv("SJ_TAREAS_SELECCION", por_defecto).strip() not in {"0", "false", "no"}:
+        iniciar_proceso_seleccion(proceso, 60)
+    return proceso
 
 
 def construir_cartelera(ruta_modulos: str, dsn_fila: str, legajo: GestionarLegajo,

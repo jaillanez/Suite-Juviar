@@ -43,6 +43,7 @@ from .plantillas import (
     LLEGADA_MICRO,
     MANTENIMIENTO_SEMANAL,
     NO_PUEDO,
+    OTRO_HORARIO,
     armar,
 )
 from .reporte_pdf import Comprobante, generar_comprobante, nombre_comprobante
@@ -373,6 +374,9 @@ def procesar_una_vez(bot: RepositorioBot, consultas, salida, maximo_hora: int = 
         if not _con_archivo(pendiente) and atender_confirmacion(bot, salida, pendiente):
             continue
         if not _con_archivo(pendiente) and atender_invitacion(bot, salida, pendiente):
+            continue
+        # Postulantes de Selección: «Confirmo» / «Necesito otro horario» / BAJA (infra/061).
+        if atender_seleccion(bot, salida, pendiente):
             continue
         cuentas = bot.cuentas(pendiente.telefono)
         # Un número sin alta puede estar vinculado a una cuenta por cuenta, CUIT o patente.
@@ -860,11 +864,15 @@ def enviar_avisos_personal(bot, salida) -> int:
             return aviso.get("plantilla"), aviso.get("parametros")
         if aviso["tipo"] == "cartelera":  # aviso de la cartelera (infra/056)
             return aviso.get("plantilla") or AVISO_CARTELERA.nombre, aviso.get("parametros")
+        if aviso["tipo"] == "seleccion":  # avisos a postulantes de Selección (infra/061)
+            return aviso.get("plantilla"), aviso.get("parametros")
         return None, None
 
     def enviar(aviso: dict) -> tuple[str, str | None]:
         if aviso["tipo"] == "cartelera":
             return enviar_cartelera(salida, aviso)
+        if aviso["tipo"] == "seleccion":
+            return enviar_seleccion(salida, aviso)
         opciones = [str(o) for o in aviso.get("opciones") or [] if str(o).strip()]
         if opciones:
             return enviar_con_opciones(salida, aviso["telefono"], aviso["texto"], opciones[:10])[1], None
@@ -895,10 +903,93 @@ def enviar_cartelera(salida, aviso: dict) -> tuple[str, str | None]:
         return wamid, f"plantilla {plantilla.nombre} rechazada ({codigo}); salió como texto"
 
 
+def enviar_seleccion(salida, aviso: dict) -> tuple[str, str | None]:
+    """(wamid, nota). La citación y el recordatorio de una entrevista llevan «Confirmo» / «Necesito
+    otro horario», cada botón con el número de este mensaje; los demás avisos salen como siempre.
+    Si Meta no acepta la plantilla, sale el texto (con los mismos botones si corresponde)."""
+    armada = armar(aviso.get("plantilla"), aviso.get("parametros")) if hasattr(salida, "enviar_plantilla") else None
+    if armada is None or not armada[0].respuestas:
+        if armada is None and aviso.get("plantilla") in _CON_RESPUESTA_SELECCION and hasattr(salida, "enviar_opciones"):
+            return enviar_con_opciones(salida, aviso["telefono"], aviso["texto"], [CONFIRMO, OTRO_HORARIO])[1], None
+        return enviar_aviso(salida, aviso["telefono"], aviso["texto"], aviso.get("plantilla"), aviso.get("parametros"))
+    plantilla, valores = armada
+    try:
+        return salida.enviar_plantilla(aviso["telefono"], plantilla.nombre, plantilla.idioma, valores,
+                                       respuestas=[f"se:{aviso['id']}:si", f"se:{aviso['id']}:otro"]), None
+    except ErrorChattigo as exc:
+        codigo = getattr(exc, "codigo", None)
+        log.warning("plantilla %s no salió (%s): sale como texto con botones", plantilla.nombre, codigo)
+        _, wamid = enviar_con_opciones(salida, aviso["telefono"], aviso["texto"], [CONFIRMO, OTRO_HORARIO])
+        return wamid, f"plantilla {plantilla.nombre} rechazada ({codigo}); salió como texto"
+
+
+_CON_RESPUESTA_SELECCION = {"seleccion_entrevista_citada", "seleccion_entrevista_recordatorio"}
+
+
+# --- Respuestas de los postulantes de Selección (infra/061) ---------------------------------
+
+_DATO_SELECCION = re.compile(r"se:(\d{1,18}):(si|otro)")
+_OTRO_HORARIO = {"necesito otro horario", "otro horario", "no puedo ir", "no puedo", "cambiar horario"}
+_BAJA = {"baja", "dar de baja", "no quiero recibir mas mensajes", "no quiero mas mensajes"}
+SELECCION_CONFIRMADA = "¡Gracias! Quedó confirmada tu asistencia a la entrevista."
+SELECCION_OTRO_HORARIO = "Listo, le avisamos a Recursos Humanos que necesitás otro horario. Te van a escribir."
+SELECCION_BAJA = "Listo, no te vamos a mandar más mensajes de búsquedas de personal."
+
+
+def respuesta_seleccion(texto: str | None) -> tuple[int | None, str] | None:
+    """(número del mensaje, 'confirma' | 'otro_horario' | 'baja') o None si no es una respuesta."""
+    crudo = (texto or "").strip()
+    dato = _DATO_SELECCION.fullmatch(crudo)
+    if dato:
+        return int(dato.group(1)), "confirma" if dato.group(2) == "si" else "otro_horario"
+    limpio = " ".join(re.sub(r"[^\w ]+", " ", crudo.removeprefix("op:").casefold()).split())
+    limpio = limpio.replace("í", "i").replace("á", "a")
+    if limpio in _BAJA:
+        return None, "baja"
+    if limpio in _CONFIRMA:
+        return None, "confirma"
+    if limpio in _OTRO_HORARIO:
+        return None, "otro_horario"
+    return None
+
+
+def atender_seleccion(bot, salida, pendiente) -> bool:
+    """Confirmo / Necesito otro horario / BAJA de un postulante. True si lo atendió (el mensaje queda
+    cerrado); False si no era para Selección (sigue el camino de siempre)."""
+    if not hasattr(bot, "responder_seleccion") or _con_archivo(pendiente):
+        return False
+    respuesta = respuesta_seleccion(pendiente.texto)
+    if respuesta is None:
+        return False
+    aviso, tipo = respuesta
+    try:
+        if tipo == "baja":
+            if not bot.baja_seleccion(pendiente.telefono):
+                return False
+            texto = SELECCION_BAJA
+        else:
+            if bot.responder_seleccion(pendiente.telefono, aviso, tipo) is None:
+                return False
+            texto = SELECCION_CONFIRMADA if tipo == "confirma" else SELECCION_OTRO_HORARIO
+    except psycopg.errors.UndefinedFunction:  # base sin infra/061: sigue el camino de siempre
+        return False
+    except (psycopg.Error, OSError) as exc:
+        bot.reintentar(pendiente.id, str(exc), MAX_INTENTOS)
+        log.warning("respuesta de selección (intento %s): %s", pendiente.intentos + 1, exc.__class__.__name__)
+        return True
+    try:
+        wamid = salida.enviar_texto(pendiente.telefono, texto)
+    except (ErrorChattigo, transporte.ErrorTransporte, RuntimeError, ValueError, OSError) as exc:
+        bot.cerrar(pendiente.id, "error", respuesta=texto, error=f"registrado; falló la respuesta: {exc}")
+        return True
+    bot.cerrar(pendiente.id, "respondido", respuesta=texto, wamid_salida=wamid)
+    return True
+
+
 def _codigos_del_aviso(aviso: dict) -> list[str]:
-    """Lo que no puede ir a los registros ni a la cola: el código del enlace para elegir la clave
-    y el del enlace personal de la cartelera."""
-    if aviso.get("tipo") not in {"clave", "cartelera"}:
+    """Lo que no puede ir a los registros ni a la cola: el código del enlace para elegir la clave,
+    el del enlace personal de la cartelera y el del enlace de evaluación de Selección."""
+    if aviso.get("tipo") not in {"clave", "cartelera"} and aviso.get("plantilla") != "seleccion_evaluacion_entrevista":
         return []
     parametros = aviso.get("parametros") or []
     return [str(parametros[-1])] if parametros and len(str(parametros[-1])) >= 20 else []

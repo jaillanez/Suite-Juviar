@@ -514,6 +514,18 @@ class RepositorioBot:
             return conexion.execute("SELECT * FROM fila.confirmar_lectura_cartelera(%s, %s)",
                                     (telefono, aviso)).fetchone()
 
+    def responder_seleccion(self, telefono: str, aviso: int | None, respuesta: str) -> dict | None:
+        """«Confirmo» / «Necesito otro horario» de un postulante (infra/061). None: no tenía qué contestar."""
+        with self._conexion() as conexion:
+            return conexion.execute("SELECT * FROM fila.seleccion_responder(%s, %s, %s)",
+                                    (telefono, aviso, respuesta)).fetchone()
+
+    def baja_seleccion(self, telefono: str) -> bool:
+        """BAJA de un postulante (infra/061). False si ese celular nunca recibió avisos de Selección."""
+        with self._conexion() as conexion:
+            fila = conexion.execute("SELECT fila.seleccion_dar_baja(%s) AS baja", (telefono,)).fetchone()
+        return bool(fila and (fila["baja"] if isinstance(fila, dict) else fila[0]))
+
     def tomar_avisos(self, lote: int = 10) -> list[dict]:
         with self._conexion() as conexion:
             return conexion.execute("SELECT * FROM fila.tomar_avisos(%s)", (lote,)).fetchall()

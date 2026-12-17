@@ -13,6 +13,7 @@ class OrigenCV(StrEnum):
     CARPETA_CHIMBAS = "CARPETA_CHIMBAS"
     CORREO = "CORREO"
     WHATSAPP = "WHATSAPP"
+    LINK = "LINK"  # postulación pública por el link o el QR de una búsqueda
 
 
 @dataclass(frozen=True, slots=True)

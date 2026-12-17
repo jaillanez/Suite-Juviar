@@ -207,6 +207,10 @@ def test_registrar_crea_solo_las_que_faltan():
                                                   "invitacion_contacto", "mantenimiento_semanal",
                                                   "mosto_virgen_demorado", "oferta_postergada",
                                                   "orden_trabajo_nueva", "reprogramacion_anulada",
+                                                  "seleccion_entrevista_citada",
+                                                  "seleccion_entrevista_recordatorio",
+                                                  "seleccion_evaluacion_entrevista", "seleccion_no_seleccionado",
+                                                  "seleccion_postulacion_recibida",
                                                   "turno_reprogramado_lluvia", "turno_suspendido_lluvia"]
     # La que lleva un PDF arriba se carga a mano (Meta pide un PDF de ejemplo ya subido).
     assert any(linea.startswith("comprobante_descarga: lleva un PDF") for linea in lineas)
