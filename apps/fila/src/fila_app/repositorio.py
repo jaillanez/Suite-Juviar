@@ -22,7 +22,7 @@ from modulos.fila.organica import (
     es_organico,
     recibida_como,
 )
-from modulos.fila.patente import normalizar
+from modulos.fila.patente import Conocida, fragmentos, normalizar
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
@@ -760,6 +760,87 @@ class RepositorioFila:
                     "reemplaza": {"tomada_por": anterior["tomada_por"],
                                   "tomada_en": anterior["tomada_en"].isoformat()} if anterior else None,
                 })),
+            )
+
+    # --- Lectura de la patente con la cámara (infra/060) -------------------------------------
+
+    def parametros_lector_patente(self, sede: str) -> dict[str, Any]:
+        """Los de la bodega; sin fila (o sin la migración aplicada), los de por defecto."""
+        from .lector_patente import PARAMETROS_POR_DEFECTO
+
+        try:
+            with self.conexion() as cn:
+                fila = cn.execute(
+                    """SELECT activo,confianza_minima,candidatos
+                       FROM fila.parametro_lector_patente WHERE sede=%s""",
+                    (sede,),
+                ).fetchone()
+        except psycopg.errors.UndefinedTable:
+            fila = None
+        return dict(fila) if fila else dict(PARAMETROS_POR_DEFECTO)
+
+    MAXIMO_HISTORIAL_PATENTES = 2000
+
+    def conocidas_para_patente(self, sede: str, hoy: date, lecturas: list[str]) -> list[Conocida]:
+        """Con qué se compara la lectura, siempre de esta bodega: los camiones de hoy en su fila
+        y las patentes que ya vinieron a ella (viajes anteriores y, de esas, fila.vehiculo),
+        marcando las de los productores que tienen turno hoy acá. Del historial sólo se traen
+        las patentes que comparten un trozo con alguna lectura (``fragmentos``)."""
+        trozos = fragmentos(lecturas)
+        with self.conexion() as cn:
+            viajes = cn.execute(
+                """SELECT id,patente,estado,numero_dia,productor_texto FROM fila.viaje
+                   WHERE sede=%s AND estado IN ('pendiente','en_espera','llamado','en_bascula')""",
+                (sede,),
+            ).fetchall()
+            anteriores = [] if not trozos["inicio"] else cn.execute(
+                """WITH hist AS (
+                       SELECT DISTINCT ON (patente) patente,clientecuit FROM fila.viaje
+                        WHERE sede=%(sede)s AND clientecuit IS NOT NULL AND estado<>'cancelado'
+                          AND registrado_en > now() - interval '400 days'
+                        ORDER BY patente,registrado_en DESC),
+                   todas AS (
+                       SELECT patente,clientecuit FROM hist
+                       UNION ALL
+                       SELECT v.patente,v.ultimo_clientecuit FROM fila.vehiculo v
+                        WHERE v.ultimo_clientecuit IS NOT NULL
+                          AND NOT EXISTS (SELECT 1 FROM hist h WHERE h.patente=v.patente)
+                          AND EXISTS (SELECT 1 FROM fila.viaje x
+                                       WHERE x.patente=v.patente AND x.sede=%(sede)s)),
+                   parecidas AS (
+                       SELECT patente,clientecuit,translate(patente,'OIBS','0185') c FROM todas),
+                   con_turno AS (
+                       SELECT DISTINCT clientecuit FROM fila.turno
+                        WHERE sede=%(sede)s AND fecha=%(hoy)s AND estado='activo'
+                          AND camiones_usados<camiones)
+                   SELECT t.patente,t.clientecuit,p.razonsocial,COALESCE(p.codigos,'{}') codigos,
+                          EXISTS (SELECT 1 FROM con_turno c WHERE c.clientecuit=t.clientecuit) turno_hoy
+                   FROM parecidas t LEFT JOIN fila.productor p ON p.clientecuit=t.clientecuit
+                   WHERE left(t.c,3)=ANY(%(inicio)s) OR right(t.c,3)=ANY(%(fin)s)
+                      OR substr(t.c,3,3)=ANY(%(medio)s)
+                   LIMIT %(maximo)s""",
+                {"sede": sede, "hoy": hoy, **trozos, "maximo": self.MAXIMO_HISTORIAL_PATENTES},
+            ).fetchall()
+        conocidas = [
+            Conocida(v["patente"], "pendiente" if v["estado"] == "pendiente" else "en_fila", {
+                "viaje_id": v["id"], "estado": v["estado"], "numero_dia": v["numero_dia"],
+                "productor_texto": v["productor_texto"]})
+            for v in viajes
+        ]
+        conocidas += [
+            Conocida(a["patente"], "esperado" if a["turno_hoy"] else "conocido", {
+                "productor": {"clientecuit": a["clientecuit"], "razonsocial": a["razonsocial"],
+                              "codigos": list(a["codigos"] or [])} if a["razonsocial"] else None})
+            for a in anteriores
+        ]
+        return conocidas
+
+    def anotar_lectura_patente(self, sede: str, actor: str, detalle: dict[str, Any]) -> None:
+        """Qué se leyó y con qué proveedor: la foto no se guarda."""
+        with self.conexion() as cn:
+            cn.execute(
+                "INSERT INTO fila.evento (tipo,actor,detalle) VALUES ('lectura_patente',%s,%s)",
+                (actor, Jsonb({"sede": sede, **detalle})),
             )
 
     def reservar_turno(self, datos: dict[str, Any]) -> dict[str, Any]:

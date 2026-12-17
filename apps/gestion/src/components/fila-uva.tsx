@@ -162,7 +162,7 @@ type General = { tolerancia_inv: number; ventana_orden_horas: number; ventana_or
 
 export function ParametrosFilaUva() {
   const [datos, setDatos] = useState<{ general: General; plantas: Planta[] } | null>(null); const [error, setError] = useState(""); const [aviso, setAviso] = useState("");
-  const [sede, setSede] = useState("");
+  const [sede, setSede] = useState(""); const [vistaPlanta, setVistaPlanta] = useState<"lagares" | "patente">("lagares");
   const leer = useCallback(() => api<{ general: General; plantas: Planta[] }>("fila-parametros").then((d) => { setDatos(d); setError(""); }).catch((x) => setError(mensaje(x))), []);
   useEffect(() => { void leer(); }, [leer]);
   async function guardarGeneral(e: FormEvent<HTMLFormElement>) {
@@ -186,9 +186,12 @@ export function ParametrosFilaUva() {
       </form>
       {g.actualizado_por && <p className="ayuda">Modificado por {g.actualizado_por} el {fechaHora(g.actualizado_en)}</p>}
     </section>
-    <section className="tarjeta"><h2>Por planta: orgánica y lagares</h2>
+    <section className="tarjeta"><h2>Por planta</h2>
       <Pestanas chica activa={planta.sede} cambiar={setSede} opciones={datos.plantas.map((p) => [p.sede, p.nombre] as const)} />
-      <EditarPlanta key={`${planta.sede}-${planta.actualizado_en ?? ""}`} planta={planta} listo={(t) => { setAviso(t); void leer(); }} />
+      <Pestanas chica activa={vistaPlanta} cambiar={setVistaPlanta} opciones={[["lagares", "Orgánica y lagares"], ["patente", "Lectura de patente"]] as const} />
+      {vistaPlanta === "lagares"
+        ? <EditarPlanta key={`${planta.sede}-${planta.actualizado_en ?? ""}`} planta={planta} listo={(t) => { setAviso(t); void leer(); }} />
+        : <LectorPatente key={planta.sede} sede={planta.sede} listo={setAviso} />}
     </section>
   </>;
 }
@@ -220,6 +223,33 @@ function EditarPlanta({ planta, listo }: { planta: Planta; listo: (t: string) =>
     </tbody></table></div>
     <div className="acciones"><button onClick={() => setLagares((ls) => [...ls, { numero: Math.max(0, ...ls.map((l) => l.numero)) + 1, origen: "terceros", destino: "ambos" }])} disabled={lagares.length >= 30}>Agregar lagar</button><button className="primario" onClick={guardar}>Guardar {planta.nombre}</button></div>
     {planta.actualizado_por && <p className="ayuda">Modificado por {planta.actualizado_por} el {fechaHora(planta.actualizado_en)}</p>}
+  </div>;
+}
+
+// Lectura de la patente con la cámara de la tablet del portón (infra/060).
+type Lector = { sede: string; nombre: string; activo: boolean; confianza_minima: number; candidatos: number; por_defecto: boolean; actualizado_por: string | null; actualizado_en: string | null };
+
+function LectorPatente({ sede, listo }: { sede: string; listo: (t: string) => void }) {
+  const [lector, setLector] = useState<Lector | null>(null); const [error, setError] = useState("");
+  const leer = useCallback(() => api<Lector[]>("fila-parametros/lector-patente").then((xs) => { setLector(xs.find((x) => x.sede === sede) ?? null); setError(""); }).catch((x) => setError(mensaje(x))), [sede]);
+  useEffect(() => { void leer(); }, [leer]);
+  async function guardar(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault(); setError(""); const f = new FormData(e.currentTarget);
+    try { await api(`fila-parametros/plantas/${sede}/lector-patente`, { method: "PUT", body: JSON.stringify({ activo: f.get("activo") === "on", confianza_minima: Number(f.get("confianza")), candidatos: Number(f.get("candidatos")) }) }); listo(`${lector?.nombre ?? sede}: lectura de patente guardada.`); await leer(); }
+    catch (x) { setError(mensaje(x)); }
+  }
+  if (!lector) return error ? <ErrorVisible mensaje={error} /> : <p className="ayuda">Leyendo…</p>;
+  return <div>
+    {error && <ErrorVisible mensaje={error} />}
+    <p className="ayuda">El guardia toca «Leer patente», apunta la tablet a la patente y la consola le propone el camión de hoy que coincide. Él siempre confirma. Si la lectura es dudosa, ve los camiones parecidos y sigue con el QR o la lista. La foto no se guarda.</p>
+    <form className="form-grid" onSubmit={guardar} key={lector.actualizado_en ?? "inicial"}>
+      <label className="casilla"><input name="activo" type="checkbox" defaultChecked={lector.activo} /> La guardia puede leer la patente con la cámara</label>
+      <label>Confianza mínima para proponer un camión (%)<input name="confianza" type="number" min="0" max="100" required defaultValue={lector.confianza_minima} /></label>
+      <label>Camiones parecidos a mostrar<input name="candidatos" type="number" min="1" max="10" required defaultValue={lector.candidatos} /></label>
+      <div className="acciones"><button className="primario">Guardar {lector.nombre}</button></div>
+    </form>
+    {lector.por_defecto ? <p className="ayuda">Son los valores de fábrica: guardalos para que queden propios de esta planta.</p>
+      : lector.actualizado_por && <p className="ayuda">Modificado por {lector.actualizado_por} el {fechaHora(lector.actualizado_en)}</p>}
   </div>;
 }
 

@@ -205,6 +205,55 @@ async function leerTicket(){const texto=await leerCodigo();if(!texto)return;cons
 """
 
 
+# «Leer patente»: el guardia apunta la cámara a la patente y saca la foto (o, si el navegador no
+# deja usar la cámara en vivo, la saca con la cámara de la tablet). El servidor la lee y la compara
+# con los camiones de hoy; acá sólo se muestran las opciones. Nada se confirma solo: cada opción
+# lleva a los mismos pasos de siempre (confirmar la llegada o cargar el camión sin celular).
+PATENTE_JS = r"""
+function fotoPorArchivo(){return new Promise(ok=>{camaraLectura.value='';camaraLectura.onchange=async()=>{const a=camaraLectura.files[0];camaraLectura.value='';
+ if(!a){ok(null);return}try{ok(await achicar(a,1600))}catch(_){ok(null)}};camaraLectura.click()})}
+function fotoParaLeer(){return new Promise(async ok=>{
+ if(!navigator.mediaDevices?.getUserMedia){ok(await fotoPorArchivo());return}
+ caja.innerHTML='<h2>Leer patente</h2><p class="muted">Apuntá la cámara a la patente del camión: que se vea entera, derecha y sin reflejos. Después tocá «Sacar foto».</p><video id="videoPatente" class="video-qr" muted playsinline></video><button id="sacarPatente">Sacar foto</button><button class="cancelar" id="cancelarPatente">Cancelar</button>';
+ velo.classList.remove('oculto');let flujo=null,vivo=true;
+ const fin=v=>{if(!vivo)return;vivo=false;flujo?.getTracks().forEach(t=>t.stop());velo.classList.add('oculto');caja.innerHTML='';ok(v)};
+ document.getElementById('cancelarPatente').onclick=()=>fin(null);
+ try{flujo=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}});if(!vivo){flujo.getTracks().forEach(t=>t.stop());return}
+  const v=document.getElementById('videoPatente');v.srcObject=flujo;await v.play();
+  document.getElementById('sacarPatente').onclick=()=>{const w=v.videoWidth,h=v.videoHeight;if(!w||!h)return;const k=Math.min(1,1600/Math.max(w,h)),c=document.createElement('canvas');
+   c.width=Math.round(w*k);c.height=Math.round(h*k);c.getContext('2d').drawImage(v,0,0,c.width,c.height);c.toBlob(b=>fin(b),'image/jpeg',0.8)}}
+ catch(x){if(!vivo)return;vivo=false;flujo?.getTracks().forEach(t=>t.stop());velo.classList.add('oculto');caja.innerHTML='';
+  const r=await elegir(motivoCamara(x).replace('Buscá el camión en la lista.','')+' También podés sacar la foto con la cámara de la tablet.',[['archivo','Sacar la foto con la cámara de la tablet']]);
+  ok(r==='archivo'?await fotoPorArchivo():null)}})}
+const TIPO_CAMION={pendiente:'Anotado con el QR, falta confirmar',en_fila:'Ya está en la fila',esperado:'Su productor tiene turno hoy',conocido:'Vino otras veces'};
+function textoCamion(c){const quien=c.productor_texto||c.productor?.razonsocial||'';return c.patente+(c.numero_dia?' · N.º '+c.numero_dia:'')+(quien?' · '+quien:'')+' · '+(TIPO_CAMION[c.tipo]||'')}
+function accionCamion(c){return c.tipo==='pendiente'?'Sí, confirmar su llegada':c.tipo==='en_fila'?'Sí, ver su número':'Sí, cargarlo en la fila'}
+async function usarCamion(c){if(c.tipo==='pendiente'){await confirmar(c.viaje_id);return}
+ if(c.tipo==='en_fila'){await avisar('Ese camión ya está confirmado'+(c.numero_dia?': es el N.º '+c.numero_dia:'')+' ('+c.patente+').');return}
+ await altaConPatente(c.patente,c.productor||null)}
+async function mostrarLectura(d){const leida=d.leida?'Se leyó la patente '+d.leida:'No se pudo leer bien la patente';
+ if(d.propuesta){const r=await elegir(leida+'. ¿Es este camión? '+textoCamion(d.propuesta),[['si',accionCamion(d.propuesta)],['otros','No es este: ver otras opciones']]);
+  if(r==='si'){await usarCamion(d.propuesta);return}if(r!=='otros')return}
+ const xs=(d.candidatos||[]).filter(c=>!d.propuesta||otroCamion(c,d.propuesta));
+ const opciones=xs.map((c,i)=>['c'+i,textoCamion(c)]);
+ if(d.valida&&!d.exacta)opciones.push(['nueva','Cargar '+d.leida+' como camión sin celular']);
+ opciones.push(['qr','Leer el QR del ticket']);
+ const titulo=xs.length?leida+'. Elegí el camión (revisá la patente antes de seguir):':leida+'. No coincide con ningún camión de hoy: buscalo en la lista, leé el QR o cargalo a mano.';
+ const r=await elegir(titulo,opciones);if(!r)return;
+ if(r==='qr'){await leerTicket();return}
+ if(r==='nueva'){const p=await pedirPatente(d.leida);if(p)await altaConPatente(p);return}
+ const c=xs[Number(r.slice(1))];if(c)await usarCamion(c)}
+function otroCamion(a,b){return a.patente!==b.patente||a.tipo!==b.tipo}
+async function leerPatenteCamara(){if(!navigator.onLine){await avisar('Sin conexión: la patente se lee cuando vuelva la señal. Mientras tanto leé el QR o buscá el camión en la lista.');return}
+ const foto=await fotoParaLeer();if(!foto)return;
+ caja.innerHTML='<h2>Leyendo la patente…</h2><p class="muted">Esperá unos segundos.</p>';velo.classList.remove('oculto');let r,d;
+ try{r=await fetch('/api/guardia/'+sede+'/leer-patente',{method:'POST',headers:{'x-guardia-token':token,'content-type':'image/jpeg'},body:foto});d=await r.json()}
+ catch(_){r=null}velo.classList.add('oculto');caja.innerHTML='';
+ if(!r){await avisar('No se pudo leer la patente. Probá de nuevo, leé el QR o buscá el camión en la lista.');return}
+ if(!r.ok){await avisar(motivo(d));return}await mostrarLectura(d)}
+"""
+
+
 def guardia(sede: str, variedades: Iterable[str] = ()) -> str:
     cuerpo = f"""<div id="offline" class="offline oculto">Sin conexión — <span>0</span> acciones por enviar</div>
 <main id="ingreso"><p class="muted">Guardia · {sede.title()}</p><h1>Ingresar</h1>
@@ -217,7 +266,8 @@ def guardia(sede: str, variedades: Iterable[str] = ()) -> str:
 <section id="seccionMicro" class="oculto"><h2>Micro del personal</h2><p class="muted">Cuando llega el micro, tocá el botón y elegí el recorrido: el personal de ese recorrido recibe el aviso por WhatsApp.</p><button id="llegoMicro">Llegó el micro</button></section>
 <section id="seccionRemitos" class="oculto"><h2>Remitos de salida</h2><p class="muted">Equipos y herramientas que salen a talleres. Sin remito autorizado no sale nada.</p><div id="remitos" class="list"></div></section>
 <input id="camaraPatente" type="file" accept="image/*" capture="environment" class="oculto">
-<button id="leerQr">Leer QR del ticket</button>
+<input id="camaraLectura" type="file" accept="image/*" capture="environment" class="oculto">
+<div class="acciones" style="margin-top:22px"><button id="leerQr">Leer QR del ticket</button><button id="leerPatente" class="oculto">Leer patente</button></div>
 <button id="altaDirecta" class="secondary">+ Camión sin celular</button><h2>Por confirmar</h2><div id="pendientes" class="list"></div>
 <h2>Fila</h2><button id="siguiente">Llamar siguiente</button><div id="porLagar" class="acciones oculto"></div><div id="fila" class="list"></div>
 <h2>Llamados</h2><div id="llamados" class="list"></div>
@@ -230,7 +280,7 @@ def guardia(sede: str, variedades: Iterable[str] = ()) -> str:
 <div id="resultadosProductor" class="list"></div><button id="manualProductor" class="secondary">No está en la lista</button>
 <button id="cancelarProductor" class="danger">Cancelar</button></section></main>
 <div id="velo" class="velo oculto" role="dialog" aria-modal="true"><div id="caja" class="caja"></div></div>"""
-    script = DIALOGOS_JS + SONIDO_JS + QR_JS + f"""
+    script = DIALOGOS_JS + SONIDO_JS + QR_JS + PATENTE_JS + f"""
 const sede='{sede}';let token=sessionStorage.getItem('guardia-token')||'';
 let H={{'content-type':'application/json','x-guardia-token':token}};
 const id=()=>crypto.randomUUID(),ahora=()=>new Date().toISOString();let datos={{pendientes:[],espera:[],llamados:[]}};
@@ -266,9 +316,9 @@ async function cambiarSesion(abrir){{const r=await elegir(abrir?'¿Abrir la sesi
  if(!navigator.onLine){{await avisar('Sin conexión: la sesión se cambia cuando vuelva la señal.');return}}
  const x=await fetch('/api/guardia/'+sede+'/organica/'+(abrir?'abrir':'cerrar'),{{method:'POST',headers:H}});if(!x.ok){{await avisar(motivo(await x.json()));return}}await cargar()}}
 let fotoViaje=null;function foto(viaje){{if(!navigator.onLine){{avisar('Sin conexión: la foto se puede sacar cuando vuelva la señal.');return}}fotoViaje=viaje;camaraPatente.value='';camaraPatente.click()}}
-async function achicar(archivo){{const img=await createImageBitmap(archivo);const k=Math.min(1,1280/Math.max(img.width,img.height));const c=document.createElement('canvas');c.width=Math.round(img.width*k);c.height=Math.round(img.height*k);c.getContext('2d').drawImage(img,0,0,c.width,c.height);return new Promise(ok=>c.toBlob(ok,'image/jpeg',0.7))}}
+async function achicar(archivo,lado=1280){{const img=await createImageBitmap(archivo);const k=Math.min(1,lado/Math.max(img.width,img.height));const c=document.createElement('canvas');c.width=Math.round(img.width*k);c.height=Math.round(img.height*k);c.getContext('2d').drawImage(img,0,0,c.width,c.height);return new Promise(ok=>c.toBlob(ok,'image/jpeg',0.7))}}
 camaraPatente.onchange=async()=>{{const a=camaraPatente.files[0],viaje=fotoViaje;fotoViaje=null;if(!a||!viaje)return;try{{const b=await achicar(a);const r=await fetch('/api/guardia/viajes/'+viaje+'/foto',{{method:'POST',headers:{{'x-guardia-token':token,'content-type':'image/jpeg'}},body:b}});if(!r.ok){{await avisar(motivo(await r.json()));return}}await cargar()}}catch{{await avisar('No se pudo enviar la foto. Probá de nuevo.')}}}};
-function pintar(){{pintarOrganica();pendientes.innerHTML=datos.pendientes.map(x=>filaHtml(x,`<button onclick="confirmar(${{x.id}})">Confirmar</button><button class="danger" onclick="cerrar(${{x.id}},'rechazar')">Rechazar</button>`)).join('')||'<p class="muted">Ninguno.</p>';
+function pintar(){{pintarOrganica();leerPatente.classList.toggle('oculto',!datos.lector_patente);pendientes.innerHTML=datos.pendientes.map(x=>filaHtml(x,`<button onclick="confirmar(${{x.id}})">Confirmar</button><button class="danger" onclick="cerrar(${{x.id}},'rechazar')">Rechazar</button>`)).join('')||'<p class="muted">Ninguno.</p>';
  pintarLagares();
  fila.innerHTML=datos.espera.map((x,i)=>filaHtml(x,`<span class="tag">${{['','Orgánico','Con turno','Espontáneo'][x.grupo]}}</span><button class="secondary" onclick="llamar(${{x.id}},${{i}})">Llamar</button><button class="danger" onclick="cerrar(${{x.id}},'cancelar')">Sacar de la fila</button>`)).join('')||'<p class="muted">Fila vacía.</p>';
  pintarRemitos();seccionMicro.classList.toggle('oculto',!(datos.recorridos||[]).length);
@@ -290,8 +340,12 @@ llegoMicro.onclick=async()=>{{const xs=datos.recorridos||[];if(!xs.length)return
 async function cargar(){{try{{const r=await fetch('/api/guardia/{sede}',{{headers:H}});if(!r.ok)throw 0;datos=await r.json();pintar();offline.classList.add('oculto')}}catch{{offline.classList.remove('oculto')}}}}
 async function enviar(url,body){{if(!navigator.onLine){{await cola(url,body);return}}try{{const r=await fetch(url,{{method:'POST',headers:H,body:JSON.stringify(body)}});if(!r.ok){{await avisar(motivo(await r.json()));return}}await cargar()}}catch{{await cola(url,body)}}}}
 async function confirmar(viaje){{const x=datos.pendientes.find(v=>v.id===viaje);const p=await elegirProductor(x?.variedad_declarada);if(!p)return;const organica=await esOrganica();if(organica===null)return;await enviar('/api/guardia/viajes/'+viaje+'/confirmar',{{id_cliente:id(),clientecuit:p.clientecuit,clientecodigo:p.codigos?.[0]||null,declara_organica:organica,productor_revision_manual:!!p.manual,variedad:p.variedad,momento_cliente:ahora()}})}}
-altaDirecta.onclick=async()=>{{const f=await pedir('Camión sin celular','Escribí la patente del camión.',[['patente','Patente','autocapitalize="characters" autocomplete="off" minlength="5"']]);if(!f)return;const patente=f.patente.trim().toUpperCase();const p=await elegirProductor();if(!p)return;const organica=await esOrganica();if(organica===null)return;
- await enviar('/api/guardia/viajes/directo',{{id_cliente:id(),sede,patente,productor:p.razonsocial,telefono:null,clientecuit:p.clientecuit,clientecodigo:p.codigos?.[0]||null,declara_organica:organica,momento_cliente:ahora(),productor_revision_manual:!!p.manual,variedad:p.variedad}})}};
+async function pedirPatente(inicial=''){{const f=await pedir('Camión sin celular',inicial?'Revisá que la patente esté bien escrita.':'Escribí la patente del camión.',[['patente','Patente','autocapitalize="characters" autocomplete="off" minlength="5" value="'+escH(inicial)+'"']]);return f?f.patente.trim().toUpperCase():null}}
+altaDirecta.onclick=async()=>{{const patente=await pedirPatente();if(patente)await altaConPatente(patente)}};
+// sugerido: el productor que trajo ese camión la última vez. Se busca en la lista para que el
+// guardia lo elija (o elija otro) y pueda cargar la variedad como siempre.
+async function altaConPatente(patente,sugerido=null){{const p=await elegirProductor('',sugerido?(sugerido.codigos?.[0]||sugerido.razonsocial||''):'');if(!p)return;const organica=await esOrganica();if(organica===null)return;
+ await enviar('/api/guardia/viajes/directo',{{id_cliente:id(),sede,patente,productor:p.razonsocial,telefono:null,clientecuit:p.clientecuit,clientecodigo:p.codigos?.[0]||null,declara_organica:organica,momento_cliente:ahora(),productor_revision_manual:!!p.manual,variedad:p.variedad}})}}
 const motivosSalto=['no_responde','documentacion_incompleta','problema_mecanico','indicacion_de_planta','otro'];
 const motivosCierre=['patente_no_coincide','no_esta_en_porton','registro_duplicado','datos_incorrectos','se_retiro','rechazado_por_planta','problema_mecanico','indicacion_de_planta','otro'];
 function elegirMotivo(opciones,titulo){{return elegir(titulo,opciones.map(m=>[m,MOTIVOS[m]||m]))}}
@@ -309,11 +363,11 @@ async function llamar(viaje,pos){{let lagar=null;const x=datos.espera.find(e=>e.
 async function cerrar(viaje,accionCierre){{const motivo=await elegirMotivo(motivosCierre,accionCierre==='rechazar'?'Elegí por qué se rechaza':'Elegí por qué se saca de la fila');if(motivo)await accion(viaje,accionCierre,motivo)}}
 async function accion(viaje,a,motivo=null,lagar=null){{await enviar('/api/guardia/viajes/'+viaje+'/'+a,{{id_cliente:id(),momento_cliente:ahora(),motivo,lagar}})}}
 siguiente.onclick=()=>datos.espera[0]&&accion(datos.espera[0].id,'llamar');
-leerQr.onclick=()=>leerTicket();
+leerQr.onclick=()=>leerTicket();leerPatente.onclick=()=>leerPatenteCamara();
 async function db(){{return new Promise((ok,no)=>{{const q=indexedDB.open('fila-offline',2);q.onupgradeneeded=()=>{{if(!q.result.objectStoreNames.contains('acciones'))q.result.createObjectStore('acciones',{{keyPath:'id'}});if(!q.result.objectStoreNames.contains('productores'))q.result.createObjectStore('productores',{{keyPath:'clientecuit'}})}};q.onsuccess=()=>ok(q.result);q.onerror=no}})}}
 async function copiarProductores(){{try{{const r=await fetch('/api/guardia/'+sede+'/productores-copia',{{headers:H}});if(!r.ok)return;const xs=await r.json(),d=await db(),tx=d.transaction('productores','readwrite'),s=tx.objectStore('productores');s.clear();xs.forEach(x=>s.put(x))}}catch{{}}}}
 async function buscarLocal(q){{const d=await db();return new Promise(ok=>{{const x=d.transaction('productores').objectStore('productores').getAll();x.onsuccess=()=>{{const ts=q.toUpperCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').split(/\\s+/).filter(t=>t.length>1);ok(ts.length?x.result.filter(p=>ts.every(t=>(p.busqueda||'').split(' ').includes(t))||p.codigos?.includes(q.toUpperCase())).slice(0,20):[])}}}})}}
-function elegirProductor(variedadPrevia=''){{return new Promise(entregar=>{{const resolve=p=>entregar(p&&{{...p,variedad:variedadGuardia.value.trim().slice(0,{MAX_VARIEDAD})||null}});variedadGuardia.value=variedadPrevia||'';selectorProductor.classList.remove('oculto');buscarProductor.value='';resultadosProductor.innerHTML='';let timer;buscarProductor.oninput=()=>{{clearTimeout(timer);timer=setTimeout(async()=>{{const q=buscarProductor.value.trim();let xs=[];try{{if(navigator.onLine){{const r=await fetch('/api/guardia/'+sede+'/productores?q='+encodeURIComponent(q),{{headers:H}});if(r.ok)xs=await r.json()}}else xs=await buscarLocal(q)}}catch{{xs=await buscarLocal(q)}}resultadosProductor.innerHTML=xs.map((p,i)=>`<button data-i="${{i}}" class="secondary"><strong>${{p.razonsocial}}</strong><br><small>${{(p.codigos||[]).join(', ')}}</small></button>`).join('');resultadosProductor.querySelectorAll('button').forEach(b=>b.onclick=()=>{{selectorProductor.classList.add('oculto');resolve(xs[Number(b.dataset.i)])}})}} ,180)}};manualProductor.onclick=async()=>{{const f=await pedir('Productor que no está en la lista','Pedile al chofer los datos del productor.',[['cuit','CUIT (11 números)','inputmode="numeric" pattern="[0-9-]{{11,13}}"'],['nombre','Nombre o razón social','autocapitalize="words"']]);if(!f)return;selectorProductor.classList.add('oculto');resolve({{clientecuit:f.cuit.replace(/\\D/g,''),razonsocial:f.nombre.trim(),codigos:[],manual:true}})}};cancelarProductor.onclick=()=>{{selectorProductor.classList.add('oculto');resolve(null)}};buscarProductor.focus()}})}}
+function elegirProductor(variedadPrevia='',buscarPrimero=''){{return new Promise(entregar=>{{const resolve=p=>entregar(p&&{{...p,variedad:variedadGuardia.value.trim().slice(0,{MAX_VARIEDAD})||null}});variedadGuardia.value=variedadPrevia||'';selectorProductor.classList.remove('oculto');buscarProductor.value='';resultadosProductor.innerHTML='';let timer;buscarProductor.oninput=()=>{{clearTimeout(timer);timer=setTimeout(async()=>{{const q=buscarProductor.value.trim();let xs=[];try{{if(navigator.onLine){{const r=await fetch('/api/guardia/'+sede+'/productores?q='+encodeURIComponent(q),{{headers:H}});if(r.ok)xs=await r.json()}}else xs=await buscarLocal(q)}}catch{{xs=await buscarLocal(q)}}resultadosProductor.innerHTML=xs.map((p,i)=>`<button data-i="${{i}}" class="secondary"><strong>${{p.razonsocial}}</strong><br><small>${{(p.codigos||[]).join(', ')}}</small></button>`).join('');resultadosProductor.querySelectorAll('button').forEach(b=>b.onclick=()=>{{selectorProductor.classList.add('oculto');resolve(xs[Number(b.dataset.i)])}})}} ,180)}};manualProductor.onclick=async()=>{{const f=await pedir('Productor que no está en la lista','Pedile al chofer los datos del productor.',[['cuit','CUIT (11 números)','inputmode="numeric" pattern="[0-9-]{{11,13}}"'],['nombre','Nombre o razón social','autocapitalize="words"']]);if(!f)return;selectorProductor.classList.add('oculto');resolve({{clientecuit:f.cuit.replace(/\\D/g,''),razonsocial:f.nombre.trim(),codigos:[],manual:true}})}};cancelarProductor.onclick=()=>{{selectorProductor.classList.add('oculto');resolve(null)}};if(buscarPrimero){{buscarProductor.value=buscarPrimero;buscarProductor.oninput()}}buscarProductor.focus()}})}}
 async function cola(url,body){{const d=await db(),tx=d.transaction('acciones','readwrite');tx.objectStore('acciones').put({{id:body.id_cliente,url,body}});await estadoCola()}}
 async function estadoCola(){{const d=await db(),tx=d.transaction('acciones');const q=tx.objectStore('acciones').count();q.onsuccess=()=>{{offline.querySelector('span').textContent=q.result;offline.classList.toggle('oculto',navigator.onLine&&q.result===0)}}}}
 async function sincronizar(){{if(!navigator.onLine)return;const d=await db(),tx=d.transaction('acciones','readonly'),q=tx.objectStore('acciones').getAll();q.onsuccess=async()=>{{for(const a of q.result){{const r=await fetch(a.url,{{method:'POST',headers:H,body:JSON.stringify(a.body)}});if(r.ok){{const t=d.transaction('acciones','readwrite');t.objectStore('acciones').delete(a.id)}}}}await estadoCola();await cargar()}}}}

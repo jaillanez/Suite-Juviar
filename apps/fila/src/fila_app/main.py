@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import hmac
-import re
 import logging
 import os
+import re
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -13,11 +13,13 @@ from typing import Annotated
 
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from modulos.fila.cupo import SinCupo
-from modulos.fila.patente import PatenteInvalida
+from modulos.fila.patente import PatenteInvalida, lecturas_posibles
 
+from . import lector_patente
 from .guardias import ClaveInvalida, Sesion
 from .modelos import (
     Accion,
@@ -30,7 +32,7 @@ from .modelos import (
     IngresoGuardia,
     PedidoTurno,
 )
-from .repositorio import RepositorioFila, RepositorioPublico
+from .repositorio import ZONA_OPERATIVA, RepositorioFila, RepositorioPublico
 from .web import (
     MANIFEST,
     SERVICE_WORKER,
@@ -274,7 +276,7 @@ def tablero_guardia(
 ):
     if not sesion.puede_operar(sede):
         raise HTTPException(403, "la sesión no corresponde a esta sede")
-    return repositorio.tablero(sede)
+    return {**repositorio.tablero(sede), "lector_patente": lector_activo(repositorio, sede)}
 
 
 @app.post("/api/guardia/ingreso")
@@ -449,13 +451,8 @@ def tipo_de_imagen(contenido: bytes) -> str | None:
     return None
 
 
-@app.post("/api/guardia/viajes/{viaje_id}/foto", status_code=204)
-async def foto_patente(viaje_id: int, request: Request, sesion: Guardia, repositorio: GuardiaRepoDep):
-    sede = repositorio.sede_viaje(viaje_id)
-    if not sede:
-        raise HTTPException(404, "viaje inexistente")
-    if not sesion.puede_operar(sede):
-        raise HTTPException(403, "la sesión no corresponde a esta sede")
+async def _foto_del_pedido(request: Request) -> tuple[bytes, str]:
+    """La foto que manda la tablet: con tope de tamaño y reconocida por sus primeros bytes."""
     largo = request.headers.get("content-length")
     if largo and largo.isdigit() and int(largo) > FOTO_MAXIMA:
         raise HTTPException(413, "la foto es demasiado grande")
@@ -467,10 +464,96 @@ async def foto_patente(viaje_id: int, request: Request, sesion: Guardia, reposit
     tipo = tipo_de_imagen(contenido)
     if len(contenido) < FOTO_MINIMA or not tipo:
         raise HTTPException(422, "no llegó una foto válida")
+    return contenido, tipo
+
+
+@app.post("/api/guardia/viajes/{viaje_id}/foto", status_code=204)
+async def foto_patente(viaje_id: int, request: Request, sesion: Guardia, repositorio: GuardiaRepoDep):
+    sede = repositorio.sede_viaje(viaje_id)
+    if not sede:
+        raise HTTPException(404, "viaje inexistente")
+    if not sesion.puede_operar(sede):
+        raise HTTPException(403, "la sesión no corresponde a esta sede")
+    contenido, tipo = await _foto_del_pedido(request)
     try:
         repositorio.guardar_foto(viaje_id, contenido, tipo, sesion.actor)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+
+
+# --- Leer la patente con la cámara (lector_patente.py, infra/060) ----------------------------
+
+# Cada lectura es un envío a DeepSeek: tope por guardia para que un error de la tablet (o alguien
+# con la sesión) no mande fotos sin freno.
+limite_lectura_patente = LimitePorOrigen(20, 10 * 60)
+SEGUNDOS_CACHE_LECTOR = 60
+_cache_lector: dict[str, tuple[float, bool]] = {}
+
+
+def sedes_fila() -> frozenset[str]:
+    """Las bodegas con fila (las mismas que Gestión, SJ_FILA_SEDES)."""
+    valor = os.environ.get("FILA_SEDES") or os.environ.get("SJ_FILA_SEDES") or "chimbas,lavalle,media-agua"
+    return frozenset(s.strip() for s in valor.split(",") if s.strip())
+
+
+def quien_lee(sesion: Sesion, request: Request) -> str:
+    """A quién se le cuenta el tope de lecturas: el guardia (en cualquier bodega). Con la clave
+    compartida de transición no hay usuario: se cuenta por equipo."""
+    if sesion.sede == "*":
+        return "ip:" + (request.client.host if request.client else "desconocida")
+    return "guardia:" + sesion.usuario
+
+
+def lector_activo(repositorio: RepositorioFila, sede: str) -> bool:
+    """Si la consola muestra «Leer patente»: hay clave de DeepSeek y la bodega no lo apagó.
+    Se mira poco (la consola pide el tablero cada 10 segundos)."""
+    if not lector_patente.disponible() or sede not in sedes_fila():
+        return False
+    guardado = _cache_lector.get(sede)
+    if guardado and time.monotonic() - guardado[0] < SEGUNDOS_CACHE_LECTOR:
+        return guardado[1]
+    try:
+        activo = bool(repositorio.parametros_lector_patente(sede)["activo"])
+    except psycopg.Error:
+        log.warning("no se pudieron leer los parámetros de la lectura de patente", exc_info=True)
+        return False
+    if len(_cache_lector) > 50:  # sólo hay unas pocas sedes; por las dudas nunca crece
+        _cache_lector.clear()
+    _cache_lector[sede] = (time.monotonic(), activo)
+    return activo
+
+
+@app.post("/api/guardia/{sede}/leer-patente")
+async def leer_patente(sede: SedeEnRuta, request: Request, sesion: Guardia, repositorio: GuardiaRepoDep):
+    """Lee la patente de la foto y la compara con los camiones de hoy. No da entrada a nadie: la
+    consola le propone el camión al guardia y él confirma con los botones de siempre."""
+    if sede not in sedes_fila():
+        raise HTTPException(404, "bodega inexistente")
+    if not sesion.puede_operar(sede):
+        raise HTTPException(403, "la sesión no corresponde a esta sede")
+    if not lector_patente.disponible():
+        raise HTTPException(503, "La lectura de patentes no está configurada. Leé el QR o buscá el camión en la lista.")
+    parametros = await run_in_threadpool(repositorio.parametros_lector_patente, sede)
+    if not parametros["activo"]:
+        raise HTTPException(409, "La lectura de patentes está apagada en esta bodega. Se prende en Gestión → Parámetros.")
+    if not limite_lectura_patente.permitir(quien_lee(sesion, request)):
+        raise HTTPException(429, "Se leyeron muchas patentes seguidas. Esperá unos minutos o buscá el camión en la lista.")
+    contenido, tipo = await _foto_del_pedido(request)
+    try:
+        lectura = await run_in_threadpool(lector_patente.leer, contenido, tipo)
+    except lector_patente.LecturaFallida as exc:
+        raise HTTPException(502, "No se pudo leer la patente. Probá de nuevo, leé el QR o buscá el camión en la lista.") from exc
+    finally:
+        del contenido  # la foto no se guarda: se descarta apenas vuelve la lectura
+    hoy = datetime.now(UTC).astimezone(ZONA_OPERATIVA).date()
+    lecturas = lecturas_posibles(lectura.patente, lectura.alternativas)
+    conocidas = await run_in_threadpool(repositorio.conocidas_para_patente, sede, hoy, lecturas)
+    salida = await run_in_threadpool(lector_patente.resultado, lectura, conocidas, parametros)
+    await run_in_threadpool(repositorio.anotar_lectura_patente, sede, sesion.actor, {
+        "motor": "deepseek", "leida": salida["leida"], "confianza": salida["confianza"],
+        "propuesta": (salida["propuesta"] or {}).get("patente"), "candidatos": len(salida["candidatos"]),
+    })
+    return salida
 
 
 @app.post("/api/guardia/{sede}/organica/{accion}")
