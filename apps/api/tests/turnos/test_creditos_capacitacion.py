@@ -178,7 +178,7 @@ class Mundo:
     planes: list = field(default_factory=lambda: [Plan("9001", DIA, time(6), time(14))])
     fichadas: list = field(default_factory=lambda: [
         Fichada("9001", m(5, 55), "ENTRADA", False, "ENAV"), Fichada("9001", m(16, 5), "SALIDA", False, "ENAV")])
-    correos: dict = field(default_factory=dict)
+    correos: dict = field(default_factory=lambda: {l: f"empleado{l}@ejemplo.com" for l in ("9001", "9002", "9003")})
     propuestas: dict = field(default_factory=dict)
     parametros: dict = field(default_factory=dict)
     tolerancia: int = 15
@@ -278,6 +278,17 @@ def test_nadie_aprueba_sus_propias_horas():
     assert resultado["aprobadas"] == 0 and "a tu favor" in resultado["errores"][0]["mensaje"]
     assert not mundo.novedades.estado.banco_horas
     assert s.aprobar([pid], "otra@ejemplo.com")["aprobadas"] == 1
+
+
+def test_sin_mail_no_se_aprueba():
+    mundo = Mundo(correos={})
+    s = mundo.servicio()
+    s.recalcular(date(2026, 12, 1), date(2026, 12, 10))
+    pid = s.listar(date(2026, 12, 1), date(2026, 12, 10))[0]["id"]
+    resultado = s.aprobar([pid], "rrhh@ejemplo.com")
+    assert resultado["aprobadas"] == 0 and "no tiene mail" in resultado["errores"][0]["mensaje"]
+    assert not mundo.novedades.estado.banco_horas
+    assert s.listar(date(2026, 12, 1), date(2026, 12, 10))[0]["estado"] == PROPUESTA
 
 
 def test_rechazar_pide_motivo_y_se_puede_reabrir():

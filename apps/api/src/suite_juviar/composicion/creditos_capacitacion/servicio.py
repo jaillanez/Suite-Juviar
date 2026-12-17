@@ -448,7 +448,13 @@ class CreditosCapacitacion:
         if g["estado"] != PROPUESTA:
             raise ValueError("Esa propuesta ya está resuelta.")
         correo = (self._correo_de(g["legajo"]) or "").strip()
-        if correo and correo.casefold() == actor.strip().casefold():
+        # Sin mail no se puede confirmar que no sea el propio empleado quien aprueba: no se acredita.
+        if not correo:
+            raise PermissionError(
+                f"El legajo {g['legajo']} no tiene mail en Legajo ni en Nexus, así que no se puede confirmar "
+                "que no sean tus propias horas. Cargale el mail, o que otra persona de RRHH las cargue a mano "
+                "en el banco de horas.")
+        if correo.casefold() == actor.strip().casefold():
             raise PermissionError("No podés aprobar horas a tu favor: que lo apruebe otra persona de RRHH.")
         persona = self.novedades.persona(g["legajo"])
         if _empresa(persona.empresa) != g["empresa"]:
