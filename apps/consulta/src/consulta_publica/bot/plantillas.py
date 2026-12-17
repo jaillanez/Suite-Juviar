@@ -261,12 +261,65 @@ AVISO_CARTELERA = Plantilla(
     respuestas=(LEIDO,),
 )
 
+# Selección de personal (infra/061). Todavía NO están enviadas a Meta: hasta que se aprueben, el
+# aviso sale como texto (llega si la persona escribió en las últimas 24 h). La citación y el
+# recordatorio llevan los botones «Confirmo» / «Necesito otro horario»; el postulante puede
+# responder BAJA para no recibir más mensajes de Selección.
+OTRO_HORARIO = "Necesito otro horario"
+
+SELECCION_POSTULACION_RECIBIDA = Plantilla(
+    nombre="seleccion_postulacion_recibida",
+    cuerpo=("Hola, {{1}}. Recibimos tu postulación para {{2}}. Si avanzás en la búsqueda te vamos a "
+            "escribir por este medio. Si no querés recibir más mensajes, respondé BAJA."),
+    ejemplos=("Ana", "Operario de bodega"),
+    descripcion="Al postulante, cuando se postula por el link o QR de una búsqueda de Selección.",
+)
+
+SELECCION_ENTREVISTA_CITADA = Plantilla(
+    nombre="seleccion_entrevista_citada",
+    cuerpo=("Hola, {{1}}. Te citamos a una entrevista para {{2}} el {{3}} en {{4}}. ¿Podés venir? "
+            "Tocá «Confirmo» o «Necesito otro horario»."),
+    ejemplos=("Ana", "Operario de bodega", "lunes 02/03 a las 09:30", "Oficina de RRHH"),
+    descripcion=("Al postulante, cuando RRHH agenda (o reprograma) una entrevista en Gestión. Lo que "
+                 "contesta queda en la agenda de entrevistas."),
+    respuestas=(CONFIRMO, OTRO_HORARIO),
+)
+
+SELECCION_ENTREVISTA_RECORDATORIO = Plantilla(
+    nombre="seleccion_entrevista_recordatorio",
+    cuerpo=("Hola, {{1}}. Te recordamos la entrevista para {{2}} mañana {{3}} en {{4}}. Si no podés "
+            "venir, tocá «Necesito otro horario»."),
+    ejemplos=("Ana", "Operario de bodega", "lunes 02/03 a las 09:30", "Oficina de RRHH"),
+    descripcion="Al postulante, el día anterior a la entrevista (hora en Parámetros de Selección).",
+    respuestas=(CONFIRMO, OTRO_HORARIO),
+)
+
+SELECCION_NO_SELECCIONADO = Plantilla(
+    nombre="seleccion_no_seleccionado",
+    cuerpo=("Hola, {{1}}. Gracias por postularte para {{2}}. En esta oportunidad seguimos con otros "
+            "perfiles. Te vamos a tener en cuenta para próximas búsquedas."),
+    ejemplos=("Ana", "Operario de bodega"),
+    descripcion="Al postulante, cuando RRHH lo pasa a «Descartado» en una búsqueda.",
+)
+
+SELECCION_EVALUACION_ENTREVISTA = Plantilla(
+    nombre="seleccion_evaluacion_entrevista",
+    cuerpo=("Hola, {{1}}. Te pedimos tu evaluación de la entrevista a {{2}} para {{3}}. Tocá el botón "
+            "para completarla; el enlace vence en unos días."),
+    ejemplos=("Jefe de bodega", "Ana Gómez", "Operario de bodega"),
+    descripcion="A quien entrevistó, cuando RRHH le manda el enlace personal para evaluar la entrevista.",
+    boton=BotonUrl("Evaluar", "https://juviar-enav.com.ar/evaluacion/?t={{1}}", _EJEMPLO_CODIGO),
+)
+
 CATALOGO: dict[str, Plantilla] = {
     p.nombre: p for p in (TURNOS_ASIGNADOS, OFERTA_POSTERGADA, MOSTO_VIRGEN_DEMORADO, LLEGADA_MICRO,
                           MANTENIMIENTO_SEMANAL, ENLACE_CLAVE_GESTION, ENLACE_CLAVE_GUARDIA,
                           INVITACION_CONTACTO, CAMION_LLAMADO, COMPROBANTE_DESCARGA,
                           TURNO_REPROGRAMADO_LLUVIA, COSECHA_ORGANICA_CERRADA, TURNO_SUSPENDIDO_LLUVIA,
-                          REPROGRAMACION_ANULADA, ORDEN_TRABAJO_NUEVA, AVISO_CARTELERA)
+                          REPROGRAMACION_ANULADA, ORDEN_TRABAJO_NUEVA, AVISO_CARTELERA,
+                          SELECCION_POSTULACION_RECIBIDA, SELECCION_ENTREVISTA_CITADA,
+                          SELECCION_ENTREVISTA_RECORDATORIO, SELECCION_NO_SELECCIONADO,
+                          SELECCION_EVALUACION_ENTREVISTA)
 }
 
 

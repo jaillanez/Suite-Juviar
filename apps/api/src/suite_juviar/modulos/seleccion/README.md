@@ -23,6 +23,33 @@ el registro se conserva y se vincula al legajo creado externamente en Nexus.
   ranking con razones, apartar ilegibles, consultar el original auditado y confirmar
   campos explícitamente con autor y fecha. El criterio toma el autor de la sesión,
   no de un valor enviado por el navegador.
+- Proceso después del CV (`domain/proceso.py`, `application/proceso.py`, `api/proceso.py`):
+  - Etapas por búsqueda y postulante: Nuevo → Preseleccionado → Entrevista → Oferta →
+    Contratado / Descartado (motivo obligatorio). Cada movimiento guarda quién y cuándo.
+    `NO_CONVOCAR` sigue siendo global y bloquea Entrevista, Oferta y Contratado; pasar a
+    Contratado marca el estado global `CONTRATADO` como antes. Los datos viejos no se
+    tocan: los CV que ya estaban siguen en el ranking y RRHH los pasa a una etapa con
+    «Preseleccionar»; los que llegan por link entran solos como Nuevo.
+  - Postulación pública por link y QR (`/postular/?t=…`), sin ingreso: código de 256 bits
+    por búsqueda (se guarda sólo su SHA-256), vence y se puede regenerar o apagar;
+    formulario firmado, campo trampa, control de «Origin», límites por IP y por búsqueda,
+    PDF o foto verificados por contenido y tamaño máximo de Parámetros. Preguntas filtro
+    (sí/no, opción, texto corto) con peso y «excluyente»; las respuestas suman o restan
+    en el ranking con su razón. Consentimiento obligatorio con el texto de Parámetros.
+  - Avisos por WhatsApp (recibido, citación con botones Confirmo / Necesito otro horario,
+    recordatorio el día anterior, no seleccionado) por la fila de la DMZ
+    (`infra/061_seleccion_avisos_postulantes.sql`); plantilla de Meta si está aprobada,
+    texto libre dentro de las 24 h si no. BAJA corta todos los avisos.
+  - Agenda de entrevistas (hoy, próximas, por fechas) y reprogramación.
+  - Evaluación del entrevistador por enlace personal (`/evaluacion/?t=…`), de un solo uso
+    y con vencimiento; criterios de 1 a 5 configurables, comentario y recomendación.
+  - Ingreso al contratar: lista de pasos de Parámetros con quién y cuándo; «Alta en
+    Nexus» se verifica contra el padrón por DNI (cableado en `composicion/`).
+  - Métricas por búsqueda (origen, etapa, días hasta contratar) y exportación a Excel.
+  - Retención: una tarea nocturna anonimiza los CV de no contratados sin movimiento
+    hace N meses (12 por defecto); Parámetros muestra cuántos se borrarían hoy.
+  - Teléfono, correo, respuestas y comentarios se guardan cifrados (AES-GCM, clave
+    derivada de `SJ_CLAVE_PARAMETROS`) con índice HMAC para el teléfono.
 
 > El filtro por edad es una decisión de la empresa, no del sistema. El asesor legal
 > debe revisarlo antes de usarlo en una búsqueda real.
@@ -32,7 +59,9 @@ el registro se conserva y se vincula al legajo creado externamente en Nexus.
 | Deuda o dato | Estado | Para resolverla |
 |---|---|---|
 | Persistencia protegida del postulante | PENDIENTE | El CV y su extracción ya están cifrados; falta el repositorio PostgreSQL del registro Terceros para DNI y correo. |
-| Política de retención de CV | PENDIENTE | RRHH y asesor legal deben definir plazo, acceso y tratamiento de datos personales. |
+| Política de retención de CV | IMPLEMENTADA CON VALOR POR DEFECTO | Anonimiza a los 12 meses (Parámetros → Selección). El asesor legal debe validar el plazo y el texto del consentimiento. |
+| Plantillas de Meta de Selección | DEFINIDAS, SIN ENVIAR | `seleccion_postulacion_recibida`, `seleccion_entrevista_citada`, `seleccion_entrevista_recordatorio`, `seleccion_no_seleccionado`, `seleccion_evaluacion_entrevista`: enviarlas con `registrar_plantillas`. Hasta su aprobación sólo sale texto libre dentro de las 24 h. |
+| Preguntas filtro por el bot de WhatsApp | NO HECHO | El bot sigue recibiendo el CV como antes; agregar preguntas al flujo del bot era invasivo. Quien quiera responderlas usa el link o el QR. |
 | Ruta de la carpeta de Chimbas | NO BLOQUEA CALIBRACIÓN | La integración definitiva sigue pendiente; para calibrar alcanza una muestra segura de 20 a 30 CV enviada por RRHH. |
 | Muestra de calibración | PENDIENTE DICIEMBRE 2026 | RRHH debe enviar 20 a 30 CV con tratamiento autorizado antes de diciembre; no hace falta esperar la ruta de Chimbas. |
 | Acceso a la bandeja de correo | SIMULADO | Reemplazar la bandeja local por un adaptador autenticado cuando RRHH entregue cuenta y credenciales. |
