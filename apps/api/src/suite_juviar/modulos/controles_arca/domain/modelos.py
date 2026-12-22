@@ -540,10 +540,28 @@ def evaluar_constatacion(constatacion: Constatacion, autorizacion: str) -> tuple
     return Estado.ALERTA, f"ARCA no confirma el {autorizacion}: " + (obs or "los datos no coinciden.")
 
 
+def respuesta_reproweb(c: CalificacionReproweb) -> str:
+    """La respuesta escrita como la muestra ARCA: «1 - Retención General vigente R.G. 2854 - …»."""
+    return f"{c.codigo} - {c.descripcion}" if c.descripcion else c.codigo
+
+
+def filas_consulta_reproweb(c: CalificacionReproweb, cuit: str, nombre: str, cuit_consultante: str,
+                            nombre_consultante: str) -> list[tuple[str, str]]:
+    """«Resultado de la consulta» con los mismos campos y en el mismo orden que Reproweb en ARCA."""
+    respuesta = respuesta_reproweb(c) + (f". Observación: {c.observacion}" if c.observacion else "")
+    return [
+        ("CUIT", f"{cuit} {nombre}".strip()),
+        ("Periodo de pago", c.periodo),
+        ("Respuesta", respuesta),
+        ("CUIT del consultante", f"{cuit_consultante} {nombre_consultante}".strip()),
+        ("Codigo de Transaccion", c.transaccion),
+        ("Fecha de Transaccion", c.fecha),
+    ]
+
+
 def evaluar_reproweb(c: CalificacionReproweb) -> tuple[Estado, str]:
     """Informativo, como en el control a mano: lo que dice ARCA del proveedor para ese período."""
-    que = f"{c.descripcion} (código {c.codigo})" if c.descripcion else f"código {c.codigo}"
-    partes = [f"Reproweb, período {c.periodo}: {que}."]
+    partes = [f"Reproweb, período {c.periodo}: {respuesta_reproweb(c)}."]
     if c.observacion:
         partes.append(f"Observación: {c.observacion}.")
     if c.transaccion:

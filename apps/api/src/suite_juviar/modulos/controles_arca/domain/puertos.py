@@ -85,4 +85,5 @@ class LectorQR(Protocol):
 
 
 class GeneradorPDF(Protocol):
-    def constancia(self, titulo: str, filas: list[tuple[str, str]], alerta: bool) -> bytes: ...
+    def constancia(self, titulo: str, filas: list[tuple[str, str]], alerta: bool, *,
+                   consulta: list[tuple[str, str]] | None = None, momento: str = "") -> bytes: ...
