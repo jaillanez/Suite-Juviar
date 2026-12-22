@@ -8,6 +8,7 @@ igual que la constancia oficial. No usa el logo ni la marca de ARCA: dice que la
 from __future__ import annotations
 
 import io
+from pathlib import Path
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
@@ -15,10 +16,24 @@ from reportlab.lib.enums import TA_RIGHT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 _AZUL = colors.HexColor("#1f5f99")
 _ANCHO = 174 * mm
+_LOGO = Path(__file__).resolve().parent.parent / "data" / "logo-enav-juviar.png"
+
+
+def _encabezado(estilos) -> list:
+    """Logo de ENAV | JUVIAR a la izquierda y el nombre de la suite a la derecha."""
+    texto = Paragraph("Suite Juviar · Controles fiscales de ARCA",
+                      ParagraphStyle("suite", parent=estilos["Heading4"], alignment=TA_RIGHT))
+    if not _LOGO.is_file():
+        return [texto]
+    logo = Image(str(_LOGO), width=24 * mm, height=24 * mm, kind="proportional")
+    fila = Table([[logo, texto]], colWidths=[40 * mm, _ANCHO - 40 * mm])
+    fila.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                              ("LEFTPADDING", (0, 0), (0, 0), 0), ("RIGHTPADDING", (-1, 0), (-1, 0), 0)]))
+    return [fila]
 
 
 def _barra(texto: str, estilo: ParagraphStyle, derecha: str = "") -> Table:
@@ -78,7 +93,7 @@ class ConstanciaPDF:
                            colors.HexColor("#fde8ea") if alerta else colors.HexColor("#e3f1e9")))
         tabla.setStyle(TableStyle(estilo))
         contenido = [
-            Paragraph("Suite Juviar · Controles fiscales de ARCA", estilos["Heading4"]),
+            *_encabezado(estilos),
             Paragraph(escape(titulo), estilos["Heading2"]),
             Spacer(1, 4 * mm),
         ]
