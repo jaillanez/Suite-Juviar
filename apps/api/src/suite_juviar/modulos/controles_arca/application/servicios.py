@@ -40,6 +40,7 @@ from ..domain.modelos import (
     evaluar_constatacion,
     evaluar_reproweb,
     evaluar_rg18,
+    filas_consulta_reproweb,
     nombre_pdf,
     validar_cuit,
 )
@@ -78,6 +79,16 @@ def _dia(momento: datetime) -> date:
 
 def _hora(momento: datetime) -> str:
     return momento.astimezone(HORA_ARGENTINA).strftime("%d/%m/%Y %H:%M")
+
+
+_MESES = ("Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre",
+          "Noviembre", "Diciembre")
+
+
+def _fecha_larga(momento: datetime) -> str:
+    """Como el pie de la página de ARCA: «21 Diciembre 2026 16:55:10»."""
+    m = momento.astimezone(HORA_ARGENTINA)
+    return f"{m.day} {_MESES[m.month - 1]} {m.year} {m:%H:%M:%S}"
 
 
 def _clave_foto(factura_id: str) -> str:
@@ -254,7 +265,7 @@ class GestionarControles:
         if int(control) not in p.controles_activos:
             return self._resultado(control, Estado.NO_APLICA, "Este control está apagado en Parámetros.", actor)
         if control is Control.IMPOSITIVO:
-            return self._impositivo(factura, previo, p, acceso, motivo, actor)
+            return self._impositivo(factura, previo, p, acceso, motivo, actor, constancias)
         if control is Control.ACTIVIDAD:
             if factura.tipo_actividad not in {"uva", "mosto"}:
                 return self._resultado(control, Estado.NO_APLICA, "No es una factura de uva ni de mosto.", actor)
@@ -322,7 +333,7 @@ class GestionarControles:
         return cache[cuit]
 
     def _impositivo(self, factura: Factura, previo: Resultado | None, p: Parametros, acceso: AccesoARCA | None,
-                    motivo: str, actor: str) -> Resultado:
+                    motivo: str, actor: str, constancias: dict[str, Constancia] | None = None) -> Resultado:
         """Reproweb por servicio web con el CUIT de la empresa; si no se puede, a mano como antes."""
         control = Control.IMPOSITIVO
         if previo is not None and previo.archivo and previo.estado in {Estado.OK, Estado.ALERTA} \
@@ -346,7 +357,28 @@ class GestionarControles:
         estado, detalle = evaluar_reproweb(calificacion)
         fuente = (f"ARCA, Reproweb (servicio web wsagr, RG 4035), consulta de {factura.empresa} "
                   f"(CUIT {cuit_empresa}), {AMBIENTES[p.ambiente]}")
-        return self._guardar_pdf(factura, self._resultado(control, estado, detalle, actor, fuente), p)
+        cache = {} if constancias is None else constancias
+        # Mismos datos y en el mismo orden que la «Consulta Puntual» de Reproweb en la página de ARCA.
+        consulta = filas_consulta_reproweb(
+            calificacion, factura.cuit_emisor,
+            self._nombre(acceso, p, factura.cuit_emisor, cache) or factura.razon_social,
+            cuit_empresa, self._nombre_empresa(acceso, p, cuit_empresa, cache) or factura.empresa)
+        return self._guardar_pdf(factura, self._resultado(control, estado, detalle, actor, fuente), p, consulta)
+
+    def _nombre_empresa(self, acceso: AccesoARCA, p: Parametros, cuit: str, cache: dict[str, Constancia]) -> str:
+        """La razón social de ENAV o JUVIAR casi no cambia: se pide a ARCA una vez y se recuerda."""
+        nombres: dict[str, str] = self.__dict__.setdefault("_nombres_empresas", {})
+        if not nombres.get(cuit):
+            nombres[cuit] = self._nombre(acceso, p, cuit, cache)
+        return nombres[cuit]
+
+    def _nombre(self, acceso: AccesoARCA, p: Parametros, cuit: str, cache: dict[str, Constancia]) -> str:
+        """Razón social según el padrón de ARCA, para la constancia. Si no se puede, queda vacía."""
+        try:
+            return self._constancia(acceso, p, cuit, cache).razon_social.strip()
+        except Exception:  # noqa: BLE001 - el nombre es de ayuda: sin él la constancia igual sale
+            _registro.info("Sin razón social de ARCA para la constancia de Reproweb.")
+            return ""
 
     def _manual(self, factura: Factura, previo: Resultado | None, actor: str, motivo: str = "") -> Resultado:
         control = Control.IMPOSITIVO
@@ -365,7 +397,8 @@ class GestionarControles:
                                "Falta subir el PDF de ARCA (Reproweb, consulta puntual)."
                                + (f" {motivo}" if motivo else ""), actor)
 
-    def _guardar_pdf(self, factura: Factura, r: Resultado, p: Parametros) -> Resultado:
+    def _guardar_pdf(self, factura: Factura, r: Resultado, p: Parametros,
+                     consulta: list[tuple[str, str]] | None = None) -> Resultado:
         nombre = nombre_pdf(factura.cuit_emisor, r.control, _dia(r.fecha), factura.numero)
         filas = [
             ("Resultado", NOMBRES_ESTADO[r.estado]),
@@ -381,7 +414,12 @@ class GestionarControles:
             ("Consultó", r.actor),
         ]
         titulo = f"Control {int(r.control)}: {NOMBRES_CONTROL[r.control]}"
-        self.repo.archivos[f"{factura.id}:{int(r.control)}"] = self.pdf.constancia(titulo, filas, r.estado is Estado.ALERTA)
+        if consulta:
+            contenido = self.pdf.constancia(titulo, filas, r.estado is Estado.ALERTA, consulta=consulta,
+                                            momento=_fecha_larga(r.fecha))
+        else:
+            contenido = self.pdf.constancia(titulo, filas, r.estado is Estado.ALERTA)
+        self.repo.archivos[f"{factura.id}:{int(r.control)}"] = contenido
         return replace(r, archivo=nombre)
 
     def subir_constancia(self, factura_id: str, numero: int, contenido: bytes, resultado: str, nota: str,

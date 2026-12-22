@@ -71,7 +71,7 @@ def test_reproweb_automatico_con_el_cuit_de_la_empresa_y_su_pdf():
     assert estados(factura)[1] == "ok"
     assert ("reproweb", ENAV, PROVEEDOR, "11/2026") in conector.llamadas
     r = factura.resultado(Control.IMPOSITIVO)
-    assert "Sin retención (código 3)" in r.detalle and "396548827831086429172" in r.detalle
+    assert "3 - Sin retención" in r.detalle and "396548827831086429172" in r.detalle
     assert "wsagr" in r.fuente and ENAV in r.fuente
     assert s.archivo(factura.id, 1)[0] == f"{PROVEEDOR}_1_18-11-2026.pdf"
 
@@ -318,3 +318,17 @@ def test_guardados_antes_del_mosto():
     leida.__setstate__(comun)
     assert leida.tipo_actividad == "ninguna" and not leida.es_uva
     assert pickle.loads(pickle.dumps(factura)).tipo_actividad == "uva"
+
+
+def test_constancia_de_reproweb_con_los_campos_de_la_consulta_de_arca():
+    from suite_juviar.modulos.controles_arca.domain.modelos import filas_consulta_reproweb
+    c = CalificacionReproweb("12/2026", "1", "Retención General vigente R.G. 2854", "", "744907", "21/12/2026")
+    filas = filas_consulta_reproweb(c, PROVEEDOR, "PROVEEDOR SA", ENAV, "EMPRESA SA")
+    assert [k for k, _ in filas] == ["CUIT", "Periodo de pago", "Respuesta", "CUIT del consultante",
+                                     "Codigo de Transaccion", "Fecha de Transaccion"]
+    assert dict(filas)["Respuesta"] == "1 - Retención General vigente R.G. 2854"
+    assert dict(filas)["CUIT"] == f"{PROVEEDOR} PROVEEDOR SA"
+    s, _ = con_reproweb()
+    factura = s.correr(alta(s).id, "administracion")
+    _, contenido = s.archivo(factura.id, 1)
+    assert contenido.startswith(b"%PDF") and len(contenido) > 1500
